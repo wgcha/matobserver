@@ -1,4 +1,4 @@
-schema_version: 1.4 · 상태: 승인(G1, MINOR 1.4) · 2026-11-30
+schema_version: 1.5 · 상태: 초안(MINOR 1.5 — 배포 개정, 이 문서는 버전 값만) · 2026-11-30
 
 # API 계약 (REST)
 
@@ -18,7 +18,7 @@ matobserver의 외부 계약. 소비자는 MatNexus(서비스 토큰)와 관리�
 | 시각 | ISO 8601 UTC(`2026-11-08T03:12:00Z`) |
 | 필드 이름 | snake_case. 응답에 모르는 필드가 있으면 클라이언트는 무시해야 한다 |
 | 요청 필드 | 엄격: 정의되지 않은 필드는 400 `SCHEMA_INVALID` |
-| `schema_version` | 요청 본문(JSON)에 필수, 모든 응답 본문에 포함. 형식 `"MAJOR.MINOR"` (현재 `"1.4"`; `"1.0"`–`"1.3"` 요청도 수용. 요청 버전으로 필드 해석을 바꾸지 않는다 — 1.1–1.3과 같은 방식) |
+| `schema_version` | 요청 본문(JSON)에 필수, 모든 응답 본문에 포함. 형식 `"MAJOR.MINOR"` (현재 `"1.5"`; `"1.0"`–`"1.4"` 요청도 수용. 요청 버전으로 필드 해석을 바꾸지 않는다 — 1.1–1.4와 같은 방식) |
 | 페이지 | 목록은 `limit`(기본 `api.page_default_limit`=50, 최대 `api.page_max_limit`=500), `offset`(0부터). 응답 `{items, total, limit, offset}` (MatNexus `Page` 형과 같은 모양) |
 | 경로 비노출 | 어떤 응답에도 서버 파일 경로를 넣지 않는다. 파일은 `file_id`(입력)·`artifact_id`(출력)로만 다룬다 |
 
@@ -549,3 +549,4 @@ verifying ──(검증 PASS)──→ active ──(retire)──→ retired
 | 1.3 → 1.4 | 2026-11-30 | 400 코드 `SCALAR_INPUT_INVALID`, `SCALAR_RESPONSE_UNSUPPORTED`, `EXTENSOMETER_INVALID`, `GEOMETRY_KIND_AMBIGUOUS`, `GEOMETRY_SYMMETRY_INCOMPATIBLE`, `SOLVER_MODEL_UNSUPPORTED`, `MATERIAL_FAMILY_UNSUPPORTED`, `FRICTION_SHARE_INVALID`, `MODE_B_PLASTIC_SLOTS_EXCEEDED`; §9 `displacement_channel` 확장 가능 enum, A-8·A-9 |
 | 1.3 → 1.4 | 2026-11-30 | **하위 호환 주의(버그 수정)**: 1.3 굽힘 quarter·half 레시피 + `geometry.kind = stp` 잡은 대칭 배율이 잘못 곱해져 있었다. 1.4는 배율을 메시 symmetry에서 읽어(stp → 1) 같은 요청의 결과 수치(F·J·E·테이블)가 바뀐다. 저장된 1.3 결과는 재작성하지 않는다(§9). 새 등록은 `RECIPE_STP_SYMMETRY_INVALID`로 막는다 |
 | 1.3 → 1.4 | 2026-11-30 | (검토 반영) 시험 종류별 치수 출처(A-10), §9 「새 test_type 응답 enum 값은 MINOR」 규칙·대상 목록(A-8 확정), `TestInput.compliance`·400 `COMPLIANCE_IDENTIFY_UNSUPPORTED`, `region_weights` 우선순위 |
+| 1.4 → 1.5 | 2026-11-30 | 배포 개정(deploy.md §1.9–§1.13: 릴리스 패키지 zip·`update.bat`·`rollback.bat`·`dev_update.bat`). 이 문서는 버전 값만 바뀜 — §1 현재 `schema_version` 값 1.5("1.0"–"1.4" 요청도 수용) |

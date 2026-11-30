@@ -45,7 +45,8 @@ jobs:
           PYTHONUTF8: "1"
         run: pytest -m "not lsdyna" -q --durations=15
 
-  # B-19 (module-boundaries.md): install.ps1 설치 -> doctor -> start/stop -> -Update -> -Uninstall 스모크 (Windows PowerShell 5.1)
+  # B-19 (module-boundaries.md, deploy.md §4): install.ps1 설치 -> doctor -> start/stop -> -Update -> -Uninstall 스모크 (Windows PowerShell 5.1)
+  # (1.5) + 패키지 zip(cp312 만)으로 --no-index 설치 -> update.bat -> 이미 최신 -> 자동 롤백(고장 주입) -> rollback.bat
   windows-install:
     name: windows install.ps1 smoke
     runs-on: windows-latest
@@ -64,12 +65,26 @@ jobs:
           python -m pip install --upgrade pip build
           python -m build --wheel --outdir dist
 
-      - name: Smoke test install.ps1
+      - name: Build package zip (cp312 only)
+        shell: pwsh
+        run: |
+          $whl = (Get-ChildItem dist\*.whl | Select-Object -First 1).FullName
+          $py = (Get-Command python).Source
+          & .\scripts\windows\build_package.ps1 -Wheel $whl -OutDir pkgout -PythonVersions '3.12' -PythonExes $py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Smoke test install.ps1 / update.bat / rollback.bat
         shell: powershell
         run: |
           $whl = (Get-ChildItem dist\*.whl | Select-Object -First 1).FullName
           $py = (Get-Command python).Source   # setup-python 3.12 (지원 범위 3.11-3.13; 러너 기본 최신 Python 은 의존 휠이 없을 수 있음)
-          & .\scripts\windows\tests\smoke.ps1 -Wheel $whl -Python $py
+          & .\scripts\windows\tests\smoke.ps1 -Wheel $whl -Python $py -Package pkgout\matobserver_package.zip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package function unit test (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          & .\scripts\windows\tests\unit_package.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload install logs on failure
@@ -80,9 +95,9 @@ jobs:
           path: ${{ runner.temp }}\mo-smoke\**\logs\*
           if-no-files-found: ignore
 
-  # PowerShell 구문 검사 (pwsh 7, Linux)
+  # PowerShell 구문 검사 + 패키지 함수 단위 시험 (pwsh 7, Linux)
   powershell-syntax:
-    name: install.ps1 syntax (pwsh)
+    name: PowerShell scripts syntax and unit (pwsh)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -91,9 +106,11 @@ jobs:
         shell: pwsh
         run: |
           $bad = 0
-          foreach ($f in 'scripts/windows/install.ps1', 'scripts/windows/tests/smoke.ps1') {
+          foreach ($f in (Get-ChildItem scripts/windows -Recurse -Filter *.ps1).FullName) {
             $errs = $null; $tokens = $null
             [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$tokens, [ref]$errs)
             if ($errs.Count -gt 0) { $errs | ForEach-Object { Write-Host "$f`:$($_.Extent.StartLineNumber) $($_.Message)" }; $bad = 1 }
           }
-          exit $bad
+          if ($bad) { exit 1 }
+          & ./scripts/windows/tests/unit_package.ps1
+          exit $LASTEXITCODE

@@ -9,3 +9,6 @@
 *.h5 binary
 *.parquet binary
 tests/fixtures/solver/binout* binary
+
+# Windows 배치 파일은 CRLF (cmd.exe 는 LF 줄끝에서 레이블·블록 해석이 어긋날 수 있다)
+*.bat text eol=crlf

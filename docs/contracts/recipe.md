@@ -1,4 +1,4 @@
-schema_version: 1.4 · 상태: 승인(G1, MINOR 1.4) · 2026-11-30
+schema_version: 1.5 · 상태: 초안(MINOR 1.5 — 배포 개정, 이 문서 내용 변경 없음) · 2026-11-30
 
 # 레시피 계약 (지그·경계조건)
 
@@ -488,3 +488,4 @@ verification:
 | 1.3 → 1.4 | 2026-11-30 | §4.5.1 `jig.compression_platens`, `fric` 필수, 압축 응답 예(`alt_axes.strain_platen`·`strain_gauge`, 배럴링), 압축 `reference_dimensions` |
 | 1.3 → 1.4 | 2026-11-30 | (검토 반영) 정적 검사 `RECIPE_STP_SYMMETRY_INVALID`(stp ⇒ symmetry none, 굽힘 포함), §4.3 STP 행 |
 | 1.3 → 1.4 | 2026-11-30 | 정적 검사 `RECIPE_FRICTION_PARAM_MISSING`·`RECIPE_MODEL_DIMENSION_INVALID`, 기존 코드 판정 범위 확장, `VERIFY_UNITS` 압축식, 가정 R-11·R-12 |
+| 1.4 → 1.5 | 2026-11-30 | 배포 개정(deploy.md §1.9–§1.13: 릴리스 패키지 zip·`update.bat`·`rollback.bat`·`dev_update.bat`). 이 문서는 버전 값만 바뀜 |

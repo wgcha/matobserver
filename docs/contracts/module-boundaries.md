@@ -1,4 +1,4 @@
-schema_version: 1.4 · 상태: 승인(G1, MINOR 1.4) · 2026-11-30
+schema_version: 1.5 · 상태: 초안(MINOR 1.5 — 배포 개정, 이 문서는 버전 값만) · 2026-11-30
 
 # 모듈 경계·구현 소유 계약
 
@@ -11,7 +11,7 @@ schema_version: 1.4 · 상태: 승인(G1, MINOR 1.4) · 2026-11-30
 ```
 matobserver/
 ├── pyproject.toml                         # Impl-Backend (의존성은 각자 PR로 추가 요청)
-├── scripts/windows/                       # Impl-Backend (1.3): install.ps1 (deploy.md §1), tests/ (Pester 스모크)
+├── scripts/windows/                       # Impl-Backend (1.3): install.ps1 (deploy.md §1), tests/ (Pester 스모크); (1.5) update·rollback .ps1/.bat, install.bat, build_package.ps1, dev_update.bat (deploy.md §1.9–§1.13)
 ├── config/
 │   ├── matobserver.example.yaml           # Impl-Backend (전 설정 키 기본값, §6)
 │   └── plugins.d/
@@ -349,9 +349,9 @@ def verify_recipe(recipe: ResolvedRecipe, services: EngineServices, strict: bool
 | B-16 | (1.3) `start/stop/status`: process 모드 PID 파일 생성·삭제·stale 처리, 이미 실행 중 start 멱등, 잡 실행 중 stop 거부(코드 4)·`--force`, status 항목·종료 코드(0/3/4/1). scheduler 모드는 `schtasks` 호출 대역(mock) | 통과 |
 | B-17 | (1.3) `db migrate`: `user_version` 전진, 백업 생성, 실패 롤백, 새 DB 거부 | 통과 |
 | B-18 | (1.3) `file:` 비밀값 참조 로드·누락 시 D01 FAIL | 통과 |
-| B-19 | (1.3) install.ps1 Windows CI(windows-latest, Python 3.11): 비대화형 설치(`-NonInteractive -NoSchedule -Wheel <빌드 wheel> -LsDynaBatchScript <더미 .bat>`) → `doctor` 종료 코드 ≤1 → `-Update`(같은 wheel 재설치, 설정·DB 보존 확인) → `-Uninstall`(데이터 보존 확인) 스모크. 종료 코드 11(Python 미달 모사)·14(필수값 누락) 검사 | 통과 |
+| B-19 | (1.3) install.ps1 Windows CI(windows-latest, Python 3.11): 비대화형 설치(`-NonInteractive -NoSchedule -Wheel <빌드 wheel> -LsDynaBatchScript <더미 .bat>`) → `doctor` 종료 코드 ≤1 → `-Update`(같은 wheel 재설치, 설정·DB 보존 확인) → `-Uninstall`(데이터 보존 확인) 스모크. 종료 코드 11(Python 미달 모사)·14(필수값 누락) 검사. (1.5) 패키지 zip `--no-index` 설치 → `update.bat` → 자동 롤백 → `rollback.bat` 확장(deploy.md §4) | 통과 |
 | B-20 | (1.3) 버전 일관성: `__version__`·`pyproject` 일치, `CONTRACT_SCHEMA_VERSION == "1.3"`, `/v1/health`·`--version` 노출 | 통과 |
-| B-21 | (1.4) 버전 일관성: `CONTRACT_SCHEMA_VERSION == "1.4"`(B-20의 값 갱신), 요청 `schema_version` "1.0"–"1.4" 수용·"1.5" 거절 | 통과 |
+| B-21 | (1.4) 버전 일관성: `CONTRACT_SCHEMA_VERSION == "1.4"`(B-20의 값 갱신), 요청 `schema_version` "1.0"–"1.4" 수용·"1.5" 거절. (1.5) 값 `"1.5"`, "1.0"–"1.5" 수용·"1.6" 거절 | 통과 |
 | B-22 | (1.4) API 스키마: `test_type: compression`, `geometry.kind` cylinder·frustum·auto와 활성 필드(`diameter`·`top_diameter`·`bottom_diameter`·`height`, cylinder·frustum의 `dimensions` 금지), `displacement_channel: strain`, `TestInput.friction`·`run_scalars`·`extensometer`·`region_weights`, `FrictionInput.initial`·`share_with`, `InlineRun.scalars`·`specimen_meta` | 요청·응답 스키마 일치 |
 | B-23 | (1.4) 400 코드: api.md §7.4의 1.4 신규 10종 각각 최소 1요청(TestSpec·엔진 preflight가 내는 코드는 가짜 플러그인 대역으로) + `MODE_B_PLASTIC_UNSUPPORTED`가 더 이상 나오지 않음 | 코드 일치 |
 | B-24 | (1.4) 마찰 해석 우선순위(시험별 > 최상위 > TestSpec 기본), 최상위 `identify` + 굽힘 → `FRICTION_IDENTIFY_UNSUPPORTED`(1.3 동작 유지) | 통과 |
@@ -548,3 +548,4 @@ decisions.md·plan.md 확정 사항이 어느 계약에 반영됐는지.
 | 1.3 → 1.4 | 2026-11-30 | 설정 키(§6), 결정 추적(§7), B-8, §8.1 G3 확인 항목, §9 신규 항목 소유표 |
 | 1.3 → 1.4 | 2026-11-30 | (재검토 반영) 머리말 완료 기준 범위, B-23 10종, B-8 대칭 배율 수정 영향, `solver.lsdyna.batch_env`·Windows `batch_command` 예, §9 공통 타입·batch_env 행 |
 | 1.3 → 1.4 | 2026-11-30 | (검토 반영) O-26 픽스처·기대값, O-25 VIF 기록, O-37·O-38, S-21, B-32·B-33, B-25 갱신, 설정 키 변경(초안의 matnexus 치수 출처 키 삭제 → `testspec.{bending,compression}.dimension_source`, 초안의 μ 민감도 단일 임계 → `mu_sensitivity_tol_floor`·`mu_sensitivity_noise_factor`, 추가 `valid_range_volume_percentile`·`compliance_bounds_m_per_n`·`zero_uncalibrated_compression_elastic`·`friction_vif_r2_threshold`), U-4 → B-9, G3-7·G3-8 갱신, G3-14 추가, §9 소유 행 |
+| 1.4 → 1.5 | 2026-11-30 | 배포 개정(deploy.md §1.9–§1.13: 릴리스 패키지 zip·`update.bat`·`rollback.bat`·`dev_update.bat`). 이 문서는 버전 값만 바뀜 — `scripts/windows/` 파일 목록(§1), B-19 확장·B-21 값 1.5("1.0"–"1.5" 수용·"1.6" 거절), 새 완료 기준 B-34·B-35는 deploy.md §4 |

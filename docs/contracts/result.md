@@ -1,4 +1,4 @@
-schema_version: 1.4 · 상태: 승인(G1, MINOR 1.4) · 2026-11-30
+schema_version: 1.5 · 상태: 초안(MINOR 1.5 — 배포 개정, 이 문서 내용 변경 없음) · 2026-11-30
 
 # 결과 스키마 계약
 
@@ -505,3 +505,4 @@ LS-DYNA 카드(.k)는 `card_blocks`에서 파생한 2차 산출물이다(artifac
 | 1.3 → 1.4 | 2026-11-30 | (재검토 반영) §4.1 예시 수치를 §13.6·§8.4 규칙과 일치(x_final ≤ 상한, `noise_level`, tol = max(0.005, 3ν)) |
 | 1.3 → 1.4 | 2026-11-30 | (검토 반영) `valid_range.source = field_percentile`(§2), `dimension_sources`·`region_weights_applied`·`identified_params.compliance`(§4.1), `post_fit[].friction` VIF(§4.5), 보정 사유 `identified`(§4.6), 경고 3종(§4.10), 치수 출처 매핑(§7.1) |
 | 1.3 → 1.4 | 2026-11-30 | 경고 코드 9종(§4.10), `skip_reason: axisymmetric_model`(§4.12), compression ε̇_ref(§4.13), MatNexus v1.352 매핑(§7.1), μ의 ADR 대응(§7.3), S-6 |
+| 1.4 → 1.5 | 2026-11-30 | 배포 개정(deploy.md §1.9–§1.13: 릴리스 패키지 zip·`update.bat`·`rollback.bat`·`dev_update.bat`). 이 문서는 버전 값만 바뀜 |

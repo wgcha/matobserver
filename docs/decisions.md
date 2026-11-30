@@ -46,3 +46,4 @@
 - 2026-11-30 · 계약 1.4 쟁점: 치수 출처는 시험 종류별 기본(굽힘 specimen 유지, 압축 run_effective, material 출처 제외·dimension_sources 기록), 새 test_type에서만 나오는 enum 값 추가는 MINOR(일반 규칙 명문화), 미교정 압축 탄성 가중 자동 0은 다른 시험이 E를 정하는 다중 피팅에서만(압축 단독은 유지+경고, C 시험별 식별 옵션) — Verifier 권장 반영
 - 2026-11-30 · 압축 육면체는 1/8 대칭(plan의 1/4 대신) — 상하·좌우·전후 대칭 모두 성립, 요소 수 절감
 - 2026-11-30 · 계약 MINOR 1.4(2차 압축) 확정·main 병합 — Verifier 2회 검토(수정 후 승인 → 경미 수정 반영), 교차 대조 불일치 0
+- 2026-11-30 · 계약 deploy MINOR 1.5: 의존성 번들 패키지 zip(cp311–313, --no-index 설치), app/app_prev·venv 해시 재사용·backups, update.bat(자동 롤백)·rollback.bat·dev_update.bat — MatNexus 배포 방식 준용, 사내 PyPI·API 제약 대응. 패키지 0.5.0(계약 MINOR ↑ → 패키지 MINOR ↑, deploy.md §3.1)

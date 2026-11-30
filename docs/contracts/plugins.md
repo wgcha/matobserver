@@ -1,4 +1,4 @@
-schema_version: 1.4 · 상태: 승인(G1, MINOR 1.4) · 2026-11-30
+schema_version: 1.5 · 상태: 초안(MINOR 1.5 — 배포 개정, 이 문서 내용 변경 없음) · 2026-11-30
 
 # 플러그인 계약
 
@@ -821,3 +821,4 @@ class RateInfo:
 | 1.3 → 1.4 | 2026-11-30 | 계약 테스트 S14–S17, M11–M12, G13–G17, T11–T17, 가정 P-11–P-14 |
 | 1.3 → 1.4 | 2026-11-30 | (재검토 반영) `Extracted.field_percentile`·`OutputRequest.field_percentile`, `solver.lsdyna.batch_env`, Windows `batch_command` 예 정정, O-범위 갱신 |
 | 1.3 → 1.4 | 2026-11-30 | (검토 반영) 대칭 배율 출처 = 메시 symmetry(stp → 1), `param_targets` `sim:compliance`, R9 compliance, `field_percentile`, O-27 오기 수정, 계약 S18·T18 |
+| 1.4 → 1.5 | 2026-11-30 | 배포 개정(deploy.md §1.9–§1.13: 릴리스 패키지 zip·`update.bat`·`rollback.bat`·`dev_update.bat`). 이 문서는 버전 값만 바뀜 |
