@@ -1,7 +1,8 @@
 """LS-DYNA 키워드(.k) 덱의 가벼운 스캐너 — 레시피 정적 검사(recipe.md §7.1)용.
 
 완전한 파서가 아니다. 키워드 카드 경계와 데이터 줄만 나누고, 검사에 필요한 몇 가지 카드(`*INCLUDE`, `*PARAMETER`,
-`*NODE`, `*ELEMENT_*`, `*CONTACT_*_ID`, `*PART`, `*SECTION_*`, `*MAT_*`, `*DEFINE_CURVE`, `*DATABASE_*`)의 첫 필드를 읽는다.
+`*NODE`, `*ELEMENT_*`, `*PART`, `*SECTION_*`, `*MAT_*`, `*DEFINE_CURVE`, `*DATABASE_*`)의 첫 필드를 읽는다.
+접촉 ID(`*CONTACT_*`)는 여기서 읽지 않는다 — 공용 리더 `deck.kfile.contact_ids`를 쓴다(module-boundaries.md S-15).
 """
 
 from __future__ import annotations
@@ -101,7 +102,7 @@ def param_refs(card: Card) -> Iterator[tuple[int, str]]:
 
 
 def card_id(card: Card, *, title_skip: bool | None = None) -> int | None:
-    """카드의 첫 ID 필드 (MAT_/SECTION_/DEFINE_CURVE/CONTACT_*_ID). `_TITLE` 카드는 제목 줄을 건너뛴다."""
+    """카드의 첫 ID 필드 (MAT_/SECTION_/DEFINE_CURVE). `_TITLE` 카드는 제목 줄을 건너뛴다."""
     lines = card.data
     skip = card.keyword.endswith("_TITLE") if title_skip is None else title_skip
     if skip:
