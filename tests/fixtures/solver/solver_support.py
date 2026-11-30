@@ -231,7 +231,8 @@ def make_case(recipe: str, tmp: Path, *, recipe_dir: Path | None = None, mesh: M
 def fake_config(**overrides: Any) -> Config:
     base = {
         "solver.lsdyna.script": str(FAKE_SCRIPT),
-        "solver.lsdyna.batch_command": [sys.executable, "{script}", "-i", "{main}", "-n", "{ncpu}"],
+        # 사내 .bat 형태(%* → LS-DYNA 키워드 인자, 코어 수는 batch_env MO_NCPU)
+        "solver.lsdyna.batch_command": [sys.executable, "{script}", "i={main}", "memory=20m"],
         "solver.poll_interval_s": 0.05,
         "solver.kill_grace_s": 1.0,
         "solver.license_retry.interval_s": 0.1,

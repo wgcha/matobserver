@@ -1,0 +1,7 @@
+     |  Version : mpp d R16.1.0    Date: 06/27/2025    |
+     |  Revision: R16.1-117-g4b5b2b2   Time: 10:00:00  |
+     |  Features enabled in this version:              |
+     |    Distributed Memory Parallel                  |
+     |  Precision  : Double precision (I8R8)           |
+     |  Licensed to: ANSYS2024R1 license               |
+ N o r m a l    t e r m i n a t i o n   11/30/26 10:00:00

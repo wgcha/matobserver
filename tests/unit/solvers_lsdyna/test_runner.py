@@ -196,3 +196,93 @@ def test_windows_terminate_uses_taskkill_tree_then_kill_fallback(monkeypatch, ta
     R._terminate(p, 1.0, os_name="nt")
     assert calls == [["taskkill", "/T", "/F", "/PID", "4242"]]
     assert p.killed is fallback and p.waited
+
+
+# ---------------------------------------------------------------- 사내 MPP .bat 형태 (LS-DYNA 키워드 인자, MO_NCPU)
+import dataclasses
+import json
+
+
+def test_default_batch_env_and_lsdyna_keyword_args(prepared, monkeypatch, tmp_path):
+    a, prep = prepared
+    s = a.runner_settings()
+    assert dict(s.batch_env) == {"MO_NCPU": "{ncpu}"}  # 설정 키 반영 전 기본값
+    ss.set_behavior(monkeypatch, tmp_path, {"implicit": "normal"})
+    monkeypatch.setenv("MO_NCPU", "99")  # 부모 값은 덮어쓴다
+    assert run_batch(s, prep.main_file, 2, 30, Never(), "implicit").state is RunState.NORMAL
+    got = json.loads((prep.workdir / "fake_args.json").read_text())
+    assert got["argv"] == [f"i={prep.main_file.resolve()}", "memory=20m"]
+    assert got["MO_NCPU"] == "2"
+
+
+def test_batch_env_templates_and_unknown_placeholder(tmp_path):
+    a = ss.fake_adapter()
+    s = dataclasses.replace(a.runner_settings(), env={"LSTC_LICENSE": "network"},
+                            batch_env={"MO_NCPU": "{ncpu}", "MO_MODE": "{mode}-{precision}"})
+    env = R.build_env(s, tmp_path / "main.k", 3, "implicit")
+    assert env == {"LSTC_LICENSE": "network", "MO_NCPU": "3", "MO_MODE": "smp-double"}
+    bad = dataclasses.replace(s, batch_env={"X": "{nope}"})
+    with pytest.raises(SolverUnavailable):
+        R.build_env(bad, tmp_path / "main.k", 1, "implicit")
+
+
+def test_windows_bat_command_line_with_space_in_main(tmp_path):
+    """Windows 예시 ["cmd","/c","{script}","i={main}"]: 공백 경로는 'i=...' 인자 전체가 한 번 따옴표로 묶인다
+    (list2cmdline). 스크립트 경로에 공백이 없으면 따옴표 2개 → cmd /c 가 지우지 않는다; .bat 은 %* 로 그대로 넘긴다."""
+    a = ss.fake_adapter(**{"solver.lsdyna.batch_command": ["cmd", "/c", "{script}", "i={main}"],
+                           "solver.lsdyna.script": r"C:\tools\lsdyna\run_mpp.bat"})
+    main = tmp_path / "my work" / "main.k"
+    cmd = build_command(a.runner_settings(), main, 2, "implicit")
+    assert cmd == ["cmd", "/c", r"C:\tools\lsdyna\run_mpp.bat", f"i={main.resolve()}"]
+    line = subprocess.list2cmdline(cmd)
+    assert line == f'cmd /c C:\\tools\\lsdyna\\run_mpp.bat "i={main.resolve()}"' and line.count('"') == 2
+
+
+def test_space_in_workdir_reaches_solver_as_one_argument(tmp_path, monkeypatch):
+    a = ss.fake_adapter()
+    case = ss.make_case("bending3p-param", tmp_path)
+    prep = a.prepare(case, {"body": ss.body_material()}, tmp_path / "run dir")
+    ss.set_behavior(monkeypatch, tmp_path, {"implicit": "normal"})
+    assert run_batch(a.runner_settings(), prep.main_file, 1, 30, Never(), "implicit").state is RunState.NORMAL
+    got = json.loads((prep.workdir / "fake_args.json").read_text())
+    assert got["argv"][0] == f"i={prep.main_file.resolve()}"
+
+
+def test_batch_script_failure_is_error_by_exit_code_only(prepared, monkeypatch, tmp_path):
+    a, prep = prepared
+    ss.set_behavior(monkeypatch, tmp_path, {"implicit": "batch_fail"})
+    r = run_batch(a.runner_settings(), prep.main_file, 2, 30, Never(), "implicit")
+    assert r.state is RunState.ERROR and r.license_waits == 0
+    assert "exited with code 1" in r.message and "E r r o r: Failed to initialize" in r.message
+    assert not (prep.workdir / "d3hsp").exists()
+
+
+def test_nonzero_exit_wins_over_normal_termination(prepared, monkeypatch, tmp_path):
+    a, prep = prepared
+    ss.set_behavior(monkeypatch, tmp_path, {"implicit": "normal", "mpp": True, "exit_code": 3})
+    r = run_batch(a.runner_settings(), prep.main_file, 2, 30, Never(), "implicit")
+    assert "N o r m a l" in (prep.workdir / "d3hsp").read_text()
+    assert r.state is RunState.ERROR and "exited with code 3" in r.message
+
+
+def test_nonzero_exit_keeps_diverged(prepared, monkeypatch, tmp_path):
+    a, prep = prepared
+    ss.set_behavior(monkeypatch, tmp_path, {"implicit": "diverge", "mpp": True})
+    r = run_batch(a.runner_settings(), prep.main_file, 2, 30, Never(), "implicit")
+    assert r.state is RunState.DIVERGED and "exited with code 1" in r.message
+
+
+def test_mpp_outputs_judged_and_extracted(prepared, monkeypatch, tmp_path):
+    """MPP: d3hsp + mes0000/mes0001(messag 없음) + binout0000 → 정상 판정·F-δ 추출·랭크 mes 의 초기 관통."""
+    a, prep = prepared
+    ss.set_behavior(monkeypatch, tmp_path, {"implicit": "normal", "mpp": True, "penetration_mm": 2.0e-3})
+    st = a.run(prep, 2, 30, Never())
+    names = {p.name for p in prep.workdir.iterdir()}
+    assert {"d3hsp", "mes0000", "mes0001", "binout0000"} <= names and not names & {"messag", "binout"}
+    assert st.state is RunState.NORMAL and st.solver_version == "R16.1.0"
+    ex = a.extract(prep, st)
+    assert len(ex.curves) > 0
+    assert a.initial_penetration_m(prep, st) == pytest.approx(2.0e-6)
+    a.cleanup(prep, "minimal")
+    kept = {p.name for p in prep.workdir.iterdir()}
+    assert {"d3hsp", "mes0000", "mes0001", "binout0000"} <= kept

@@ -11,7 +11,10 @@
 | `rcforc_side_codes` | binout rcforc `side` 값 ↔ slave/master |
 | `long_format` | 재료 카드 long 형식 `auto`, `never`, `always` |
 | `single_element_stress_var`, `single_element_steps` | 1요소 덱 결과 변수·증분 수 |
-| `env` | 배치 실행 환경변수 추가(사내 라이선스 서버 등) |
+| `env` | 배치 실행 환경변수 추가(사내 라이선스 서버 등, 치환 없음) |
+
+설정 `solver.lsdyna.batch_env`(맵, 값에 batch_command 와 같은 치환 키)는 자식 환경변수로 주입한다. 키가 설정 표에
+없으면(계약 반영 전) 기본값 `DEFAULT_BATCH_ENV` = `{"MO_NCPU": "{ncpu}"}`.
 
 상태는 객체에 두지 않는다(`PreparedRun` 핸들). 예외: 마지막으로 읽은 솔버 버전 문자열(`solver_version()`).
 """
@@ -46,7 +49,7 @@ from ...deck.materials import SUPPORTED_EXTENSIONS, card_text, check_extensions
 from .binout import open_binout
 from .extract import SUPPORTED_EXTRACTORS, ExtractSettings, extract_case
 from .runner import RunnerSettings, run_batch
-from .termination import initial_penetration_mm
+from .termination import initial_penetration_mm, mpp_message_files
 from . import single_element as se
 
 FALLBACK_DIR = "explicit"
@@ -60,6 +63,10 @@ DEFAULT_DIVERGENCE_PATTERNS = (
     r"(?i)too many reformations",
 )
 DEFAULT_PENETRATION_PATTERN = r"initial(?:ly)?\s+penetrat\w*[^\n=]*=\s*([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)"
+
+#: solver.lsdyna.batch_env 기본값 — 코어 수를 하드코딩한 MPP 배치 스크립트가 `-np %MO_NCPU%`로 받는다
+DEFAULT_BATCH_ENV: Mapping[str, str] = {"MO_NCPU": "{ncpu}"}
+BATCH_ENV_KEY = "solver.lsdyna.batch_env"
 
 Keep = Literal["all", "results", "minimal"]
 
@@ -132,7 +139,12 @@ class LsDynaAdapter:
             license_interval_s=float(c.get("solver.license_retry.interval_s")),
             license_max_wait_s=float(c.get("solver.license_retry.max_wait_s")),
             env={str(k): str(v) for k, v in (o.get("env") or {}).items()},
+            batch_env=self.batch_env(),
         )
+
+    def batch_env(self) -> dict[str, str]:
+        raw = self.config.get(BATCH_ENV_KEY) if BATCH_ENV_KEY in self.config else DEFAULT_BATCH_ENV
+        return {str(k): str(v) for k, v in dict(raw or {}).items()}
 
     def extract_settings(self) -> ExtractSettings:
         codes = self.options.get("rcforc_side_codes")
@@ -212,12 +224,14 @@ class LsDynaAdapter:
         return extract_case(open_binout(rundir), prepared.case, rundir, status.mode_used, self.extract_settings())
 
     def initial_penetration_m(self, prepared: PreparedRun, status: RunStatus) -> float | None:
-        """d3hsp 초기 관통 보고 최대값 [m] (recipe.md §7.2 VERIFY_PENETRATION). 보고가 없으면 None."""
-        d3hsp = self.result_dir(prepared, status) / "d3hsp"
-        if not d3hsp.is_file():
-            return None
-        mm = initial_penetration_mm(d3hsp.read_bytes().decode("utf-8", errors="replace"), self.penetration_pattern)
-        return None if mm is None else units.mm_to_m(mm)
+        """d3hsp(+ MPP 랭크별 mes####) 초기 관통 보고 최대값 [m] (recipe.md §7.2 VERIFY_PENETRATION). 보고가 없으면 None.
+        MPP 에서는 접촉 초기 관통 경고가 랭크별 mes#### 에만 남을 수 있어 함께 읽는다."""
+        rundir = self.result_dir(prepared, status)
+        files = [p for p in [rundir / "d3hsp", rundir / "messag"] if p.is_file()] + mpp_message_files(rundir)
+        vals = [initial_penetration_mm(p.read_bytes().decode("utf-8", errors="replace"), self.penetration_pattern)
+                for p in files]
+        vals = [v for v in vals if v is not None]
+        return units.mm_to_m(max(vals)) if vals else None
 
     def solver_version(self) -> str | None:
         return self._last_version

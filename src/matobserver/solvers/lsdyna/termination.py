@@ -2,6 +2,9 @@
 
 문구·정규식은 설정(`solver.lsdyna.termination_patterns`, `license_error_patterns`, `version_pattern`)과
 플러그인 옵션(`divergence_patterns`, `penetration_pattern`)에서만 온다.
+
+MPP: `messag` 대신 랭크별 `mes0000`, `mes0001`, ... 을 쓴다(d3hsp 는 같은 이름). 판정은 모든 `mes####`를 읽는다.
+버전 정규식에 이름 그룹 `ver`(필수)·`mode`·`prec`가 있으면 "R16.1.0 MPP d" 형태로 정규화한다.
 """
 
 from __future__ import annotations
@@ -26,13 +29,35 @@ class TerminationInfo:
     version: str | None
 
 
+_MES_RE = re.compile(r"mes\d{4,}")
+
+
+def mpp_message_files(rundir: Path) -> list[Path]:
+    """MPP 랭크별 메시지 파일 `mes0000`, `mes0001`, ... (이름순)."""
+    return sorted(p for p in Path(rundir).iterdir() if p.is_file() and _MES_RE.fullmatch(p.name))
+
+
 def read_logs(rundir: Path, names: Sequence[str] = LOG_FILES + (RUN_LOG,)) -> dict[str, str]:
+    """`names` + (MPP) 모든 `mes####`."""
+    paths = [Path(rundir) / n for n in names]
+    paths += [p for p in mpp_message_files(rundir) if p.name not in names]
     out = {}
-    for n in names:
-        p = Path(rundir) / n
+    for p in paths:
         if p.is_file():
-            out[n] = normalize_newlines(p.read_bytes().decode("utf-8", errors="replace"))
+            out[p.name] = normalize_newlines(p.read_bytes().decode("utf-8", errors="replace"))
     return out
+
+
+def _version(m: re.Match[str]) -> str:
+    gi = m.re.groupindex
+    if "ver" in gi:
+        parts = [m.group("ver")]
+        if "mode" in gi and m.group("mode"):
+            parts.append(m.group("mode").upper())
+        if "prec" in gi and m.group("prec"):
+            parts.append(m.group("prec").lower())
+        return " ".join(p.strip() for p in parts)
+    return (m.group(1) if m.groups() else m.group(0)).strip()
 
 
 LICENSE_TAIL_LINES = 60
@@ -55,15 +80,16 @@ def judge(logs: Mapping[str, str], *, termination_patterns: Mapping[str, Sequenc
     """우선순위: Error termination(라이선스 → license, 수렴 실패 → diverged, 그 외 error) > Normal termination >
     문구 없음(라이선스 문구 → license, 그 외 unknown)."""
     logs = {k: normalize_newlines(v) for k, v in logs.items()}  # Windows LS-DYNA 로그(CRLF) 허용
-    solver_text = "\n".join(logs.get(n, "") for n in LOG_FILES)
+    solver_names = [n for n in LOG_FILES if n in logs] + sorted(n for n in logs if n not in LOG_FILES and n != RUN_LOG)
+    solver_text = "\n".join(logs[n] for n in solver_names)
     # 라이선스 문구는 각 로그의 끝부분에서만 찾는다(d3hsp 머리말의 'Licensed to' 등 오검출 방지)
-    tail_text = "\n".join(_tail(logs.get(n, "")) for n in LOG_FILES + (RUN_LOG,))
+    tail_text = "\n".join(_tail(logs[n]) for n in solver_names + ([RUN_LOG] if RUN_LOG in logs else []))
     version = None
-    for n in ("d3hsp", "messag", "mes0000", RUN_LOG):
+    for n in solver_names + [RUN_LOG]:
         if n in logs:
             m = re.search(version_pattern, logs[n])
             if m:
-                version = (m.group(1) if m.groups() else m.group(0)).strip()
+                version = _version(m)
                 break
     err = _search(termination_patterns.get("error", ()), solver_text)
     lic = _search(license_patterns, tail_text)

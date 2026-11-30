@@ -59,6 +59,16 @@ def make_reference_binout() -> None:
 LOGS = {
     "normal_implicit.txt": " Version : smp d R13.1.1\n ...\n N o r m a l    t e r m i n a t i o n   11/08/26 10:00:00\n",
     "normal_mpp.txt": "     |  Version : mpp s R12.0.0                      |\n Normal termination\n",
+    # R16.1 MPP double (Windows, Intel MPI 2018) d3hsp 머리말 형태 — 실제 문구는 G3에서 대조(추정)
+    "normal_mpp_r16.txt": ("     |  Version : mpp d R16.1.0    Date: 06/27/2025    |\n"
+                           "     |  Revision: R16.1-117-g4b5b2b2   Time: 10:00:00  |\n"
+                           "     |  Features enabled in this version:              |\n"
+                           "     |    Distributed Memory Parallel                  |\n"
+                           "     |  Precision  : Double precision (I8R8)           |\n"
+                           "     |  Licensed to: ANSYS2024R1 license               |\n"
+                           " N o r m a l    t e r m i n a t i o n   11/30/26 10:00:00\n"),
+    # 사내 .bat 환경 초기화 실패 (LS-DYNA 기동 전) — mo_run.log 에만 남는다
+    "batch_init_fail.txt": "E r r o r: Failed to initialize the LS-DYNA environment (lsdynaintelvar.bat).\n",
     "error.txt": " Version : smp d R13.1.1\n *** Error 10111 (KEY+111)\n E r r o r    t e r m i n a t i o n   11/08/26\n",
     "license.txt": " Version : smp d R13.1.1\n ***  LICENSE ERROR : Unable to checkout license (FlexNet)\n E r r o r    t e r m i n a t i o n\n",
     "license_no_term.txt": "lmgrd is not running: License server machine is down or not responding.\n",

@@ -3,6 +3,10 @@
 * 명령 = `solver.lsdyna.batch_command`(인자 템플릿 리스트) 치환. 치환 키: `{script}` `{main}`(절대 경로)
   `{main_name}`(파일명) `{workdir}` `{ncpu}` `{mode}`(smp|mpp) `{precision}`(single|double) `{analysis}`(implicit|explicit).
   경로·인자는 코드에 쓰지 않는다.
+* 자식 환경변수 = `solver.lsdyna.batch_env`(맵, 값에 같은 치환 키; 기본 `{"MO_NCPU": "{ncpu}"}`) + 플러그인 옵션 `env`.
+  배치 스크립트가 코어 수를 하드코딩한 경우(MPP `mpiexec -np 2`) `-np %MO_NCPU%`로 받게 한다.
+* 판정: 라이선스 오류(재시도) > 배치 종료 코드 ≠ 0(→ ERROR, 수렴 실패 문구가 있으면 DIVERGED) > d3hsp/messag/mes####
+  종료 문구. 스크립트 자체 오류(LS-DYNA 기동 전 실패, 로그 없음)도 종료 코드만으로 실패가 된다.
 * 작업 디렉터리 = 메인 덱 폴더. stdout/stderr → `mo_run.log`.
 * 시간 상한: 시도당 `timeout_s`. 초과 시 SIGTERM(프로세스 그룹) → `kill_grace_s` 후 SIGKILL → TIMEOUT.
 * 취소: `poll_interval_s` 간격으로 `CancelToken.is_set()` 확인 → 같은 종료 절차 → CANCELLED.
@@ -45,6 +49,7 @@ class RunnerSettings:
     license_interval_s: float
     license_max_wait_s: float
     env: Mapping[str, str] = field(default_factory=dict)
+    batch_env: Mapping[str, str] = field(default_factory=dict)  # 값 = 치환 템플릿
 
 
 @dataclass(frozen=True)
@@ -67,8 +72,8 @@ def _clear_stale(rundir: Path) -> None:
             p.unlink()
 
 
-def build_command(s: RunnerSettings, main_file: Path, ncpu: int, analysis: str) -> list[str]:
-    values = {
+def _values(s: RunnerSettings, main_file: Path, ncpu: int, analysis: str) -> dict[str, str | None]:
+    return {
         "script": s.script,
         "main": str(Path(main_file).resolve()),
         "main_name": Path(main_file).name,
@@ -78,12 +83,28 @@ def build_command(s: RunnerSettings, main_file: Path, ncpu: int, analysis: str) 
         "precision": s.precision,
         "analysis": analysis,
     }
+
+
+def build_command(s: RunnerSettings, main_file: Path, ncpu: int, analysis: str) -> list[str]:
+    values = _values(s, main_file, ncpu, analysis)
     if any("{script}" in a for a in s.batch_command) and not s.script:
         raise SolverUnavailable("solver.lsdyna.script is not configured")
     try:
         return [a.format(**values) for a in s.batch_command]
     except KeyError as e:
         raise SolverUnavailable(f"solver.lsdyna.batch_command has unknown placeholder {e}") from None
+
+
+def build_env(s: RunnerSettings, main_file: Path, ncpu: int, analysis: str) -> dict[str, str]:
+    """자식 프로세스에 더할 환경변수: 플러그인 옵션 `env`(그대로) 위에 `batch_env`(치환)를 얹는다."""
+    values = _values(s, main_file, ncpu, analysis)
+    out = {str(k): str(v) for k, v in s.env.items()}
+    for k, v in s.batch_env.items():
+        try:
+            out[str(k)] = str(v).format(**values)
+        except KeyError as e:
+            raise SolverUnavailable(f"solver.lsdyna.batch_env[{k!r}] has unknown placeholder {e}") from None
+    return out
 
 
 #: Windows CREATE_NEW_PROCESS_GROUP (subprocess 상수는 Windows 에만 있다)
@@ -137,12 +158,12 @@ def _terminate(proc: subprocess.Popen[Any], grace_s: float, os_name: str = os.na
     proc.wait()
 
 
-def _attempt(s: RunnerSettings, cmd: list[str], rundir: Path, timeout_s: float,
-             cancel: CancelToken) -> tuple[str, float, RunState | None]:
-    """한 번 실행. 반환 (종료 사유 'exit'|'timeout'|'cancel', 경과, 강제 상태)."""
+def _attempt(s: RunnerSettings, cmd: list[str], rundir: Path, timeout_s: float, cancel: CancelToken,
+             extra_env: Mapping[str, str]) -> tuple[str, float, RunState | None, int | None]:
+    """한 번 실행. 반환 (종료 사유 'exit'|'timeout'|'cancel', 경과, 강제 상태, 종료 코드)."""
     t0 = time.monotonic()
     env = dict(os.environ)
-    env.update(s.env)
+    env.update(extra_env)
     with open(rundir / RUN_LOG, "wb") as log:
         try:
             proc = subprocess.Popen(cmd, cwd=rundir, stdout=log, stderr=subprocess.STDOUT, env=env, **popen_kwargs())
@@ -151,16 +172,16 @@ def _attempt(s: RunnerSettings, cmd: list[str], rundir: Path, timeout_s: float,
         poll = max(min(s.poll_interval_s, 1.0), 0.01)
         while True:
             try:
-                proc.wait(timeout=poll)
-                return "exit", time.monotonic() - t0, None
+                rc = proc.wait(timeout=poll)
+                return "exit", time.monotonic() - t0, None, rc
             except subprocess.TimeoutExpired:
                 pass
             if cancel.is_set():
                 _terminate(proc, s.kill_grace_s)
-                return "cancel", time.monotonic() - t0, RunState.CANCELLED
+                return "cancel", time.monotonic() - t0, RunState.CANCELLED, None
             if time.monotonic() - t0 > timeout_s:
                 _terminate(proc, s.kill_grace_s)
-                return "timeout", time.monotonic() - t0, RunState.TIMEOUT
+                return "timeout", time.monotonic() - t0, RunState.TIMEOUT, None
 
 
 def _sleep_cancellable(seconds: float, poll: float, cancel: CancelToken) -> bool:
@@ -179,12 +200,13 @@ def run_batch(s: RunnerSettings, main_file: Path, ncpu: int, timeout_s: float, c
               analysis: str) -> AttemptResult:
     rundir = Path(main_file).parent
     cmd = build_command(s, main_file, ncpu, analysis)
+    extra_env = build_env(s, main_file, ncpu, analysis)
     waited = 0.0
     waits = 0
     total = 0.0
     while True:
         _clear_stale(rundir)
-        reason, elapsed, forced = _attempt(s, cmd, rundir, timeout_s, cancel)
+        reason, elapsed, forced, rc = _attempt(s, cmd, rundir, timeout_s, cancel, extra_env)
         total += elapsed
         logs = read_logs(rundir)
         info = judge(logs, termination_patterns=s.termination_patterns, license_patterns=s.license_patterns,
@@ -200,9 +222,22 @@ def run_batch(s: RunnerSettings, main_file: Path, ncpu: int, timeout_s: float, c
                 return AttemptResult(RunState.CANCELLED, total, "cancelled during license wait", info.version, waits, ())
             waited += s.license_interval_s
             continue
+        if rc:  # 종료 코드 ≠ 0 우선: 'Normal termination'이 있어도 실패(배치 스크립트 자체 오류 포함)
+            state = RunState.DIVERGED if info.verdict == "diverged" else RunState.ERROR
+            detail = info.message if info.verdict in ("error", "diverged") else _last_line(logs.get(RUN_LOG, ""))
+            msg = f"batch command exited with code {rc}" + (f": {detail}" if detail else "")
+            return AttemptResult(state, total, msg, info.version, waits, ())
         state = {"normal": RunState.NORMAL, "diverged": RunState.DIVERGED}.get(info.verdict, RunState.ERROR)
         msg = info.message or ("no termination message in d3hsp/messag" if state is RunState.ERROR else "")
         return AttemptResult(state, total, msg, info.version, waits, ())
 
 
-__all__ = ["RunnerSettings", "AttemptResult", "SolverUnavailable", "build_command", "run_batch", "LOG_FILES"]
+def _last_line(text: str, limit: int = 300) -> str:
+    """배치 로그의 마지막 비어 있지 않은 줄(오류 문구 표시용, 길이 제한)."""
+    for ln in reversed(text.split("\n")):
+        if ln.strip():
+            return ln.strip()[:limit]
+    return ""
+
+
+__all__ = ["RunnerSettings", "AttemptResult", "SolverUnavailable", "build_command", "build_env", "run_batch", "LOG_FILES"]
