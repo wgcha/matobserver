@@ -166,3 +166,43 @@ def test_m10_resolved_options_and_regularization(make_plugin, plugin_name):
     assert m0.regularization_residuals(th).size == 0
     auto = _model(make_plugin, {"max_strain_auto": True, "max_strain": 0.2})
     assert auto.resolved_options()["max_strain"] == pytest.approx(min(0.2, HINTS["eps_p_max0"] + HINTS["sigma_y0"] / HINTS["E0"]))
+
+
+# ---- (1.4) M11·M12 ----
+FLOW_E = np.linspace(0.0, 0.4, 16)
+FLOW_S = 9.0e7 * (0.01 + FLOW_E) ** 0.15
+FLOW = {**{f"flow_eps_{k:02d}": float(v) for k, v in enumerate(FLOW_E)},
+        **{f"flow_sig_{k:02d}": float(v) for k, v in enumerate(FLOW_S)}}
+HINTS_C = {"E0": 2.5e9, "sigma_y0": 4.5e7, "eps_p_max0": 0.45}
+
+
+def test_m11_family_j2(make_plugin):
+    m = _model(make_plugin)
+    assert getattr(m.capabilities(), "family", "j2_plasticity") == "j2_plasticity"
+    nm = m.to_neutral({p.name: p.initial for p in m.param_space().params})
+    assert getattr(nm, "family", "j2_plasticity") == "j2_plasticity" and dict(getattr(nm, "blocks", {})) == {}
+    assert set(nm.to_card_blocks()) == {"elastic", "table", "rate_table"}
+
+
+def test_m12_flow_hints(make_plugin, plugin_name):
+    plain = _model(make_plugin, {}, hints=HINTS_C)
+    sp0 = plain.param_space()
+    hinted = _model(make_plugin, {}, hints={**HINTS_C, **FLOW, "mu0": 0.1})
+    sp = hinted.param_space()
+    assert [(p.name, p.lower, p.upper) for p in sp.params] == [(p.name, p.lower, p.upper) for p in sp0.params]
+    for p in sp.params:
+        assert p.lower <= p.initial <= p.upper
+    again = _model(make_plugin, {}, hints=HINTS_C)
+    assert again.param_space() == sp0  # 힌트 없으면 1.3과 같은 initial(비트 동일)
+    init = {p.name: p.initial for p in sp.params}
+    if plugin_name == "mat024_table":
+        nodes = np.asarray(hinted.nodes)
+        want = np.maximum.accumulate(np.interp(nodes, FLOW_E, FLOW_S))
+        got = hinted.node_stresses(init)
+        assert np.max(np.abs(got / want - 1)) <= 1e-9
+    elif plugin_name == "mat024_coeff":
+        init0 = {p.name: p.initial for p in sp0.params}
+        assert hinted.flow_rms(init) <= hinted.flow_rms(init0)
+        assert hinted.flow_rms(init) <= 1e-3
+    else:
+        assert init == {p.name: p.initial for p in sp0.params}

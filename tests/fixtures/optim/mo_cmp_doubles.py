@@ -340,3 +340,47 @@ def cmp_test(test_key: str, runs, manifest, geometry, *, store_dir: Path, fricti
         if v is not None and k not in have:
             object.__setattr__(t, k, v)
     return t
+
+
+# ======================================================================================
+# 엔진 경로 시험용 어댑터 더블 (O-26 생략 사유, O-38 유효 범위)
+# ======================================================================================
+from matobserver.solvers.surrogate.compression import SurrogateCompressionAdapter as _SC  # noqa: E402
+
+
+class FailAtMuAdapter(_SC):
+    """옵션 fail_mu(기본 0.3)인 fric 케이스를 ERROR로 (friction_check run_failed)."""
+
+    name: ClassVar[str] = "fail_mu_cmp"
+    version: ClassVar[str] = "0.0.1"
+
+    def prepare(self, case, materials, workdir, mode=None, overrides=None):
+        fm = float(self.options.get("fail_mu", 0.3))
+        if abs(float(case.params_si.get("fric", -1.0)) - fm) < 1e-12:
+            case = __import__("dataclasses").replace(case, manifest={**case.manifest, "surrogate": {"force_state": "error"}})
+        return super().prepare(case, materials, workdir, mode, overrides)
+
+
+class PercentileAdapter(_SC):
+    """field_percentile = 옵션 ratio × field_max (O-38: min(field_max, p90) 두 경우)."""
+
+    name: ClassVar[str] = "pct_cmp"
+    version: ClassVar[str] = "0.0.1"
+
+    def extract(self, prepared, status):
+        ex = super().extract(prepared, status)
+        r = float(self.options.get("ratio", 0.8))
+        fp = getattr(ex, "field_percentile", {}) or {}
+        new = {s: {"p": v["p"], "value": v["value"] * r} for s, v in fp.items()}
+        try:
+            object.__setattr__(ex, "field_percentile", new)
+        except Exception:
+            pass
+        return ex
+
+
+def double_entries() -> list[PluginEntry]:
+    m = "mo_cmp_doubles"
+    return [PluginEntry("solver", "fail_mu_cmp", f"{m}:FailAtMuAdapter", "0.0.1"),
+            PluginEntry("solver", "pct_cmp", f"{m}:PercentileAdapter", "0.0.1"),
+            PluginEntry("solver", "spy_beam", "mo_optim_doubles:SpyAdapter", "0.0.1")]

@@ -297,6 +297,7 @@ def finalize(*, prep: Prepared, ev: Evaluator, services: Any, results: list, the
     cfg, reg = services.config, services.registry
     spec = prep.spec
     prep._cfg = cfg  # type: ignore[attr-defined]
+    prep._theta = dict(theta)  # type: ignore[attr-defined]
     warnings: list[dict[str, Any]] = list(prep.warnings) + list(diag_warnings)
     arts = Artifacts(services)
     tol_b = float(cfg.get("result.at_bound_tol"))
@@ -544,9 +545,10 @@ def _test_summary(tc: TestCtx, tparams: Mapping[str, float], tol_b: float, prep:
     cc0 = tc.cases[0] if tc.cases else None
     ats = [at for rc in tc.runs for at in rc.aligned.values() if at.ok]
     idp = {}
+    fixed_t = prep.fixed_test_params if prep is not None else {}
     for p in tc.space.params:
         local = p.name[len(f"_test.{tc.key}."):]
-        if local in tparams:
+        if local in tparams and p.name not in fixed_t:  # 체크로 고정된 μ는 식별 변수가 아니다
             idp[local] = _param_result(p, tparams[local], tol_b)
     g = cc0.geometry if cc0 is not None else None
     geom = {"kind": (tc.kind if tc.geometry_raw.get("kind") in (None, "auto") else tc.geometry_raw.get("kind")),
@@ -620,10 +622,10 @@ def _friction_summary(tc: TestCtx, tparams: Mapping[str, float], prep: Prepared 
         lead = f"_test.{tc.share_from}.mu"
         v = None
         if prep is not None:
-            v = prep.fixed_test_params.get(lead)
+            v = prep.fixed_test_params.get(lead, getattr(prep, "_theta", {}).get(lead))
         return {"mode": "shared", "value": v, "source": "shared", "share_with": tc.share_from,
                 "check": (prep.friction_checks.get(tc.share_from) if prep is not None else None)}
-    if "mu" in tparams:
+    if "mu" in tparams and f"_test.{tc.key}.mu" not in (prep.fixed_test_params if prep is not None else {}):
         return {"mode": "identify", "value": float(tparams["mu"]), "source": "identified", "share_with": None,
                 "check": check}
     mname = f"_test.{tc.key}.mu"

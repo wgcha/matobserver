@@ -26,7 +26,7 @@ SEEDS = CD.SEEDS
 
 
 def _svc(root: Path, cfg: dict | None = None):
-    return D.FakeServices(Path(root), CD.make_registry(), Config(cfg or {}))
+    return D.FakeServices(Path(root), CD.make_registry(), Config({**CFG, **(cfg or {})}))
 
 
 def _ref():
@@ -35,7 +35,10 @@ def _ref():
 
 # testspec.md §8.3 정칙화 기준 기울기 s_ref = σ_y/max_strain 은 압축(max_strain ≈ 0.5)에서 기본 w = 0.01의 J_reg가 데이터 J를
 # 수백 배 압도한다(무잡음 테이블 오차 27%). G2-압축 테이블 잡은 슬롯 옵션 smoothing_weight = 0 (계약 미해결 보고).
-TABLE_OPTS = {"smoothing_weight": 0.0}
+# 노드 0.002는 압축 격자(공칭 변형률 0.4/170점)로 분해되지 않아 첫 노드를 0.01로(슬롯 옵션 first_node_strain).
+TABLE_OPTS = dict(F["table_options"])
+# G2-압축 노이즈 0.5%에서 max_slope 기본(창 0.02·대역 0.9)은 선택 편향(x₀·k₀) → 창 0.05(허용 상한) (G3-8 보고; O-22 탄성 전용은 대역 0.7). 잡 설정으로만 준다.
+CFG = dict(F["config"])
 
 
 def slot_input(model: str, name: str = "body", **kw) -> dict:
@@ -81,7 +84,7 @@ def run_o22(noise: float, seed: int, *, root=None) -> dict[str, Any]:
                     root=root, barrel=False, friction={"mode": "fixed", "value": c["mu"]}, swift_p=None)
     slot = {"slot": "body", "role": "identify", "material_model": "mat001", "reference": _ref()}
     spec = D.make_spec([t], [slot], optimizer=("", {}), elastic_optimizer=("", {}), solver=("surrogate_compression", {}))
-    res = run_calibration(spec, _svc(root))
+    res = run_calibration(spec, _svc(root, c.get("config")))
     return {"res": res, "E_err": res["slots"][0]["card_blocks"]["elastic"]["youngs_modulus"] / MAT["E"] - 1}
 
 
@@ -144,3 +147,110 @@ def run_o26(case: str, noise: float, seed: int = 1, *, root=None, budget: int = 
     res = run_calibration(spec, svc)
     tm = res["metadata"]["tests"][0]
     return {"res": res, "check": tm["friction"]["check"], "friction": tm["friction"], "svc": svc, "spec": spec}
+
+
+def bending_test(key, root, *, noise, seed, slots_layers=None, mats=None, swift_p=None, E=None, C=None):
+    """O-27·O-28 굽힘 시험(G2 굽힘 노이즈 모델 그대로). mats: {slot: (E, swift)}; 층상이면 slots_layers."""
+    from matobserver.solvers.surrogate.beam import Section, three_point_bending
+
+    b = F["o27"]["bending"] if slots_layers is None else {**F["o28"], **F["o28"]["bending"]}
+    W, Hh, L, TL, dmax = b["width"], b["thickness"], b["span"], b["total_length"], b["d_max"]
+    C = b.get("compliance_m_per_n", 1.8e-7) if C is None else C
+    if slots_layers is None:
+        sec = Section.from_boxes([("body", -W / 2, W / 2, 0.0, Hh)])
+        unis = [CD.swift_card(E or MAT["E"], *(swift_p or MAT["swift"]))]
+        man = D.make_manifest(compliance=C)
+        geom = {"kind": "box", "dimensions": {"total_length": TL}}
+    else:
+        boxes = D.section_boxes(W, Hh, slots_layers, "z")
+        sec = Section.from_boxes(boxes)
+        unis = [CD.swift_card(mats[s][0], *mats[s][1]) for s in sec.slots]
+        man = D.make_manifest(slots=[s for s, _ in slots_layers], compliance=C, layered_regions=True)
+        geom = {"kind": "layered_box", "dimensions": {"total_length": TL}, "stack_axis": "z",
+                "layers": [{"slot": s, "thickness": t} for s, t in slots_layers]}
+    d = np.linspace(0.0, dmax, 300)
+    Fv = three_point_bending(sec, unis, L, d).force
+    if noise > 0:
+        Fv = Fv + np.random.default_rng(seed).normal(0.0, noise * np.max(np.abs(Fv)), Fv.shape)
+        Fv[0] = 0.0
+    run = D.make_run(f"{key}r", d + C * Fv, Fv, width=W, thickness=Hh, span=L)
+    return D.make_test(key, [run], man, geom, store_dir=Path(root))
+
+
+def run_o27(model: str, noise: float, seed: int, *, root=None, budget: int = 200) -> dict[str, Any]:
+    """굽힘 box + 압축 원기둥(배럴링, μ identify) 같은 재료 슬롯, 단일 솔버 surrogate_compression."""
+    root = Path(root or tempfile.mkdtemp())
+    c = F["o27"]["compression"]
+    tb = bending_test("t1", root, noise=noise, seed=seed)
+    tc_, info = cyl_test("t2", hd=c["h_over_D"], mu_true=c["mu_true"], strain_max=c["strain_max"], noise=noise,
+                         seed=seed, root=root, barrel=True, friction={"mode": "identify"})
+    spec = D.make_spec([tb, tc_], [slot_input(model)], optimizer=("", {}), elastic_optimizer=("", {}),
+                       solver=("surrogate_compression", {}), max_evaluations=budget)
+    svc = _svc(root)
+    res = run_calibration(spec, svc)
+    s = res["slots"][0]
+    tm = {t["test_key"]: t for t in res["metadata"]["tests"]}
+    truth = D.make_spec([tb, tc_], [{"slot": "body", "role": "identify", "material_model": "mat024_coeff",
+                                     "reference": _ref()}], solver=("surrogate_compression", {}))
+    th = {**_swift_truth(), "_test.t2.mu": c["mu_true"]}
+    return {"res": res, "E_err": s["card_blocks"]["elastic"]["youngs_modulus"] / MAT["E"] - 1,
+            "tab_err": table_err(s, MAT["swift"]), "mu": tm["t2"]["friction"]["value"],
+            "mu_err": abs(tm["t2"]["friction"]["value"] - c["mu_true"]),
+            "decision": (tm["t2"]["friction"].get("check") or {}).get("decision"),
+            "J": res["metadata"]["residuals"]["J"], "J_true": j_true(truth, svc, th),
+            "codes": sorted({w["code"] for w in res["metadata"]["warnings"]})}
+
+
+def run_o28(*, root=None, budget: int = 300, slots_override=None) -> dict[str, Any]:
+    """모드 B 탄소성: 2슬롯 layered_box 굽힘(stack z) + 압축(stack z, 직렬). 무잡음."""
+    root = Path(root or tempfile.mkdtemp())
+    c = F["o28"]
+    mats = {s: (v["E"], tuple(v["swift"])) for s, v in c["slots"].items()}
+    layers = [(s, t) for s, t in c["layers"]]
+    tb = bending_test("t1", root, noise=0.0, seed=0, slots_layers=layers, mats=mats)
+    cc = c["compression"]
+    W = c["width"]
+    T_ = W
+    H = cc["height"]
+    from matobserver.solvers.surrogate.compression import compress_layers
+
+    unis = {s: CD.swift_card(*mats[s][:1], *mats[s][1]) for s in mats}
+    d = np.linspace(0.0, cc["strain_max"] * H, 4000)
+    clayers = [(s, t) for s, t in cc["layers"]]
+    Fv = compress_layers([(s, t, W * T_) for s, t in clayers], unis, "z", d, cc["mu"])["F"]
+    Cc = 2.0e-8  # 교정된 압축(미교정이면 §8.5 규칙으로 압축 탄성 가중이 0이 되어 두 E가 굽힘 하나로만 정해진다)
+    run = CD.cmp_run("t2r", d + Cc * Fv, Fv, dims={"height": H, "width": W, "thickness": T_})
+    man = CD.cmp_manifest(model="3d", slots=[s for s, _ in layers], layered=True, symmetry="quarter", barrel=False,
+                          compliance=Cc)
+    geom = {"kind": "layered_box", "stack_axis": "z", "dimensions": {"width": W, "thickness": T_, "height": H},
+            "layers": [{"slot": s, "thickness": t} for s, t in clayers]}
+    tc_ = CD.cmp_test("t2", [run], man, geom, store_dir=root, friction={"mode": "fixed", "value": cc["mu"]})
+    slots = slots_override or [slot_input("mat024_coeff", name=s) for s in mats]
+    spec = D.make_spec([tb, tc_], slots, mode="B", optimizer=("", {}), elastic_optimizer=("", {}),
+                       solver=("surrogate_compression", {}), max_evaluations=budget)
+    res = run_calibration(spec, _svc(root))
+    out = {"res": res}
+    for s in res["slots"]:
+        e_t, sw = mats[s["slot"]]
+        out[s["slot"]] = {"E_err": s["card_blocks"]["elastic"]["youngs_modulus"] / e_t - 1,
+                          "tab_err": table_err(s, sw)}
+    return out
+
+
+def run_o37(*, root=None, budget: int = 80, noise: float = 0.0, seed: int = 0) -> dict[str, Any]:
+    """C 식별 옵션: E fixed_value, 곡선에 참 C 가산(시험측 보정 없음, 해석측 x += C·F)."""
+    root = Path(root or tempfile.mkdtemp())
+    c = F["o37"]
+    t, _ = cyl_test("t1", hd=c["h_over_D"], mu_true=c["mu"], strain_max=c["strain_max"], noise=noise, seed=seed,
+                    root=root, barrel=False, friction={"mode": "fixed", "value": c["mu"]}, C=c["C_true"])
+    t = CD.cmp_test("t1", t.runs, {**t.recipe.manifest, "compliance": None}, t.geometry, store_dir=root,
+                    friction={"mode": "fixed", "value": c["mu"]}, compliance={"mode": "identify"})
+    K, e0, n = MAT["swift"]
+    slot = slot_input("mat024_coeff", params={"E": {"fixed_value": c["E"]}})
+    spec = D.make_spec([t], [slot], optimizer=("", {}), elastic_optimizer=("", {}), solver=("surrogate_compression", {}),
+                       max_evaluations=budget)
+    res = run_calibration(spec, _svc(root))
+    tm = res["metadata"]["tests"][0]
+    C = tm["identified_params"]["compliance"]["value"]
+    return {"res": res, "C": C, "C_err": C / c["C_true"] - 1, "compliance": res["metadata"]["compliance"][0],
+            "tab_err": table_err(res["slots"][0], MAT["swift"])}

@@ -50,8 +50,27 @@ SLOT = {
                       "properties": {"law": {"enum": [None, "swift", "voce", "swift_voce"]}}},
         "derived": {"type": "object", "required": ["lsdyna_keyword"]},
         "regularization": {"oneOf": [{"type": "null"}, {"type": "object", "required": ["kind", "weight", "J_reg"]}]},
+        "material_family": {"type": "string"},  # (1.4) result.md §2
     },
 }
+
+# (1.4) result.md §4.1 압축 필드
+FRICTION_CHECK = {"oneOf": [{"type": "null"}, {"type": "object",
+                                              "required": ["mu_values", "d_force", "d_barrel", "noise_level", "tol",
+                                                           "decision", "reason"],
+                                              "properties": {"decision": {"enum": ["identify", "fixed_insensitive",
+                                                                                   "skipped"]},
+                                                             "reason": {"enum": [None, "no_plastic_region", "run_failed",
+                                                                                 "budget"]}}}]}
+FRICTION = {"oneOf": [{"type": "null"}, {"type": "object", "required": ["mode", "value", "source", "share_with", "check"],
+                                         "properties": {"mode": {"enum": ["identify", "fixed", "shared"]},
+                                                        "source": {"enum": ["identified", "fixed_request",
+                                                                            "fixed_insensitive", "fixed_elastic_only",
+                                                                            "shared"]},
+                                                        "check": FRICTION_CHECK}}]}
+TEST_WINDOW = {"type": "object", "required": ["axis", "x_min", "x_max", "x_elastic_end"],
+               "properties": {"x_toe_fit_hi": _num_n, "x_final": {"type": ["object", "null"]},
+                              "cut_by": {"enum": [None, "data_end", "failure", "user_window", "max_nominal_strain"]}}}
 
 WARNING = {"type": "object", "required": ["code", "message"], "properties": {"code": {"type": "string"},
                                                                              "message": {"type": "string"}}}
@@ -68,10 +87,19 @@ METADATA = {
         "test_types": {"type": "array", "items": {"type": "string"}},
         "tests": {"type": "array", "items": {"type": "object", "required": [
             "test_key", "test_type", "recipe_ref", "recipe_params", "geometry", "displacement_channel", "runs", "cases",
-            "window", "identified_params", "weight"]}},
+            "window", "identified_params", "weight"],
+            "properties": {"window": TEST_WINDOW, "friction": FRICTION,
+                           "displacement_channel": {"enum": ["displacement", "deflection", "strain"]},
+                           "scalars": {"type": "object"}, "sign_flipped": {"type": "object"},
+                           "dimension_sources": {"type": "object"},
+                           "region_weights_applied": {"type": "object", "required": ["elastic", "plastic", "source"],
+                                                      "properties": {"source": {"enum": [
+                                                          "request", "default", "auto_uncalibrated_compression"]}}}}}},
         "assumptions": {"type": "array", "items": {"type": "object", "required": ["code", "text"]}},
         "residuals": {"type": "object", "required": ["J", "J_stage", "per_test", "per_run"],
                       "properties": {"J": _num,
+                                     "per_scalar": {"type": "array", "items": {"type": "object", "required": [
+                                         "run_id", "test_key", "response_key", "s_exp", "s_sim", "s_baseline", "J"]}},
                                      "per_run": {"type": "array", "items": {"type": "object", "required": [
                                          "run_id", "test_key", "J", "rmse_N", "max_abs_err_N", "nrmse", "shortfall"]}}}},
         "uncertainty": {"type": "object", "required": ["method", "per_run", "statistics", "notes"],
@@ -84,14 +112,19 @@ METADATA = {
                                 "post_fit": {"type": "array", "items": {"type": "object", "required": [
                                     "stage", "params", "normalized_sensitivity", "correlation", "relative_stdev",
                                     "relative_stdev_is_lower_bound", "condition_number", "evaluations"],
-                                    "properties": {"relative_stdev_is_lower_bound": {"const": True}}}}}},
+                                    "properties": {"relative_stdev_is_lower_bound": {"const": True},
+                                                   "friction": {"type": "object", "required": [
+                                                       "param", "max_abs_corr", "vif", "r2"]}}}}}},
         "compliance": {"type": "array", "items": {"type": "object", "required": [
             "test_key", "displacement_channel", "applied", "value_m_per_n", "reason", "warnings"],
-            "properties": {"reason": {"enum": [None, "missing", "deflectometer"]}}}},
+            "properties": {"reason": {"enum": [None, "missing", "deflectometer", "compressometer", "extensometer",
+                                               "identified"]}}}},
         "equivalence": {"type": "object", "required": ["mode", "load_mode", "configurations", "note"]},
         "termination": {"type": "object", "required": ["reason", "evaluations", "evaluations_failed", "wall_time_s",
                                                        "per_stage", "final_stage", "e_by_stage"],
-                        "properties": {"reason": {"enum": ["budget", "stagnation", "converged", "wall_time"]}}},
+                        "properties": {"reason": {"enum": ["budget", "stagnation", "converged", "wall_time"]},
+                                       "per_stage": {"type": "object", "properties": {"friction_check": {
+                                           "type": "object", "required": ["evaluations", "tests"]}}}}},
         "roundtrip": {"type": "object", "required": ["enabled", "per_slot"],
                       "properties": {"per_slot": {"type": "array", "items": {"type": "object", "required": [
                           "slot", "passed", "max_rel_err", "tolerance", "artifact_id"]}}}},
@@ -103,7 +136,9 @@ METADATA = {
                            "properties": {"per_case": {"type": "array", "items": {"type": "object", "required": [
                                "test_key", "case_id", "status", "run_state", "ke_ie_ratio_max", "vs_implicit",
                                "vs_experiment", "within_tolerance", "artifact_ids"],
-                               "properties": {"status": {"enum": ["ok", "deviation", "failed", "skipped"]}}}}}},
+                               "properties": {"status": {"enum": ["ok", "deviation", "failed", "skipped"]},
+                                              "skip_reason": {"enum": [None, "no_explicit_controls", "mass_scaling",
+                                                                       "adapter_unsupported", "axisymmetric_model"]}}}}}},
         "rate": {"type": "object", "required": ["reference_strain_rate_1_s", "rate_dependence_identified", "rate_model",
                                                 "rate_coefficients", "identified_rate_range_1_s", "advisory"],
                  "properties": {"rate_dependence_identified": {"const": False}}},

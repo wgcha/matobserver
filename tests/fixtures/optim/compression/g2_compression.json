@@ -1,21 +1,148 @@
 {
-  "_doc": "G2-압축 픽스처 (module-boundaries.md §5.3 O-22–O-28·O-37, testspec.md §8.4 O-26). SI. 노이즈 시드 1–13, 곡선 잡음 다음 배럴링 잡음(같은 default_rng(seed)).",
-  "material": {"E": 2.5e9, "swift": [9.0e7, 0.01, 0.15], "nu": 0.38, "rho": 1200.0},
-  "cylinder": {"D0": 0.010},
-  "raw_points": 2000,
-  "compliance_m_per_n": 0.0,
-  "o22": {"h_over_D": 1.5, "mu": 0.1, "strain_max": 0.02},
-  "o23": {"h_over_D": [1.0, 1.5], "mu": 0.1, "strain_max": 0.4},
-  "o24": {"h_over_D": 1.0, "mu_true": [0.05, 0.15, 0.3], "strain_max": 0.4},
-  "o26": {"E": 7.0e10, "swift": [5.0e8, 0.01, 0.2], "D0": 0.010, "mu_true": 0.1,
-          "cases": {"i": {"h_over_D": 3.0, "strain_max": 0.01, "d_t": 0.0128},
-                    "ii": {"h_over_D": 0.5, "strain_max": 0.4, "d_t": 0.19}}},
-  "o27": {"bending": {"width": 0.010, "thickness": 0.004, "span": 0.064, "total_length": 0.080, "d_max": 0.006,
-                      "compliance_m_per_n": 1.8e-7},
-          "compression": {"h_over_D": 1.0, "mu_true": 0.15, "strain_max": 0.4}},
-  "o28": {"slots": {"a": {"E": 2.5e9, "swift": [9.0e7, 0.01, 0.15]}, "b": {"E": 4.0e9, "swift": [1.5e8, 0.01, 0.12]}},
-          "width": 0.010, "thickness": 0.004, "layers": [["a", 0.002], ["b", 0.002]],
-          "bending": {"span": 0.064, "total_length": 0.080, "d_max": 0.006},
-          "compression": {"height": 0.004, "strain_max": 0.3, "mu": 0.1}},
-  "o37": {"E": 2.5e9, "C_true": 2.0e-7, "h_over_D": 1.0, "strain_max": 0.3, "mu": 0.1}
+ "_doc": "G2-압축 픽스처 (module-boundaries.md §5.3 O-22–O-28·O-37, testspec.md §8.4 O-26). SI. 노이즈 시드 1–13, 곡선 잡음 다음 배럴링 잡음(같은 default_rng(seed)).",
+ "material": {
+  "E": 2500000000.0,
+  "swift": [
+   90000000.0,
+   0.01,
+   0.15
+  ],
+  "nu": 0.38,
+  "rho": 1200.0
+ },
+ "cylinder": {
+  "D0": 0.01
+ },
+ "raw_points": 20000,
+ "config": {
+  "alignment.max_slope_window_frac": 0.05
+ },
+ "table_options": {
+  "smoothing_weight": 0.0,
+  "first_node_strain": 0.01
+ },
+ "compliance_m_per_n": 0.0,
+ "o22": {
+  "h_over_D": 1.5,
+  "mu": 0.1,
+  "strain_max": 0.02,
+  "config": {
+   "alignment.max_slope_band": 0.7
+  },
+  "_doc": "탄성 전용(곡선 전체가 기하 강화 탄성): 대역 0.9는 0.5% 잡음에서 맞춤 구간이 조각나 x₀가 흔들림(E 중앙 0.87%) → 대역 0.7(G3-8)"
+ },
+ "o23": {
+  "h_over_D": [
+   1.0,
+   1.5
+  ],
+  "mu": 0.1,
+  "strain_max": 0.4
+ },
+ "o24": {
+  "h_over_D": 1.0,
+  "mu_true": [
+   0.05,
+   0.15,
+   0.3
+  ],
+  "strain_max": 0.4
+ },
+ "o26": {
+  "E": 70000000000.0,
+  "swift": [
+   500000000.0,
+   0.01,
+   0.2
+  ],
+  "D0": 0.01,
+  "mu_true": 0.1,
+  "cases": {
+   "i": {
+    "h_over_D": 3.0,
+    "strain_max": 0.01,
+    "d_t": 0.0128
+   },
+   "ii": {
+    "h_over_D": 0.5,
+    "strain_max": 0.4,
+    "d_t": 0.19
+   }
+  }
+ },
+ "o27": {
+  "bending": {
+   "width": 0.01,
+   "thickness": 0.004,
+   "span": 0.064,
+   "total_length": 0.08,
+   "d_max": 0.006,
+   "compliance_m_per_n": 1.8e-07
+  },
+  "compression": {
+   "h_over_D": 1.0,
+   "mu_true": 0.15,
+   "strain_max": 0.4
+  }
+ },
+ "o28": {
+  "slots": {
+   "a": {
+    "E": 2500000000.0,
+    "swift": [
+     90000000.0,
+     0.01,
+     0.15
+    ]
+   },
+   "b": {
+    "E": 4000000000.0,
+    "swift": [
+     150000000.0,
+     0.01,
+     0.12
+    ]
+   }
+  },
+  "width": 0.01,
+  "thickness": 0.004,
+  "layers": [
+   [
+    "a",
+    0.001
+   ],
+   [
+    "b",
+    0.003
+   ]
+  ],
+  "bending": {
+   "span": 0.064,
+   "total_length": 0.08,
+   "d_max": 0.006
+  },
+  "compression": {
+   "height": 0.004,
+   "strain_max": 0.3,
+   "mu": 0.1,
+   "layers": [
+    [
+     "a",
+     0.003
+    ],
+    [
+     "b",
+     0.001
+    ]
+   ]
+  },
+  "_doc": "굽힘 층 a 1 mm·b 3 mm, 압축 층 a 3 mm·b 1 mm (두 시험의 E 민감도 방향이 달라 조건수 ≈2.5; 같은 2+2 적층은 ≈17로 거의 비식별)"
+ },
+ "o37": {
+  "E": 2500000000.0,
+  "C_true": 2e-07,
+  "h_over_D": 1.0,
+  "strain_max": 0.3,
+  "mu": 0.1
+ }
 }
