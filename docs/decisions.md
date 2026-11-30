@@ -47,3 +47,4 @@
 - 2026-11-30 · 압축 육면체는 1/8 대칭(plan의 1/4 대신) — 상하·좌우·전후 대칭 모두 성립, 요소 수 절감
 - 2026-11-30 · 계약 MINOR 1.4(2차 압축) 확정·main 병합 — Verifier 2회 검토(수정 후 승인 → 경미 수정 반영), 교차 대조 불일치 0
 - 2026-11-30 · 계약 deploy MINOR 1.5: 의존성 번들 패키지 zip(cp311–313, --no-index 설치), app/app_prev·venv 해시 재사용·backups, update.bat(자동 롤백)·rollback.bat·dev_update.bat — MatNexus 배포 방식 준용, 사내 PyPI·API 제약 대응. 패키지 0.5.0(계약 MINOR ↑ → 패키지 MINOR ↑, deploy.md §3.1)
+- 2026-11-30 · 압축 구현 Verifier 판정(8675fe4): G2-압축은 비기본 설정(창 0.05·평활 0·원시 20000점)에서만 통과, 기본값·MatNexus 5000점에서 테이블 오차 수십 % — 계약 MINOR 1.6으로 창 기본값·§8.3 s_ref 정규화·점 수 의존 해소 후 기본 설정 재판정, 그 전 main 병합 보류(사용자 승인). S-15 접촉 ID 공용 리더 위반은 38f3eca에서 수정
