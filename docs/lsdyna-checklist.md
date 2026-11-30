@@ -10,11 +10,21 @@
 ```yaml
 solver:
   lsdyna:
-    script: "D:/tools/lsdyna/run_batch.bat"     # 사내 SMP/MPP 배치 스크립트(필수)
-    batch_command: ['{script}', -i, '{main}', -n, '{ncpu}']   # 스크립트 인자 형식에 맞게 수정
+    script: "C:/tools/lsdyna/run_mpp.bat"       # 사내 SMP/MPP 배치 스크립트(필수, 공백 없는 경로 권장)
+    batch_command: ["cmd", "/c", "{script}", "i={main}"]   # bat이 %*를 LS-DYNA에 그대로 넘기는 경우(LS-DYNA 인자 문법)
+    batch_env: {MO_NCPU: "{ncpu}"}              # 배치 스크립트에 코어 수 전달
     ncpu: 4
     precision: double                           # single | double
 ```
+
+사내 MPP bat(이슈 #1 형태)은 `-np` 고정값을 아래처럼 바꾸면 `ncpu` 설정을 따른다.
+
+```bat
+if not defined MO_NCPU set MO_NCPU=2
+"%MPIEXEC%" -localonly -np %MO_NCPU% "%LSDYNA%" %* memory=230m
+```
+
+MPP 추가 확인(G3): 정상 종료 시 종료 코드 0인지, `memory=230m`(랭크당)이 implicit 직접 해법에 충분한지(d3hsp·mes의 메모리 메시지), 랭크 작업 폴더가 덱 폴더인지, d3hsp 머리말 버전 문구(`R16.1` MPP double)가 `version_pattern`과 맞는지. MPP 결과는 분할 수에 따라 미세하게 달라지므로 한 잡 안에서는 `ncpu`를 고정한다.
 
 3. 환경 변수로 설정 파일을 알려 준다.
 
