@@ -127,7 +127,7 @@ v1.302.0 소스 기준선이 저장소에 없어(현재 사본은 v1.352.0 단�
 | `compression` 조건 | temperature, test_speed | temperature, test_speed, testing_group | 같음(testing_group 기록 누락) | 기록용 |
 | 압축 치수 키 | height, diameter, width, thickness | 같음(width·thickness = 하중면 가로·세로). 원뿔대·STP 키 없음 | 변경 없음 | R5 유지, 요청 입력 경로 |
 | 시편 단면 모양·단면적 | 기록 없음 | `SpecimenSizesOut.cross_section`(rectangle·circle·tube·ring·manual), `area`, `standard` | 기록 없음(도입 시점 미확인) | `kind: auto` 판별, 면적 대조 경고(api.md §4.5.1) |
-| 시험별 실측 치수 | 시편 `measured ?? nominal` | 실효 치수 우선순위 ① 그 시험 파일 값(`run.dimensions`) ② 시편 ③ 규격 공칭 ④ 재료 두께; `GET /api/test-runs/{id}/instrument-dimensions`의 `run_m`. 2026-11-15: 파일에 치수가 없으면 run 치수를 비움 | 일부 변경 확인 | `matnexus.dimension_source`(`specimen` 기본, `run_effective` 선택) — 기본값 사용자 결정 대기 |
+| 시험별 실측 치수 | 시편 `measured ?? nominal` | 실효 치수 우선순위 ① 그 시험 파일 값(`run.dimensions`) ② 시편 ③ 규격 공칭 ④ 재료 두께; `GET /api/test-runs/{id}/instrument-dimensions`의 `run_m`. 2026-11-15: 파일에 치수가 없으면 run 치수를 비움 | 일부 변경 확인 | 시험 종류별 치수 출처: 굽힘 `specimen`(1.3 유지), 압축 `run_effective`(재료 스펙 두께 출처 제외, run별 `dimension_sources` 기록) — decisions 2026-11-30 |
 | `compression.engineering` | 처리 단계 존재만 기록 | 열 `compressive_strain`·`compressive_stress`(양수), 변형 `source` auto(strain 있으면 strain, 없으면 변위 ÷ h₀), 부호 자동 뒤집기, 접촉점 = 최대 하중 0.5% 문턱 직전 무하중점, 사이클 선택(기본 마지막) | 기록 없음 | matobserver는 원 채널(`/curve`)을 쓰고 같은 원칙으로 부호 정규화, 첫 하중 구간 사용(testspec.md §13.3·§13.8) |
 | `compression.toe_compensation`·`modulus` | 기록 없음 | 토우 순서 22·버전 2, 탄성률 버전 4(2026-11-14·15, ADR 0088) | 변경 확인 | 참고(압축 토우 `max_slope`의 근거) |
 | 곡선 출처 `curve_origin` | 없음 | measured·digitized·deck_restored·synthetic(2026-11-17, ADR 0096, 경고만) | 변경 확인 | 경고 `RUN_CURVE_NOT_MEASURED` |

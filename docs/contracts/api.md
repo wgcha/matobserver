@@ -132,7 +132,8 @@ multipart 필드:
 | `friction` | `FrictionInput` | 아니오 | — | (1.4) 이 시험의 마찰. 최상위 `friction`보다 우선(§4.6) |
 | `run_scalars` | object `{run_id: {key: number}}` | 아니오 | SI | (1.4) MatNexus run의 스칼라 측정값(MatNexus에 없는 값). 1.4 키: `barrel_diameter`[m](압축 cylinder, [testspec.md §13.6](testspec.md)). run_id는 `test_run_ids` 원소여야 함. inline run은 `InlineRun.scalars`를 쓴다(둘 다 주면 400 `SCALAR_INPUT_INVALID`) |
 | `extensometer` | `{gauge_length: number}` | 아니오 | m | (1.4) 압축 `strain` 채널이 시편에 물린 신율계일 때 게이지 길이(없으면 압축계 = 초기 높이 기준). [testspec.md §13.3](testspec.md) |
-| `region_weights` | `{elastic: number≥0, plastic: number≥0}` | 아니오 | 1 | (1.4) 이 시험의 구간 가중 w_k. `objective.region_weights`·응답 `window.region_weights`보다 우선([testspec.md §8](testspec.md)). 둘 다 0이면 400 `SCHEMA_INVALID` |
+| `compliance` | `{mode: "recipe"\|"identify", lower?, upper?, initial?}` | 아니오 | m/N | (1.4) 기본 `recipe`(레시피 C). `identify`는 압축·크로스헤드·모든 identify 슬롯 E `fixed_value`일 때만 C를 비재료 변수로 식별([testspec.md §13.5.1](testspec.md)), 아니면 400 `COMPLIANCE_IDENTIFY_UNSUPPORTED` |
+| `region_weights` | `{elastic: number≥0, plastic: number≥0}` | 아니오 | 1 | (1.4) 이 시험의 구간 가중 w_k. 주면 미교정 압축 탄성 가중 자동 0([testspec.md §8.5](testspec.md))보다 우선. `objective.region_weights`·응답 `window.region_weights`보다 우선([testspec.md §8](testspec.md)). 둘 다 0이면 400 `SCHEMA_INVALID` |
 
 † `test_run_ids`와 `inline_runs` 중 정확히 하나, 원소 1..`api.max_runs_per_test`(=20).
 
@@ -211,11 +212,11 @@ multipart 필드:
 | --- | --- | --- |
 | 단면 모양·단면적·규격 | `GET /api/specimens/{id}/dimensions` → `SpecimenSizesOut.cross_section`, `area`, `standard` | `specimen_meta.cross_section`, `area_m2`, `standard` |
 | 곡선 출처 | `GET /api/test-runs/{id}` → `curve_origin` | `specimen_meta.curve_origin`(없으면 `measured`) |
-| 치수 출처 | 설정 `matnexus.dimension_source`: `specimen`(기본, 1.3 동작 — `fields[].measured ?? nominal`) \| `run_effective`(`GET /api/test-runs/{id}/instrument-dimensions` → `items[].run_m` = MatNexus 실효 치수: ① 그 시험 파일이 잰 값 ② 시편 실측 ③ 규격 공칭 ④ 재료 두께 순) | `specimen_dimensions`, `specimen_meta.dimension_sources`(`{key: source}`) |
+| 치수 출처 | **시험 종류별 기본**(decisions 2026-11-30): `testspec.bending.dimension_source` = `specimen`(1.3 동작 — `fields[].measured ?? nominal`, 해시·결과 보존), `testspec.compression.dimension_source` = `run_effective`(`GET /api/test-runs/{id}/instrument-dimensions` → `items[].run_m`·`source` = MatNexus 실효 치수: ① 그 시험 파일이 잰 값 ② 시편 실측 ③ 규격 공칭 ④ 재료 두께). 압축에서 `source = material`(④)인 치수는 **넣지 않는다**(누락 → TestSpec `SPECIMEN_DIMENSION_MISSING`, 요청 `geometry`로 보충 가능) | `specimen_dimensions`, `specimen_meta.dimension_sources`(`{key: source}`) → 결과 `metadata.tests[].dimension_sources` |
 | 곡선 | `/curve`(1.3 그대로). v1.352의 `curve` 쿼리(곡선 키)는 쓰지 않는다(첫 곡선 = 압축·굽힘 파일의 단일 표) | — |
 
-- `specimen_meta`는 `fetched_hash`에 넣지 않는다(1.3 bending 결과 해시 불변). 치수 값 자체는 `fetched_hash`(specimen_dimensions 포함)로 `input_hash`에 반영되므로 `dimension_source`는 `config_hash`에 넣지 않는다. `kind: auto`가 `cross_section`으로 정한 형상은 해석된 요청(`request_hash`)에 들어간다.
-- 치수 출처 기본값은 사용자 결정 대기(§10 U-3).
+- `specimen_meta`는 `fetched_hash`에 넣지 않는다(1.3 bending 결과 해시 불변). 치수 값 자체는 `fetched_hash`(specimen_dimensions 포함)로 `input_hash`에 반영되고, 치수 출처 키(`testspec.*.dimension_source`)는 `testspec.*` 섹션이라 `config_hash`에도 들어간다. `kind: auto`가 `cross_section`으로 정한 형상은 해석된 요청(`request_hash`)에 들어간다.
+- 치수 출처는 run마다 결과에 기록한다(result.md §4.1 `dimension_sources`).
 
 ### 4.6 `FrictionInput`, `BudgetInput`
 
@@ -455,6 +456,7 @@ Backend 취소 처리 규칙(1.1): 엔진은 `CancelToken`을 확인하면 예�
 | | `SOLVER_MODEL_UNSUPPORTED` | (1.4) 레시피 모델 차원(3d·axisym)을 솔버 `capabilities().model_dimensions`가 지원 안 함 |
 | | `MATERIAL_FAMILY_UNSUPPORTED` | (1.4) 슬롯 재료군(plugins.md §4.3.1)을 솔버가 지원 안 함 |
 | | `FRICTION_IDENTIFY_UNSUPPORTED` | μ를 내지 않는 시험(굽힘)에 `friction.mode=identify` |
+| | `COMPLIANCE_IDENTIFY_UNSUPPORTED` | (1.4) `tests[].compliance.mode=identify`인데 압축이 아님·크로스헤드가 아님·identify 슬롯 E가 고정되지 않음 |
 | | `FRICTION_SHARE_INVALID` | (1.4) `share_with` 대상 없음·압축 아님·자기 참조·사슬·대상이 fixed, `share_with`와 `mode`·값 동시 사용, 최상위 `friction`에 `share_with` |
 | 예산 | `BUDGET_EXCEEDS_LIMIT` | |
 | explicit 검사 | `EXPLICIT_CHECK_UNAVAILABLE`, `EXPLICIT_CHECK_SECTION_INVALID` | §4.6.1 |
@@ -510,7 +512,8 @@ verifying ──(검증 PASS)──→ active ──(retire)──→ retired
 | 고정 enum 값 추가(`status` 등) | MAJOR | — |
 | 필드 삭제·이름 변경·단위 변경·의미 변경 | MAJOR(`/v2`) | — |
 
-- 확장 가능 enum으로 지정된 것: `test_type`, `geometry.kind`, `material_model`, `optimizer`, `solver`, `phase`, `progress.stage`, `history.stage`, `artifact.kind`, `run_status` 값, 모든 오류·경고 코드. (1.4) `displacement_channel`(요청·결과 `metadata.tests[].displacement_channel`·`compliance[].displacement_channel`)을 이 목록에 넣는다: 새 값 `strain`은 새 시험 종류(`compression`)에서만 나오므로 1.3 이하 굽힘 요청·결과에는 나타나지 않는다 — §10 A-8.
+- 확장 가능 enum으로 지정된 것: `test_type`, `geometry.kind`, `material_model`, `optimizer`, `solver`, `phase`, `progress.stage`, `history.stage`, `artifact.kind`, `run_status` 값, 모든 오류·경고 코드.
+- (1.4, decisions 2026-11-30) **새 test_type 규칙**: 응답(결과·상태) enum에 값을 더하더라도 그 값이 **새로 추가한 test_type의 잡에서만** 나오면 MINOR다(기존 test_type 잡의 응답에는 나타나지 않으므로 기존 클라이언트가 받는 값 집합이 변하지 않음). 기존 test_type 잡에서도 나올 수 있는 값 추가는 종전대로 MAJOR. 이 규칙의 대상 enum(1.4 지정): 요청·결과 `displacement_channel`(`strain`), result.md §4.6 `compliance[].reason`(`compressometer`, `extensometer`, `identified`), §4.12 `explicit_check.per_case[].skip_reason`(`axisymmetric_model`), §4.2 `Assumption.code`(`FRICTION_COULOMB`, `FRICTION_IDENTIFIED`, `AXISYMMETRIC_MODEL`, `SYMMETRY_EIGHTH`, `BARREL_AFTER_UNLOAD`), §2 `valid_range.source`(`field_percentile`). 새 enum을 이 목록에 넣는 것은 MINOR 개정으로 한다.
 - 서버는 `schema_version` MINOR ≤ 자신의 MINOR인 요청을 받는다. 결과는 생성 당시 `schema_version`으로 저장·반환한다(이전 결과를 재작성하지 않음).
 - 2차·n차 추가는 이 표의 MINOR 범위로만 한다(결정 2026-10-24).
 
@@ -527,9 +530,9 @@ verifying ──(검증 PASS)──→ active ──(retire)──→ retired
 | A-7 | `rejected` 레시피 버전 번호는 재사용 허용 | 가정 |
 | U-1 | 결과 반입 경로(ADR 0026 구현 vs parameter-set 직접 입력)는 MatNexus 협의 대기. 이 계약은 결과를 조회 API로만 제공 | 미결 |
 | U-2 | 잡 삭제·artifact 정리 API 필요 여부 | 미결 |
-| A-8 | (1.4) `displacement_channel`을 확장 가능 enum으로 지정(값 `strain` 추가). 1.3 정책상 「고정 enum」이었으나 새 값은 압축 시험에서만 생기고 기존 값 의미는 그대로라 MINOR로 본다 — 사용자 확인 대상 | 가정 |
+| A-8 | (1.4) 새 test_type에서만 나오는 응답 enum 값 추가는 MINOR(§9 규칙·대상 목록) — decisions 2026-11-30 | 확정 |
 | A-9 | (1.4) 시험별 `friction`이 최상위 `friction`보다 우선. 최상위 `identify`는 μ를 내지 않는 시험에서 1.3처럼 400 | 가정 |
-| U-3 | (1.4) `matnexus.dimension_source` 기본값: `specimen`(1.3 동작·해시 유지) vs `run_effective`(MatNexus 실효 치수, 같은 시편의 시험별 실측 반영) — 사용자 결정 대기. 현재 `specimen` | 미결 |
+| A-10 | (1.4) 치수 출처는 시험 종류별 기본(굽힘 `specimen`, 압축 `run_effective`, 압축의 재료 스펙 두께 제외), run별 `dimension_sources` 기록 — decisions 2026-11-30 | 확정 |
 
 ## 변경 이력
 
@@ -542,5 +545,6 @@ verifying ──(검증 PASS)──→ active ──(retire)──→ retired
 | 1.3 → 1.4 | 2026-11-30 | `schema_version` 1.4(1.0–1.3 수용), `test_type: compression` 활성, `displacement_channel: strain`, `TestInput.friction`·`run_scalars`·`extensometer`·`region_weights` |
 | 1.3 → 1.4 | 2026-11-30 | `geometry.kind` `cylinder`·`frustum` 활성·`auto`, 예약 필드 `diameter`·`top_diameter`·`bottom_diameter`·`height` 활성, 압축 `dimensions.height` |
 | 1.3 → 1.4 | 2026-11-30 | `FrictionInput.initial`·`share_with`, 압축 μ 기본 `identify`, 모드 B 탄소성 해제(`MODE_B_PLASTIC_SLOTS_EXCEEDED`), 축대칭 explicit 검사 skip |
-| 1.3 → 1.4 | 2026-11-30 | `InlineRun.scalars`·`specimen_meta`, §4.5.1 MatNexus 조회 보강(`matnexus.dimension_source`), phase·stage `friction_check` |
-| 1.3 → 1.4 | 2026-11-30 | 400 코드 `SCALAR_INPUT_INVALID`, `SCALAR_RESPONSE_UNSUPPORTED`, `EXTENSOMETER_INVALID`, `GEOMETRY_KIND_AMBIGUOUS`, `GEOMETRY_SYMMETRY_INCOMPATIBLE`, `SOLVER_MODEL_UNSUPPORTED`, `MATERIAL_FAMILY_UNSUPPORTED`, `FRICTION_SHARE_INVALID`, `MODE_B_PLASTIC_SLOTS_EXCEEDED`; §9 `displacement_channel` 확장 가능 enum, A-8·A-9·U-3 |
+| 1.3 → 1.4 | 2026-11-30 | `InlineRun.scalars`·`specimen_meta`, §4.5.1 MatNexus 조회 보강(시험 종류별 치수 출처), phase·stage `friction_check` |
+| 1.3 → 1.4 | 2026-11-30 | 400 코드 `SCALAR_INPUT_INVALID`, `SCALAR_RESPONSE_UNSUPPORTED`, `EXTENSOMETER_INVALID`, `GEOMETRY_KIND_AMBIGUOUS`, `GEOMETRY_SYMMETRY_INCOMPATIBLE`, `SOLVER_MODEL_UNSUPPORTED`, `MATERIAL_FAMILY_UNSUPPORTED`, `FRICTION_SHARE_INVALID`, `MODE_B_PLASTIC_SLOTS_EXCEEDED`; §9 `displacement_channel` 확장 가능 enum, A-8·A-9 |
+| 1.3 → 1.4 | 2026-11-30 | (검토 반영) 시험 종류별 치수 출처(A-10), §9 「새 test_type 응답 enum 값은 MINOR」 규칙·대상 목록(A-8 확정), `TestInput.compliance`·400 `COMPLIANCE_IDENTIFY_UNSUPPORTED`, `region_weights` 우선순위 |

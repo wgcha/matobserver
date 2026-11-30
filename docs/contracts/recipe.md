@@ -186,6 +186,7 @@ specimen:
 | STP `placement.mode=auto` | 바운딩 박스 기준: x·y 중심을 원점으로, 최저 z를 0으로 이동. 회전 없음(STP의 길이 방향이 x여야 함) |
 | STP `placement.mode=explicit` | 요청 `rotate_deg`(x→y→z 순 고정축 회전) 후 `translate` 적용, 그 뒤 최저 z가 0이 아니면 400 `STP_CHECK_FAILED` |
 | STP 단위 | STEP 파일 선언 단위를 읽어 m로 변환. 1차 STP는 대칭 미적용(`symmetry.type`과 무관하게 none으로 메시, 경고 `SYMMETRY_IGNORED_STP`) |
+| (1.4) STP와 대칭 | `geometry_kinds`에 `stp`가 있으면 `symmetry.type = none`이어야 한다(정적 검사 `RECIPE_STP_SYMMETRY_INVALID`, 굽힘·압축 공통 — 1.4 신규 코드, MINOR). 이미 `active`인 1.3 레시피는 재검사하지 않고, 어댑터가 반력·변위 배율을 메시 symmetry(stp = none → 1)에서 읽어 배율 오적용을 막는다([plugins.md §4.2](plugins.md)) |
 
 (1.4) 배치 규약(압축). 매니페스트 `placement`는 아래 값을 쓴다(정적 검사는 `test_type: compression`이면 이 표와 일치하는지 확인 → 불일치 `RECIPE_MODEL_DIMENSION_INVALID`):
 
@@ -415,6 +416,7 @@ verification:
 | `RECIPE_REFERENCE_CARD_INVALID` | 기준 카드가 NeutralMaterial 불변식 위반([plugins.md §1](plugins.md)), 슬롯 누락 |
 | `RECIPE_KIND_MISMATCH` | parametric인데 `jig` 없음, fixed인데 `jig` 있음 |
 | `RECIPE_IMPLICIT_DTMAX_MISSING` | implicit 제어 파일에 `*CONTROL_IMPLICIT_AUTO` DTMAX=`&mo_dtmax` 없음 |
+| `RECIPE_STP_SYMMETRY_INVALID` | (1.4, MINOR 신규 — 굽힘 포함 모든 시험 종류) `specimen.geometry_kinds`에 `stp`가 있는데 `symmetry.type ≠ none` |
 | `RECIPE_FRICTION_PARAM_MISSING` | (1.4) `test_type: compression`인데 `fric` 파라미터 없음·범위가 [0, 1] 밖·덱 접촉 카드가 `&fric`을 참조하지 않음 |
 | `RECIPE_MODEL_DIMENSION_INVALID` | (1.4) 모델 차원 불일치: `quad4_axisym` ↔ `symmetry.type: axisym` 짝이 아님, 축대칭 레시피의 `geometry_kinds` ⊄ {cylinder, frustum}, 3D 압축 레시피의 `geometry_kinds` ⊄ {box, layered_box, stp}, 압축 배치(§4.3 표) 불일치, 축대칭 슬롯 elform 혼용 |
 
@@ -484,4 +486,5 @@ verification:
 | 1.2 → 1.3 | 2026-11-09 | 내용 변경 없음(버전 번호만 1.3) |
 | 1.3 → 1.4 | 2026-11-30 | `test_type: compression`, 대칭 `eighth`·`axisym`·`z0`·`disp_scale`(선택, 기본 1), 압축 배치 규약·노드 세트 `sym_z0`·`axis`, `SECTION_SHELL` 축대칭 섹션·`hourglass` |
 | 1.3 → 1.4 | 2026-11-30 | §4.5.1 `jig.compression_platens`, `fric` 필수, 압축 응답 예(`alt_axes.strain_platen`·`strain_gauge`, 배럴링), 압축 `reference_dimensions` |
+| 1.3 → 1.4 | 2026-11-30 | (검토 반영) 정적 검사 `RECIPE_STP_SYMMETRY_INVALID`(stp ⇒ symmetry none, 굽힘 포함), §4.3 STP 행 |
 | 1.3 → 1.4 | 2026-11-30 | 정적 검사 `RECIPE_FRICTION_PARAM_MISSING`·`RECIPE_MODEL_DIMENSION_INVALID`, 기존 코드 판정 범위 확장, `VERIFY_UNITS` 압축식, 가정 R-11·R-12 |

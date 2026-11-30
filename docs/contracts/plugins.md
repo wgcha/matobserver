@@ -176,7 +176,7 @@ plugins:
 | R6 결과 | 결과는 슬롯별 `card_blocks`([result.md §3](result.md)) |
 | R7 제약 | 슬롯 내부 제약만 허용(슬롯 간 제약 없음, 1차) |
 | R8 순서 | 2단계: `elastic` 단계(모든 identify 슬롯의 E) → `plastic` 단계(E 고정). plastic 변수가 없으면 plastic 단계 생략. (1.2) plastic 뒤 공동 재정밀화 `joint` 단계(E + 소성 변수, E 범위는 E₁ 중심 ±`e_bound_rel`, [testspec.md §8.2](testspec.md))가 기본으로 이어진다. **elastic 단계 해석은 탄성 전용 카드**: 엔진이 identify 슬롯 `to_neutral` 결과에서 `table`을 None으로 바꿔(MAT_001 등가) 솔버에 넘긴다(σy 초기값에 의한 E 편향 방지, [testspec.md §8](testspec.md)) |
-| R9 비재료 파라미터 | θ에는 재료 외 공급자의 변수도 들어간다. 공급자 = 시험별 `TestSpec.param_space(test_input, manifest)`(레시피 매니페스트 파라미터 중 식별 대상 포함). 이름 공간 `"_test.{test_key}.{param}"`(예: `_test.t1.mu`, `_test.t1.time_shift`). 슬롯 이름은 `^[a-z]`로 시작하므로 `_` 접두사와 충돌하지 않는다. R2 조립 시 슬롯 공간 뒤에 시험 순서대로 붙이고, 단계 태그(`friction`, `alignment` 등 Stage 확장값)를 따른다. 평가 시 엔진이 `"_test.{test_key}."` 접두사로 잘라 `TestSpec.param_targets()`가 가리키는 대상(레시피 파라미터 덮어쓰기 `recipe:fric`, 정렬 보조 변수 `alignment:time_shift`)에 넣는다. **1차 bending은 빈 공간**이지만 이 경로는 계약·엔진에 존재해야 한다. 결과는 `metadata.tests[].identified_params`([result.md §4.1](result.md)). (1.4) 2차 `compression`이 첫 사용처: `mu`(Stage `plastic`, → `recipe:fric`, [testspec.md §13.5](testspec.md)) |
+| R9 비재료 파라미터 | θ에는 재료 외 공급자의 변수도 들어간다. 공급자 = 시험별 `TestSpec.param_space(test_input, manifest)`(레시피 매니페스트 파라미터 중 식별 대상 포함). 이름 공간 `"_test.{test_key}.{param}"`(예: `_test.t1.mu`, `_test.t1.time_shift`). 슬롯 이름은 `^[a-z]`로 시작하므로 `_` 접두사와 충돌하지 않는다. R2 조립 시 슬롯 공간 뒤에 시험 순서대로 붙이고, 단계 태그(`friction`, `alignment` 등 Stage 확장값)를 따른다. 평가 시 엔진이 `"_test.{test_key}."` 접두사로 잘라 `TestSpec.param_targets()`가 가리키는 대상(레시피 파라미터 덮어쓰기 `recipe:fric`, 정렬 보조 변수 `alignment:time_shift`)에 넣는다. **1차 bending은 빈 공간**이지만 이 경로는 계약·엔진에 존재해야 한다. 결과는 `metadata.tests[].identified_params`([result.md §4.1](result.md)). (1.4) 2차 `compression`이 첫 사용처: `mu`(Stage `plastic`, → `recipe:fric`, [testspec.md §13.5](testspec.md)), 옵션 `compliance`(Stage `elastic`, → `sim:compliance`, [testspec.md §13.5.1](testspec.md)) |
 | R10 (1.4) 비재료 변수 공유 | 요청 `friction.share_with`(api.md §4.6)로 시험 t가 시험 s의 μ를 쓰면 t의 `param_space()`는 비고, 엔진이 평가 시 t의 `param_targets` 대상(`recipe:fric`)에 θ[`_test.{s}.mu`]를 넣는다. 공유 변수는 θ에 한 번만 나온다(이름은 리더 s의 이름 공간). 결과 `metadata.tests[t].friction.share_with = s` |
 | R11 (1.4) 모드 B 탄소성 | plastic 변수를 가진 identify 슬롯을 여러 개 허용(상한 `material.mode_b.max_plastic_slots`). R2–R4 조립·분할 규칙은 그대로이고, 사전 점검은 [testspec.md §8.6·§9.2](testspec.md) |
 | R12 (1.4) 마찰 민감도 체크 | `elastic`과 `plastic` 사이에 엔진 phase `friction_check`([testspec.md §8.4](testspec.md)). 최적화 단계가 아니라 고정 2점 평가이며 최적화기 인스턴스를 만들지 않는다. 판정이 「고정」이면 그 μ 변수를 이후 단계 공간에서 빼고 `fixed_value`처럼 θ_local에 채운다 |
@@ -368,12 +368,13 @@ class SolverAdapter(Protocol):
 - `cleanup`: 작업 폴더 **내부에서만** 삭제. 엔진이 위 매핑표대로 keep을 고른다.
 - `CancelToken`: `is_set() -> bool` 하나. 어댑터는 `solver.poll_interval_s` 간격으로 확인해 프로세스를 종료하고 `CANCELLED`.
 - (1.4) 축대칭 케이스(`case.specimen_mesh.model_dimension == "axisym"`): 슬롯 파일 `mo_mat_<slot>.k`에 `*SECTION_SHELL`(SECID = 매니페스트 `secid`, ELFORM = 매니페스트 `section.elform` ∈ {14, 15}, 두께 칸 T1–T4 = 1.0 mm(축대칭 정식화에서 쓰이지 않는 값 — **G3-5**))과, 매니페스트 `section.hourglass`가 있으면 `*HOURGLASS`·PART HGID를 쓴다(**G3-4**). `capabilities().model_dimensions`에 없는 차원의 케이스는 잡 생성 시 400 `SOLVER_MODEL_UNSUPPORTED`. 그래도 `prepare`에 들어오면(또는 대리모델이 형상을 처리하지 못하면) 새 예외 `IncompatibleCase`(`core.errors`, `IncompatibleMaterial`과 같은 계층)를 던지고, 엔진은 그 평가를 실패 페널티(`objective.failed_run_J`)로 처리한다.
+- (1.4) **대칭 배율의 출처는 메시다**: 어댑터는 `case.specimen_mesh.symmetry`가 `none`이면 매니페스트 `symmetry`와 무관하게 force_scale = disp_scale = 1을 쓴다(STP는 대칭 미적용으로 메시되므로 1.3 굽힘 quarter 레시피 + stp 조합의 배율 오적용을 막는다 — 1.3 동작 수정, 레시피 정적 검사 `RECIPE_STP_SYMMETRY_INVALID`와 함께). 그 밖에는 아래 규칙.
 - (1.4) 추출기 배율: `rcforc_resultant`의 `scale: symmetry` → `symmetry.force_scale`(축대칭은 매니페스트 값, LS-DYNA 2D 축대칭 반력이 라디안당 값이면 2π — **G3-2**), `nodout_disp`·`nodout_rel_disp`의 `scale: symmetry` → `symmetry.disp_scale`(기본 1). `nodout_radial_max`는 응답 `evaluate_at = final_x`이면 `Extracted.curves[response_key]`(x = 같은 응답 `extractor.x`의 이력, y = 직경, `y_quantity = "diameter"`)로, 아니면 `Extracted.scalars[response_key]`(마지막 시점 값)로 돌려준다. 필요한 노드 세트는 엔진이 `OutputRequest.history_nodes`에 넣는다([testspec.md §4](testspec.md)).
 - (1.4) 2D 접촉 반력: 축대칭 레시피의 압판–시편 접촉은 `*CONTACT_2D_AUTOMATIC_SURFACE_TO_SURFACE`(레시피 소유). implicit에서 RCFORC 출력과 접촉 ID 지정이 되는지는 **G3-3**. 안 되면 강체 압판 반력 추출기를 MINOR 개정으로 추가한다.
 
 #### 4.2.1 `surrogate_compression` — 압축 대리모델 (1.4, Impl-Optim)
 
-LS-DYNA 없이 G2-압축([module-boundaries.md §5.3](module-boundaries.md) O-22–O-26)을 통과시키기 위한 해석적 기준 구현. `capabilities()`: `analysis_modes={"implicit","explicit"}`(모드 무관 같은 결과), `extractors={"rcforc_resultant","nodout_disp","nodout_rel_disp","nodout_radial_max","field_max","time"}`, `material_keywords={"MAT_001","MAT_024"}`, `unit_system="mm-N-s-tonne"`, `supports_overrides=False`, `card_format=None`, `model_dimensions={"3d","axisym"}`.
+LS-DYNA 없이 G2-압축([module-boundaries.md §5.3](module-boundaries.md) O-22–O-26)을 통과시키기 위한 해석적 기준 구현. `capabilities()`: `analysis_modes={"implicit","explicit"}`(모드 무관 같은 결과), `extractors={"rcforc_resultant","nodout_disp","nodout_rel_disp","nodout_radial_max","field_max","field_percentile","time"}`(균일 변형이라 `field_percentile` = `field_max`), `material_keywords={"MAT_001","MAT_024"}`, `unit_system="mm-N-s-tonne"`, `supports_overrides=False`, `card_format=None`, `model_dimensions={"3d","axisym"}`.
 
 형상은 `case.specimen_mesh`(bbox·regions·symmetry)에서 읽는다: cylinder(축대칭) D₀ = 2·x_max, h₀ = y 범위 / box(eighth) W = 2·x_max, T = 2·y_max, h₀ = 2·z_max / layered_box는 층 두께를 regions에서. 지원: `cylinder`, `box`, `layered_box`(stack z = 직렬, stack y = 병렬). `frustum`·`stp`는 `prepare`에서 `IncompatibleCase` 예외(엔진은 그 평가를 실패 페널티로 처리하므로 G2 픽스처에서 쓰지 않는다). μ는 `params_si["fric"]`.
 
@@ -392,7 +393,7 @@ D_max = d_u·(1 + c_b·μ_eff·(d_u/h)·εp)                  (배럴링, cylind
 층상(stack z): 층마다 같은 F에서 h_i 변형을 풀어 δ = Σ δ_i(직렬, 마찰 보정은 전체 h·d_u로). stack y: 같은 δ에서 F = Σ F_i(병렬). 출력: `force_disp` 곡선(x = δ — 대칭 배율 적용 후 전체 변형량, y = F), `barrel_diameter` 이력, `field_max` = 슬롯별 최대 εp. 옵션 기본값(`optim.yaml` defaults): `sticking_mu`(0.5), `friction_ramp_strain`(0.002), `barrel_coeff`(0.25), `n_steps`(400).
 
 - 이 식은 **파이프라인 검증용**이며 물리 보정 모델이 아니다(Siebel·Avitzur 계열의 정성적 거동 — μ·d/h에 비례하는 하중 증가, 고착 포화, μ·변형에 비례하는 배럴링 — 만 재현). LS-DYNA 원기둥과의 경향 대조는 **G3-6**(기록용, 판정 아님).
-- 굽힘 케이스(`case.manifest.test_type == "bending"`)는 `surrogate_beam`의 해석 모듈(`solvers/surrogate/beam.py`)을 그대로 호출해 같은 결과를 낸다 — 굽힘+압축 동시 피팅 G2(O-25)를 단일 솔버로 돌리기 위함. 같은 소유자(Impl-Optim) 패키지 안 import라 플러그인 간 import 금지의 예외로 둔다([module-boundaries.md §1](module-boundaries.md)).
+- 굽힘 케이스(`case.manifest.test_type == "bending"`)는 `surrogate_beam`의 해석 모듈(`solvers/surrogate/beam.py`)을 그대로 호출해 같은 결과를 낸다 — 굽힘+압축 동시 피팅 G2(O-27)를 단일 솔버로 돌리기 위함. 같은 소유자(Impl-Optim) 패키지 안 import라 플러그인 간 import 금지의 예외로 둔다([module-boundaries.md §1](module-boundaries.md)).
 - `single_element_uniaxial`은 `surrogate_beam`과 같은 해석적 반환.
 
 ### 4.3 MaterialModel
@@ -635,7 +636,7 @@ class TestSpec(Protocol):
                 compliance_m_per_n: float | None) -> TestData: ...   # C는 TestData에 싣기만, x 보정 금지
     def param_space(self, test_input: Mapping[str, Any], manifest: Mapping[str, Any]) -> ParamSpace: ...
         # 비재료 식별 변수(§3 R9). 1차 bending: 빈 ParamSpace
-    def param_targets(self) -> Mapping[str, str]: ...   # param → "recipe:<name>" | "alignment:<name>"
+    def param_targets(self) -> Mapping[str, str]: ...   # param → "recipe:<name>" | "alignment:<name>" | (1.4) "sim:compliance"(해석측 x += C·F, testspec.md §7)
     def responses(self, manifest: Mapping[str, Any], x_quantity: str) -> tuple[ResponseDef, ...]: ...
     def analysis_mode(self, test_input: Mapping[str, Any], data: Sequence[TestData]) -> Literal["quasi_static", "dynamic"]: ...
     def reference_points(self, manifest: Mapping[str, Any]) -> tuple[ReferencePointRequest, ...]: ...
@@ -710,6 +711,7 @@ class RateInfo:
 | S15 | (1.4) 대칭 배율: `nodout_disp`·`nodout_rel_disp`의 `scale: symmetry` = `symmetry.disp_scale`, `rcforc_resultant`는 `force_scale`(축대칭 매니페스트 값 포함) | 기준 곡선 대비 ≤1e-9(배율만 다른 두 매니페스트로 비교) |
 | S16 | (1.4) `nodout_radial_max`: `evaluate_at = final_x` 응답은 `curves[response_key]`(x 단조, y > 0), 아니면 `scalars`. 직경 = 2·max r(현재 좌표) | `surrogate_compression`: 해석식과 ≤1e-9 / `lsdyna`: 기준 binout 픽스처 |
 | S17 | (1.4) `material_families`: `j2_plasticity` 외 family의 NeutralMaterial → `IncompatibleMaterial` | 통과 |
+| S18 | (1.4) 대칭 배율 출처: `specimen_mesh.symmetry = none`(stp)이면 매니페스트 quarter여도 배율 1, `field_percentile`(체적 가중 p90)이 기준 d3plot 픽스처 값과 일치(축대칭 요소 체적 2π·r_c·면적) | 통과 / ≤1e-9 |
 
 ### 5.3 MaterialModel
 
@@ -770,6 +772,7 @@ class RateInfo:
 | T14 | (1.4) compression `initial_hints`: 합성 균일 압축 곡선(무마찰)에서 E0 ≤1e-3, sigma_y0 ≤1e-2, `flow_*` 힌트가 입력 유동곡선과 ≤1e-2(유효 구간), frustum E0 식 | 상대오차 |
 | T15 | (1.4) compression `reference_strain_rate` = V/h₀(test_speed, time 채널 추정, None) | ≤1e-12 / 규칙 일치 |
 | T16 | (1.4) compression `validate`: testspec.md §13.12 코드 각각 최소 1건 | 코드 일치 |
+| T18 | (1.4) 치수 출처: compression은 `source = material` 치수를 누락으로 처리(`SPECIMEN_DIMENSION_MISSING`), 요청 값이면 통과. `compliance` 변수(identify 조건·경계·`sim:compliance` 대상), 위반 `COMPLIANCE_IDENTIFY_UNSUPPORTED`, 배럴 상한 초과 run 제외·`BARREL_RESPONSE_DISABLED` | 일치 |
 | T17 | (1.4) compression `responses`: 배럴링 응답은 cylinder + 값 있는 run이 있을 때만, `evaluate_at = final_x`, `scalar_baseline = D₀`, `toe_method` 설정값, extractor 이름 ⊆ 솔버 capabilities | 일치 |
 
 ## 6. 가정·미결
@@ -813,3 +816,4 @@ class RateInfo:
 | 1.3 → 1.4 | 2026-11-30 | `ReferencePointRequest.kind`, 압축 치수 키, `MeshOptions` `quad4_axisym`·`eighth`·`axisym`·`sym_z0`·`axis`, `MeshResult.model_dimension`·`load_axis`, §4.4.1 압축 메셔 |
 | 1.3 → 1.4 | 2026-11-30 | `RunRecord.specimen_meta`, `TestData` strain 축·압축계·신율계, TestSpec `geometry_dimensions`·`resolve_geometry_kind`·`reference_points(test_input)`·`engine_params` 선택 키, flow 힌트 |
 | 1.3 → 1.4 | 2026-11-30 | 계약 테스트 S14–S17, M11–M12, G13–G17, T11–T17, 가정 P-11–P-14 |
+| 1.3 → 1.4 | 2026-11-30 | (검토 반영) 대칭 배율 출처 = 메시 symmetry(stp → 1), `param_targets` `sim:compliance`, R9 compliance, `field_percentile`, O-27 오기 수정, 계약 S18·T18 |
