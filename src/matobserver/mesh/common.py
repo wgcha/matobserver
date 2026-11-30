@@ -5,11 +5,14 @@ mesh 패키지 구성(소유: Impl-Mesh, plugins.md §4.4):
 * `stp:StpMesher`(stp) — gmsh 파이썬 API tet4/tet10 (gmsh 는 stp 사용 시에만 import)
 * `jig:Bending3pRollersJig`(jig.bending3p_rollers) — 강체 셸 압자·지지 롤러
 * `kfile` — §2 .k writer·reader(SI→mm 변환은 여기서만), `elements` — 체적·품질, `smooth` — tet 슬리버 개선
-* 2D 축대칭(`quad4_axisym`)·셸 시편(`shell4`)은 2차 예약: 토폴로지 이름만 인지하고 MeshError 로 거절
+* (1.4) `axisym:CylinderMesher`(cylinder)·`axisym:FrustumMesher`(frustum) — 2D 축대칭 `quad4_axisym`
+* (1.4) `box` 압축 배치(치수 {width, thickness, height}, eighth·quarter·half·none), `jig:CompressionPlatensJig`
+* 셸 시편(`shell4`)은 예약: 토폴로지 이름만 인지하고 MeshError 로 거절
 """
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import math
 from dataclasses import dataclass
@@ -31,11 +34,15 @@ RESULT_FILE = "result.json"
 #: 참조점 노드 세트 ID 시작값(module-boundaries.md §2)
 REF_SET_ID_START = 4_900_001
 #: MeshOptions.node_set_ids 에 대칭 세트 ID가 없을 때 쓰는 대체 ID(계약 미규정 — 엔진은 매니페스트 값을 넣어야 한다)
-FALLBACK_SYM_SET_IDS = {"sym_x0": 4_899_001, "sym_y0": 4_899_002}
-SYMMETRY_FACTOR = {"none": 1.0, "half": 2.0, "quarter": 4.0}
-SYMMETRY_PLANES = {"none": (), "half": ("y0",), "quarter": ("x0", "y0")}
+FALLBACK_SYM_SET_IDS = {"sym_x0": 4_899_001, "sym_y0": 4_899_002, "sym_z0": 4_899_003, "axis": 4_899_004}
+#: 3D 대칭 종류 → 체적 배율·대칭면. (1.4) eighth = x0·y0·z0(z0 = 높이 중앙면, 압축 box 전용)
+SYMMETRY_FACTOR = {"none": 1.0, "half": 2.0, "quarter": 4.0, "eighth": 8.0}
+SYMMETRY_PLANES = {"none": (), "half": ("y0",), "quarter": ("x0", "y0"), "eighth": ("x0", "y0", "z0")}
+PLANE_AXIS = {"x0": 0, "y0": 1, "z0": 2}
 SOLID_TOPOLOGIES = ("hex8", "tet4", "tet10")
-RESERVED_TOPOLOGIES = ("quad4_axisym", "shell4")  # 2차 예약
+AXISYM_TOPOLOGY = "quad4_axisym"
+RESERVED_TOPOLOGIES = ("shell4",)  # 예약
+REFERENCE_KINDS = ("node", "node_set")
 
 #: 옵션 기본값 — 설정 `mesh.*` 키와 같은 값(config/plugins.d/mesh.yaml defaults 에도 같은 값)
 DEFAULT_OPTIONS: dict[str, Any] = {
@@ -89,6 +96,10 @@ def check_reference_points(points: Sequence[ReferencePointRequest]) -> list[Issu
         if rp.name in names:
             out.append(issue(E.GEOMETRY_DIMENSION_INVALID, f"duplicate reference point {rp.name!r}", f))
         names.add(rp.name)
+        kind = ref_kind(rp)
+        if kind not in REFERENCE_KINDS:
+            out.append(issue(E.GEOMETRY_DIMENSION_INVALID, f"reference point kind must be node|node_set, got {kind!r}",
+                             f"{f}.kind", value=kind))
         loc = rp.locate if isinstance(rp.locate, Mapping) else None
         if not loc or any(k not in ("x", "y", "z") for k in loc):
             out.append(issue(E.GEOMETRY_DIMENSION_INVALID, "locate must map x/y/z to a number or 'min'/'max'", f))
@@ -99,6 +110,23 @@ def check_reference_points(points: Sequence[ReferencePointRequest]) -> list[Issu
                 out.append(issue(E.GEOMETRY_DIMENSION_INVALID, f"locate.{k} must be a number [m] or 'min'/'max'",
                                  f"{f}.locate.{k}", value=v))
     return out
+
+
+def ref_kind(rp: ReferencePointRequest) -> str:
+    """(1.4) ReferencePointRequest.kind — core 타입에 필드가 아직 없으면 "node"."""
+    return str(getattr(rp, "kind", "node") or "node")
+
+
+def make_mesh_result(**kw: Any) -> MeshResult:
+    """MeshResult 생성. (1.4) `model_dimension`·`load_axis`가 core 타입에 아직 없으면 인스턴스 속성으로 붙인다
+    (frozen dataclass 에 object.__setattr__ — core 첫 커밋 반영 전 임시 호환, 필드가 생기면 그대로 생성자 인자)."""
+    names = {f.name for f in dataclasses.fields(MeshResult)}
+    extra = {k: kw.pop(k) for k in ("model_dimension", "load_axis") if k in kw}
+    r = MeshResult(**kw, **{k: v for k, v in extra.items() if k in names})
+    for k, v in extra.items():
+        if k not in names:
+            object.__setattr__(r, k, v)
+    return r
 
 
 def resolve_pid(region_part_ids: Mapping[str, int], region: str, single_region: bool,
@@ -136,6 +164,13 @@ def check_options(opts: MeshOptions | None, allowed_topologies: Sequence[str]) -
             raise MeshError(f"invalid {name} id range {lo}..{hi}")
 
 
+def _ref_payload(r: ReferencePointRequest) -> dict[str, Any]:
+    d: dict[str, Any] = {"name": r.name, "locate": dict(r.locate)}
+    if ref_kind(r) != "node":  # 1.3 입력(노드 참조점)의 해시는 그대로
+        d["kind"] = ref_kind(r)
+    return d
+
+
 def input_hash(payload: Mapping[str, Any]) -> str:
     return sha256_hex(canonical_json_bytes(payload))
 
@@ -150,7 +185,7 @@ def spec_payload(spec: GeometrySpec, opts: MeshOptions, *, stp_sha256: str | Non
         "stp_sha256": stp_sha256,
         "placement": dict(spec.placement or {}),
         "region_part_ids": dict(spec.region_part_ids or {}),
-        "reference_points": [{"name": r.name, "locate": dict(r.locate)} for r in spec.reference_points],
+        "reference_points": [_ref_payload(r) for r in spec.reference_points],
         "opts": {
             "topology": opts.topology, "target_size_m": opts.target_size_m,
             "min_elems_through_thickness": opts.min_elems_through_thickness, "max_elements": opts.max_elements,
@@ -190,11 +225,29 @@ def locate_node(nodes: np.ndarray, locate: Mapping[str, Any], symmetry: str) -> 
             target[ax] = hi[ax]
         else:
             v = float(v)
-            if (key == "x" and "x0" in planes) or (key == "y" and "y0" in planes):
+            if f"{key}0" in planes:
                 v = abs(v)  # 대칭 영역으로 접기
             target[ax] = v
     d = np.linalg.norm((nodes - target)[:, mask], axis=1) if mask.any() else np.zeros(len(nodes))
     return int(np.argmin(d))  # 동률이면 가장 작은 인덱스(결정적)
+
+
+def locate_node_set(nodes: np.ndarray, locate: Mapping[str, Any], symmetry: str, tol: float = 1e-12) -> np.ndarray:
+    """(1.4) node_set 참조점(3D): 조건을 모두 만족하는 노드 — "min"/"max"는 그 축 바운딩 박스 면 위,
+    수치는 (대칭 접기 후) 좌표가 그 값(±tol). 0-기준 인덱스 오름차순."""
+    lo, hi = nodes.min(axis=0), nodes.max(axis=0)
+    planes = SYMMETRY_PLANES[symmetry]
+    m = np.ones(len(nodes), dtype=bool)
+    for ax, key in enumerate("xyz"):
+        if key not in locate:
+            continue
+        v = locate[key]
+        if v in ("min", "max"):
+            t = lo[ax] if v == "min" else hi[ax]
+        else:
+            t = abs(float(v)) if f"{key}0" in planes else float(v)
+        m &= np.abs(nodes[:, ax] - t) <= tol
+    return np.nonzero(m)[0]
 
 
 def top_z_at_x0(nodes: np.ndarray, elems: np.ndarray, corner_count: int) -> float:
@@ -252,8 +305,13 @@ def mesh_result_json(r: MeshResult) -> dict[str, Any]:
 def finalize_specimen(*, raw: RawMesh, spec: GeometrySpec, opts: MeshOptions, out_dir: Path, generator: str,
                       version: str, payload_hash: str, reference_volume_m3: float, target_size_used_m: float,
                       warnings: list[Issue], options: Mapping[str, Any],
-                      region_aliases: Mapping[str, Sequence[str]] | None = None) -> MeshResult:
-    """좌표 양자화 → 품질·체적 → ID 부여 → .k 작성 → MeshResult."""
+                      region_aliases: Mapping[str, Sequence[str]] | None = None,
+                      mirror_regions: Mapping[str, str] | None = None,
+                      region_order: Sequence[str] | None = None) -> MeshResult:
+    """좌표 양자화 → 품질·체적 → ID 부여 → .k 작성 → MeshResult.
+
+    (1.4) `mirror_regions` {메시에 있는 영역: 대칭면 너머 거울 영역} — 대칭면이 회문 적층을 가를 때 거울 쪽 층은
+    요소가 없고(element_count 0), 체적은 메시 영역 환산 체적을 반씩 나눠 보고한다. `region_order`는 보고 순서."""
     topo = opts.topology
     n_nodes, n_elems = len(raw.nodes), len(raw.elems)
     nlo, nhi = opts.node_id_range
@@ -297,6 +355,15 @@ def finalize_specimen(*, raw: RawMesh, spec: GeometrySpec, opts: MeshOptions, ou
         m = raw.elem_region == ri
         regions[name] = {"part_id": pid_of_region[ri], "element_count": int(m.sum()),
                          "volume_m3": float(vol[m].sum() * sym_factor)}
+    for kept, mirror in (mirror_regions or {}).items():
+        half = 0.5 * regions[kept]["volume_m3"]
+        regions[kept]["volume_m3"] = half
+        pid = resolve_pid(spec.region_part_ids or {}, mirror, False, aliases.get(mirror, ()))
+        regions[mirror] = {"part_id": int(pid if pid is not None else regions[kept]["part_id"]), "element_count": 0,
+                           "volume_m3": half}
+    if region_order:
+        regions = {k: regions[k] for k in region_order if k in regions} | \
+            {k: v for k, v in regions.items() if k not in region_order}
 
     node_ids = np.arange(nlo, nlo + n_nodes)
     elem_ids = np.arange(elo, elo + n_elems)
@@ -306,17 +373,22 @@ def finalize_specimen(*, raw: RawMesh, spec: GeometrySpec, opts: MeshOptions, ou
     node_sets: dict[str, int] = {}
     for plane in SYMMETRY_PLANES[opts.symmetry]:
         key = f"sym_{plane}"
-        ax = 0 if plane == "x0" else 1
+        ax = PLANE_AXIS[plane]
         on = np.nonzero(nodes_m[:, ax] == 0.0)[0]
         sid = int((opts.node_set_ids or {}).get(key, FALLBACK_SYM_SET_IDS[key]))
         sets.append(kfile.NodeSet(sid, key, tuple(int(node_ids[i]) for i in on)))
         node_sets[key] = sid
     reference_nodes: dict[str, int] = {}
     for k, rp in enumerate(spec.reference_points):
+        sid = REF_SET_ID_START + k
+        if ref_kind(rp) == "node_set":
+            members = locate_node_set(nodes_m, rp.locate, opts.symmetry)
+            sets.append(kfile.NodeSet(sid, rp.name, tuple(int(node_ids[i]) for i in members)))
+            node_sets[rp.name] = sid
+            continue
         idx = locate_node(nodes_m, rp.locate, opts.symmetry)
         nid = int(node_ids[idx])
         reference_nodes[rp.name] = nid
-        sid = REF_SET_ID_START + k
         sets.append(kfile.NodeSet(sid, rp.name, (nid,)))
         node_sets[rp.name] = sid
 
@@ -332,7 +404,7 @@ def finalize_specimen(*, raw: RawMesh, spec: GeometrySpec, opts: MeshOptions, ou
 
     lo, hi = nodes_m.min(axis=0), nodes_m.max(axis=0)
     corner = 8 if topo == "hex8" else 4
-    result = MeshResult(
+    result = make_mesh_result(
         mesh_path=path, node_count=n_nodes, element_count=n_elems, regions=regions,
         volume_m3=float(vol.sum() * sym_factor), reference_volume_m3=float(reference_volume_m3),
         bbox_m=(tuple(float(v) for v in lo), tuple(float(v) for v in hi)),  # type: ignore[arg-type]
@@ -340,6 +412,7 @@ def finalize_specimen(*, raw: RawMesh, spec: GeometrySpec, opts: MeshOptions, ou
         top_z_at_load_m=top_z_at_x0(nodes_m, raw.elems[:, :corner], corner),
         bottom_z_m=float(lo[2]), symmetry=opts.symmetry, quality=q,
         target_size_used_m=float(target_size_used_m), warnings=tuple(warnings),
+        model_dimension="3d", load_axis="z",
     )
     write_result_json(out_dir, "specimen", mesh_result_json(result))
     return result

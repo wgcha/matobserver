@@ -12,6 +12,8 @@
 * *MAT_RIGID: JigSpec.rigid {E, poisson, density}(SI), 없으면 옵션 `rigid_E_pa`·`rigid_poisson`·`rigid_density_kg_m3`
   (= 설정 mesh.jig.* 기본값). SECTION_SHELL ID = part_id.
 * 셸 법선은 원통 바깥(시편 쪽)을 향한다.
+
+(1.4) `jig.compression_platens` — 강체 압축판(`CompressionPlatensJig`, 아래 클래스 설명).
 """
 
 from __future__ import annotations
@@ -29,6 +31,7 @@ from .errors import MeshError
 
 VERSION = "1.0.0"
 REQUIRED_REFERENCE_NODES = ("indenter_ref", "support_top")
+BENDING_SYMMETRIES = ("none", "half", "quarter")
 
 JIG_DEFAULTS: dict[str, Any] = {
     "rigid_E_pa": 2.1e11,
@@ -101,12 +104,12 @@ class Bending3pRollersJig:
         if not (common.is_pos_finite(r["E"]) and common.is_pos_finite(r["density"]) and -1 < r["poisson"] < 0.5):
             out.append(common.issue(E.GEOMETRY_DIMENSION_INVALID, "jig.rigid E>0, density>0, -1<poisson<0.5",
                                     "jig.rigid", **r))
-        if spec.symmetry not in common.SYMMETRY_FACTOR:
+        if spec.symmetry not in BENDING_SYMMETRIES:
             out.append(common.issue(E.GEOMETRY_DIMENSION_INVALID, f"unknown symmetry {spec.symmetry!r}", "symmetry"))
         sp = spec.specimen
         if sp is None:
             out.append(common.issue(E.GEOMETRY_DIMENSION_MISSING, "specimen MeshResult missing", "jig.specimen"))
-        elif spec.symmetry in common.SYMMETRY_FACTOR and sp.symmetry != spec.symmetry:
+        elif spec.symmetry in BENDING_SYMMETRIES and sp.symmetry != spec.symmetry:
             out.append(common.issue(E.GEOMETRY_DIMENSION_INVALID,
                                     f"jig symmetry {spec.symmetry!r} != specimen symmetry {sp.symmetry!r}", "symmetry"))
         lo, hi = spec.node_id_range
@@ -261,5 +264,259 @@ class Bending3pRollersJig:
             "mesh_file": path.name, "reference_nodes": refs, "part_ids": dict(result.part_ids),
             "node_count": n_nodes, "element_count": n_elems, "roller_length_m": L_r, "shell_thickness_m": t,
             "contact_offset": bool(self.options["contact_offset"]), "rigid": rigid,
+        })
+        return result
+
+
+# ==============================================================================================
+# (1.4) jig.compression_platens
+# ==============================================================================================
+PLATEN_DEFAULTS: dict[str, Any] = {
+    "rigid_E_pa": 2.1e11,
+    "rigid_poisson": 0.3,
+    "rigid_density_kg_m3": 7850.0,
+    "platen_size_factor": 2.0,  # mesh.jig.platen_size_factor
+    "shell_thickness_m": 1.0e-4,  # 3D 판 셸 두께(접촉 두께)
+    "contact_offset": True,  # 3D: 셸 바깥면이 시편 면에 닿도록 중면을 t/2 바깥으로
+    "axisym_elform": 15,  # 축대칭 띠 ELFORM 기본(JigSpec.params_si["section_elform"]이 우선, G3-1)
+    "axisym_section_thickness_m": 1.0e-3,  # 2D *SECTION_SHELL 두께 칸 1.0 mm (G3-5)
+    "strip_height_m": None,  # 축대칭 강체 띠 높이(None → 시편 target_size_used_m)
+    "segment_size_m": None,  # 판 요소 크기(None → 시편 target_size_used_m)
+}
+PLATEN_SYMMETRIES = ("none", "half", "quarter", "eighth", "axisym")
+
+
+class CompressionPlatensJig:
+    """강체 압축판 생성기 (plugins.md §4.4.1, recipe.md §4.5.1, module-boundaries.md §2·§2.1).
+
+    3D(symmetry none·half·quarter·eighth): 정사각 강체 셸 판(`*SECTION_SHELL` ELFORM 2 B-T, 두께 `shell_thickness_m`),
+    판 중심이 하중축(x = y = 0) 위, 한 변 = `platen_size`(params_si, m) 또는 auto = `platen_size_factor` × 시편 최대 횡치수
+    (전체 환산 폭·두께 중 큰 값). 대칭 영역만 생성(x0 → x ≥ 0, y0 → y ≥ 0).
+    상판 접촉면(셸 바깥면) = 시편 윗면 z = `top_z_at_load_m`, 하판 접촉면 = 바닥 z = `bottom_z_m`(초기 간격 0;
+    `contact_offset`이면 중면을 ±t/2 바깥으로). 셸 법선은 시편 쪽(상판 −z, 하판 +z). eighth 는 상판만(z0 대칭면이 하판 대신).
+    축대칭(symmetry axisym): 반경 방향 강체 띠(2D `*ELEMENT_SHELL` 사각, 반시계), x ∈ [0, platen_size]
+    (auto = 계수 × 시편 최대 반경), 높이 `strip_height_m`. 상판 띠 아랫변 y = 시편 윗면, 하판 띠 윗변 y = 바닥(간격 0).
+    `*SECTION_SHELL` ELFORM = params_si["section_elform"](엔진이 시편 슬롯 ELFORM 을 넣음, 없으면 `axisym_elform` 15),
+    두께 칸 1.0 mm. 머리 주석 topology=quad4_axisym + `$ axisym_axis=y`.
+    참조 노드: `platen_top_ref` = 상판 접촉면의 하중축 노드(x = y = 0 / 축대칭 x = 0), `platen_bottom_ref`(eighth 제외)
+    = 하판 같은 위치. 둘 다 강체 파트 소속. *MAT_RIGID 값 규칙은 굽힘 지그와 같다(JigSpec.rigid > 옵션 기본값).
+    """
+
+    name: ClassVar[str] = "jig.compression_platens"
+    version: ClassVar[str] = VERSION
+    role: ClassVar[Literal["specimen", "jig"]] = "jig"
+    required_reference_nodes: ClassVar[tuple[str, ...]] = ("platen_top_ref", "platen_bottom_ref")  # eighth: 상판만
+
+    def __init__(self, options: Mapping[str, Any] | None = None) -> None:
+        self.options = dict(PLATEN_DEFAULTS)
+        if options:
+            self.options.update(options)
+
+    @staticmethod
+    def roles(symmetry: str) -> tuple[str, ...]:
+        return ("platen_top",) if symmetry == "eighth" else ("platen_top", "platen_bottom")
+
+    def _rigid(self, spec: JigSpec) -> dict[str, float]:
+        r = dict(spec.rigid or {})
+        return {"E": float(r.get("E", self.options["rigid_E_pa"])),
+                "poisson": float(r.get("poisson", self.options["rigid_poisson"])),
+                "density": float(r.get("density", self.options["rigid_density_kg_m3"]))}
+
+    @staticmethod
+    def lateral_extent(sp: Any, symmetry: str) -> float:
+        """시편 최대 횡치수(전체 환산): 3D = max(폭 x, 두께 y), 축대칭 = 최대 반경."""
+        (lo, hi) = sp.bbox_m
+        if symmetry == "axisym":
+            return float(hi[0])
+        planes = common.SYMMETRY_PLANES.get(symmetry, ())
+        wx = 2.0 * hi[0] if "x0" in planes else hi[0] - lo[0]
+        wy = 2.0 * hi[1] if "y0" in planes else hi[1] - lo[1]
+        return float(max(wx, wy))
+
+    def _platen_size(self, spec: JigSpec) -> float:
+        v = (spec.params_si or {}).get("platen_size")
+        if v is None or v == "auto":
+            return float(self.options["platen_size_factor"]) * self.lateral_extent(spec.specimen, spec.symmetry)
+        return float(v)
+
+    def _elform(self, spec: JigSpec) -> Any:
+        return (spec.params_si or {}).get("section_elform", self.options["axisym_elform"])
+
+    # ------------------------------------------------------------------ validate
+    def validate(self, spec: GeometrySpec | JigSpec) -> list[Issue]:
+        if not isinstance(spec, JigSpec):
+            return [common.issue(E.GEOMETRY_KIND_NOT_ALLOWED, "jig generator needs a JigSpec", "jig")]
+        out: list[Issue] = []
+        if spec.generator != self.name:
+            out.append(common.issue(E.GEOMETRY_KIND_NOT_ALLOWED, f"generator {spec.generator!r} != {self.name!r}",
+                                    "jig.generator"))
+        sym = spec.symmetry
+        if sym not in PLATEN_SYMMETRIES:
+            out.append(common.issue(E.GEOMETRY_DIMENSION_INVALID, f"unknown symmetry {sym!r}", "symmetry"))
+            return out
+        for role in self.roles(sym):
+            if not common.check_pid_value((spec.part_ids or {}).get(role)):
+                out.append(common.issue(E.GEOMETRY_DIMENSION_INVALID, f"jig.part_ids.{role} missing or invalid",
+                                        f"jig.part_ids.{role}"))
+            if not common.check_pid_value((spec.mids or {}).get(role)):
+                out.append(common.issue(E.GEOMETRY_DIMENSION_INVALID, f"jig.mids.{role} missing or invalid",
+                                        f"jig.mids.{role}"))
+        if sym == "eighth" and "platen_bottom" in (spec.part_ids or {}):
+            out.append(common.issue(E.GEOMETRY_DIMENSION_INVALID, "eighth symmetry has no bottom platen "
+                                    "(z0 symmetry plane); jig.part_ids.platen_bottom is ignored",
+                                    "jig.part_ids.platen_bottom", severity="warning"))
+        r = self._rigid(spec)
+        if not (common.is_pos_finite(r["E"]) and common.is_pos_finite(r["density"]) and -1 < r["poisson"] < 0.5):
+            out.append(common.issue(E.GEOMETRY_DIMENSION_INVALID, "jig.rigid E>0, density>0, -1<poisson<0.5",
+                                    "jig.rigid", **r))
+        lo, hi = spec.node_id_range
+        elo, ehi = spec.element_id_range
+        if not (0 < lo <= hi <= 99_999_999 and 0 < elo <= ehi <= 99_999_999):
+            out.append(common.issue(E.GEOMETRY_DIMENSION_INVALID, "invalid jig id ranges", "jig.id_ranges"))
+        v = (spec.params_si or {}).get("platen_size")
+        if v is not None and v != "auto" and not common.is_pos_finite(v):
+            out.append(common.issue(E.GEOMETRY_DIMENSION_INVALID, "platen_size must be > 0 [m] or auto",
+                                    "jig.params.platen_size", value=v))
+        if sym == "axisym":
+            ef = self._elform(spec)
+            if isinstance(ef, bool) or not isinstance(ef, (int, float)) or int(ef) != ef or int(ef) not in (14, 15):
+                out.append(common.issue(E.GEOMETRY_DIMENSION_INVALID, "axisymmetric jig section_elform must be 14 or 15",
+                                        "jig.section_elform", value=ef))
+        sp = spec.specimen
+        if sp is None:
+            out.append(common.issue(E.GEOMETRY_DIMENSION_MISSING, "specimen MeshResult missing", "jig.specimen"))
+            return out
+        if sp.symmetry != sym:
+            out.append(common.issue(E.GEOMETRY_DIMENSION_INVALID,
+                                    f"jig symmetry {sym!r} != specimen symmetry {sp.symmetry!r}", "symmetry"))
+        md = getattr(sp, "model_dimension", "axisym" if sp.symmetry == "axisym" else "3d")
+        if (sym == "axisym") != (md == "axisym"):
+            out.append(common.issue(E.GEOMETRY_DIMENSION_INVALID,
+                                    f"jig symmetry {sym!r} does not match specimen model dimension {md!r}", "symmetry"))
+        if not out and (v is not None and v != "auto"):
+            lat = self.lateral_extent(sp, sym)
+            if float(v) < lat:
+                out.append(common.issue(E.GEOMETRY_DIMENSION_INVALID,
+                                        f"platen_size {float(v):.6g} m smaller than specimen lateral extent {lat:.6g} m",
+                                        "jig.params.platen_size", platen_size=float(v), lateral=lat))
+        return out
+
+    # ------------------------------------------------------------------ mesh
+    def mesh(self, spec: GeometrySpec | JigSpec, opts: MeshOptions | None, out_dir: Path) -> JigResult:
+        if not isinstance(spec, JigSpec):
+            raise MeshError("jig generator needs a JigSpec")
+        errs = [i for i in self.validate(spec) if i.severity == "error"]
+        if errs:
+            raise MeshError("; ".join(f"{i.code}: {i.message}" for i in errs), code=errs[0].code)
+        sp = spec.specimen
+        sym = spec.symmetry
+        axisym = sym == "axisym"
+        size = self._platen_size(spec)
+        h = float(self.options["segment_size_m"] or sp.target_size_used_m)
+        top, bot = float(sp.top_z_at_load_m), float(sp.bottom_z_m)
+        roles = self.roles(sym)
+        nodes_l: list[np.ndarray] = []
+        quads_l: list[np.ndarray] = []
+        roles_l: list[str] = []
+        ref_idx: dict[str, int] = {}
+        base = 0
+        if axisym:
+            hs = float(self.options["strip_height_m"] or sp.target_size_used_m)
+            n = max(1, math.ceil(size / h - 1e-9))
+            xs = size * np.arange(n + 1) / n
+            xs[0], xs[-1] = 0.0, size
+            for role in roles:
+                y0, y1 = (top, top + hs) if role == "platen_top" else (bot - hs, bot)
+                pts = np.array([[x, y, 0.0] for y in (y0, y1) for x in xs])
+                i = np.arange(n)
+                q = np.stack([i, i + 1, i + 1 + (n + 1), i + (n + 1)], axis=1) + base  # 반시계
+                ref_idx[f"{role}_ref"] = base + (0 if role == "platen_top" else n + 1)  # 접촉변의 축 위 노드
+                nodes_l.append(pts)
+                quads_l.append(q)
+                roles_l += [role] * len(q)
+                base += len(pts)
+            t_sec = float(self.options["axisym_section_thickness_m"])
+            elform = int(self._elform(spec))
+            topo = common.AXISYM_TOPOLOGY
+        else:
+            t_sec = float(self.options["shell_thickness_m"])
+            off = 0.5 * t_sec if self.options["contact_offset"] else 0.0
+            planes = common.SYMMETRY_PLANES[sym]
+            a = 0.5 * size
+            n = max(1, math.ceil(a / h - 1e-9))
+
+            def axis_pts(mirrored: bool) -> tuple[np.ndarray, int]:
+                if mirrored:
+                    v = a * np.arange(n + 1) / n
+                    v[0], v[-1] = 0.0, a
+                    return v, 0
+                v = a * np.arange(-n, n + 1) / n
+                v[0], v[n], v[-1] = -a, 0.0, a
+                return v, n
+
+            xs, ix0 = axis_pts("x0" in planes)
+            ys, iy0 = axis_pts("y0" in planes)
+            nx, ny = len(xs), len(ys)
+            for role in roles:
+                z = top + off if role == "platen_top" else bot - off
+                J, I = np.meshgrid(np.arange(ny), np.arange(nx), indexing="ij")
+                pts = np.stack([xs[I.ravel()], ys[J.ravel()], np.full(I.size, z)], axis=1)
+
+                def k(i, j, b0=base):
+                    return b0 + i + nx * j
+
+                JJ, II = (v.ravel() for v in np.meshgrid(np.arange(ny - 1), np.arange(nx - 1), indexing="ij"))
+                if role == "platen_top":  # 법선 −z (시편 쪽)
+                    q = np.stack([k(II, JJ), k(II, JJ + 1), k(II + 1, JJ + 1), k(II + 1, JJ)], axis=1)
+                else:  # 법선 +z
+                    q = np.stack([k(II, JJ), k(II + 1, JJ), k(II + 1, JJ + 1), k(II, JJ + 1)], axis=1)
+                ref_idx[f"{role}_ref"] = k(ix0, iy0)
+                nodes_l.append(pts)
+                quads_l.append(q)
+                roles_l += [role] * len(q)
+                base += len(pts)
+            elform = 2
+            topo = "shell4"
+
+        nodes = np.vstack(nodes_l)
+        quads = np.vstack(quads_l)
+        n_nodes, n_elems = len(nodes), len(quads)
+        nlo, nhi = spec.node_id_range
+        elo, ehi = spec.element_id_range
+        if nlo + n_nodes - 1 > nhi or elo + n_elems - 1 > ehi:
+            raise MeshError("jig mesh exceeds jig id ranges")
+        coords_mm = kfile.quantize_mm(nodes)
+        node_ids = np.arange(nlo, nlo + n_nodes)
+        elem_ids = np.arange(elo, elo + n_elems)
+        pid = {r: int(spec.part_ids[r]) for r in roles}
+        elem_pids = np.array([pid[r] for r in roles_l])
+        rigid = self._rigid(spec)
+        parts = [kfile.RigidPart(title=f"matobserver jig {r}", pid=pid[r], secid=pid[r], mid=int(spec.mids[r]),
+                                 thickness_m=t_sec, density_kg_m3=rigid["density"], E_pa=rigid["E"],
+                                 poisson=rigid["poisson"], elform=elform) for r in roles]
+        payload = {
+            "generator": self.name, "version": self.version,
+            "options": {k_: self.options[k_] for k_ in sorted(self.options)},
+            "params_si": {k_: (v if isinstance(v, str) else float(v)) for k_, v in sorted((spec.params_si or {}).items())},
+            "part_ids": {r: pid[r] for r in roles}, "mids": {r: int(spec.mids[r]) for r in roles}, "rigid": rigid,
+            "symmetry": sym, "node_id_range": list(spec.node_id_range), "element_id_range": list(spec.element_id_range),
+            "platen_size_m": size, "elform": elform,
+            "specimen": {"top_z_at_load_m": top, "bottom_z_m": bot, "bbox_m": [list(sp.bbox_m[0]), list(sp.bbox_m[1])],
+                         "target_size_used_m": sp.target_size_used_m, "symmetry": sp.symmetry},
+        }
+        header = kfile.header_lines(self.name, self.version, topo, h, common.input_hash(payload))
+        text = kfile.jig_text(header=header, node_ids=node_ids, coords_mm=coords_mm, elem_ids=elem_ids,
+                              elem_pids=elem_pids, elem_nodes=node_ids[quads], parts=parts)
+        out_dir = Path(out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        path = out_dir / common.JIG_FILE
+        path.write_bytes(text.encode("ascii"))
+        refs = {k_: int(node_ids[v]) for k_, v in ref_idx.items()}
+        result = JigResult(mesh_path=path, reference_nodes=refs, part_ids=dict(pid))
+        common.write_result_json(out_dir, "jig", {
+            "mesh_file": path.name, "reference_nodes": refs, "part_ids": dict(pid), "node_count": n_nodes,
+            "element_count": n_elems, "platen_size_m": size, "section_thickness_m": t_sec, "elform": elform,
+            "model_dimension": "axisym" if axisym else "3d",
+            "contact_offset": bool(self.options["contact_offset"]) and not axisym, "rigid": rigid,
         })
         return result

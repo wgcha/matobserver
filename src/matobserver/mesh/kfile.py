@@ -8,6 +8,9 @@
   hex8 N1..N8, tet4 N1 N2 N3 N4 N4 N4 N4 N4, tet10 N1..N10(N5=1-2, N6=2-3, N7=3-1, N8=1-4, N9=2-4, N10=3-4).
 * 지그: `*ELEMENT_SHELL` EID·PID·N1..N4 i8 한 줄, `*PART`, `*SECTION_SHELL`, `*MAT_RIGID`.
 * 세트·파트·단면·재료 카드는 LS-DYNA 표준 10칸 필드.
+* (1.4) 2D 축대칭(`topology=quad4_axisym`, §2.1): 시편은 `*ELEMENT_SOLID` 대신 `*ELEMENT_SHELL`(EID PID N1–N4 i8 한 줄),
+  x = 반경 ≥ 0, y = 대칭축, z = 0 정확히, 절점 반시계(부호 면적 > 0 — 시계 방향은 writer·reader 오류),
+  머리 주석 4줄째 `$ axisym_axis=y`. 지그도 같은 머리 주석·검사(`*SECTION_SHELL` ELFORM = 시편 ELFORM).
 
 단위 변환(SI → mm·tonne·MPa)은 이 모듈의 writer 안에서만 한다(module-boundaries.md §3).
 reader(`read_k`)는 Impl-Solver `.k` 리더가 준비되기 전 M-8 자체 검사용 고정 폭 파서다(엄격 모드: 규격 위반이면 `KFormatError`).
@@ -29,9 +32,13 @@ LINE_MAX = 80
 COMMENT_LINE_MAX = 256
 
 SPECIMEN_KEYWORDS = frozenset({"*NODE", "*ELEMENT_SOLID", "*SET_NODE_LIST", "*SET_NODE_LIST_TITLE", "*SET_PART_LIST"})
+#: (1.4) 축대칭 시편: *ELEMENT_SOLID 대신 *ELEMENT_SHELL (§2.1)
+AXISYM_SPECIMEN_KEYWORDS = (SPECIMEN_KEYWORDS - {"*ELEMENT_SOLID"}) | {"*ELEMENT_SHELL"}
+AXISYM_TOPOLOGY = "quad4_axisym"
+AXISYM_HEADER = "$ axisym_axis=y"
 JIG_KEYWORDS = frozenset({"*NODE", "*ELEMENT_SHELL", "*PART", "*SECTION_SHELL", "*MAT_RIGID",
                           "*SET_NODE_LIST", "*SET_NODE_LIST_TITLE"})
-#: 2차 예약: 축대칭 quad4_axisym 시편은 *ELEMENT_SHELL 을 쓴다(module-boundaries.md §2). 1차 writer 는 거절.
+#: 예약(셸 시편). 축대칭 quad4_axisym 은 `axisym_specimen_text`가 쓴다(solid writer 는 거절).
 RESERVED_SPECIMEN_TOPOLOGIES = frozenset({"quad4_axisym", "shell4"})
 
 SOLID_NODES_PER_LINE = {"hex8": 8, "tet4": 8, "tet10": 10}
@@ -99,11 +106,36 @@ def quantize_mm(coords_m: np.ndarray) -> np.ndarray:
 
 def header_lines(generator: str, version: str, topology: str, target_size_m: float, input_sha256: str) -> list[str]:
     h_mm = float(target_size_m) * units.factor("length")
-    return [
+    out = [
         "$ matobserver mesh",
         f"$ generator={generator} version={version} topology={topology} target_size_mm={h_mm:.9g} {UNITS_TAG}",
         f"$ input_sha256={input_sha256}",
     ]
+    if topology == AXISYM_TOPOLOGY:
+        out.append(AXISYM_HEADER)  # §2.1
+    return out
+
+
+def quad_signed_corners(P: np.ndarray) -> np.ndarray:
+    """(E, 4, ≥2) 사각형 꼭짓점 x–y → (E, 4) 각 꼭짓점의 cross(다음 변, 이전 변) (반시계·볼록이면 모두 > 0)."""
+    P = np.asarray(P, dtype=float)[..., :2]
+    nxt = np.roll(P, -1, axis=1) - P
+    prv = np.roll(P, 1, axis=1) - P
+    return nxt[..., 0] * prv[..., 1] - nxt[..., 1] * prv[..., 0]
+
+
+def check_axisym_geometry(coords_mm: np.ndarray, quads_idx: np.ndarray, what: str) -> None:
+    """§2.1: z = 0 정확히, x ≥ 0, 사각형 반시계(모든 꼭짓점 cross > 0 — 뒤집힘·시계 방향 거절)."""
+    c = np.asarray(coords_mm, dtype=float)
+    if len(c) and (c[:, 2] != 0.0).any():
+        raise KFormatError(f"{what}: axisymmetric nodes must have z = 0 exactly")
+    if len(c) and (c[:, 0] < 0.0).any():
+        raise KFormatError(f"{what}: axisymmetric nodes must have x (radius) >= 0")
+    if len(quads_idx):
+        cr = quad_signed_corners(c[np.asarray(quads_idx)])
+        if (cr <= 0.0).any():
+            bad = int(np.nonzero((cr <= 0.0).any(axis=1))[0][0])
+            raise KFormatError(f"{what}: element #{bad} is not counter-clockwise in the x-y plane (signed area <= 0)")
 
 
 # ----------------------------------------------------------------------------------------------
@@ -135,6 +167,36 @@ def _set_node_blocks(sets: Iterable[NodeSet]) -> list[str]:
     return out
 
 
+def _part_set_block(part_set: tuple[int, Sequence[int]] | None) -> list[str]:
+    if part_set is None:
+        return []
+    sid, pids = part_set
+    lines = ["*SET_PART_LIST", i10(sid) + f10(0.0) * 4 + f"{'MECH':>10}"]
+    pl = list(pids)
+    for k in range(0, len(pl), 8):
+        lines.append("".join(i10(p) for p in pl[k:k + 8]))
+    return lines
+
+
+def axisym_specimen_text(*, header: Sequence[str], node_ids: Sequence[int], coords_mm: np.ndarray,
+                         elem_ids: Sequence[int], elem_pids: Sequence[int], elem_idx: np.ndarray,
+                         node_sets: Sequence[NodeSet], part_set: tuple[int, Sequence[int]] | None) -> str:
+    """(1.4) 축대칭 시편 `mo_specimen.k`(§2.1). elem_idx 는 0-기준 노드 인덱스 (E, 4), 반시계."""
+    if AXISYM_HEADER not in header:
+        raise KFormatError("axisymmetric mesh header must carry '$ axisym_axis=y'")
+    check_axisym_geometry(coords_mm, elem_idx, "specimen")
+    nid = np.asarray(node_ids)
+    lines = ["*KEYWORD", *header]
+    lines += _node_block(node_ids, coords_mm)
+    lines.append("*ELEMENT_SHELL")
+    for eid, pid, conn in zip(elem_ids, elem_pids, nid[np.asarray(elem_idx)]):
+        lines.append(i8(eid) + i8(pid) + "".join(i8(int(c)) for c in conn))
+    lines += _set_node_blocks(node_sets)
+    lines += _part_set_block(part_set)
+    lines.append("*END")
+    return _join(lines)
+
+
 def specimen_text(*, header: Sequence[str], topology: str, node_ids: Sequence[int], coords_mm: np.ndarray,
                   elem_ids: Sequence[int], elem_pids: Sequence[int], elem_nodes: np.ndarray,
                   node_sets: Sequence[NodeSet], part_set: tuple[int, Sequence[int]] | None) -> str:
@@ -153,13 +215,7 @@ def specimen_text(*, header: Sequence[str], topology: str, node_ids: Sequence[in
         lines.append(i8(eid) + i8(pid))
         lines.append("".join(i8(c) for c in conn))
     lines += _set_node_blocks(node_sets)
-    if part_set is not None:
-        sid, pids = part_set
-        lines.append("*SET_PART_LIST")
-        lines.append(i10(sid) + f10(0.0) * 4 + f"{'MECH':>10}")
-        pl = list(pids)
-        for k in range(0, len(pl), 8):
-            lines.append("".join(i10(p) for p in pl[k:k + 8]))
+    lines += _part_set_block(part_set)
     lines.append("*END")
     return _join(lines)
 
@@ -174,12 +230,17 @@ class RigidPart:
     density_kg_m3: float
     E_pa: float
     poisson: float
+    elform: int = 2  # (1.4) 축대칭 지그는 시편 ELFORM(14·15), 3D 는 B-T(2)
 
 
 def jig_text(*, header: Sequence[str], node_ids: Sequence[int], coords_mm: np.ndarray, elem_ids: Sequence[int],
              elem_pids: Sequence[int], elem_nodes: np.ndarray, parts: Sequence[RigidPart],
              node_sets: Sequence[NodeSet] = ()) -> str:
-    """지그 `mo_jig.k` 본문 (강체 셸)."""
+    """지그 `mo_jig.k` 본문 (강체 셸). 머리 주석에 `$ axisym_axis=y`가 있으면 §2.1 축대칭 검사."""
+    if AXISYM_HEADER in header:
+        idx = {int(n): k for k, n in enumerate(node_ids)}
+        check_axisym_geometry(coords_mm, np.vectorize(idx.__getitem__)(np.asarray(elem_nodes)) if len(elem_nodes)
+                              else np.zeros((0, 4), dtype=int), "jig")
     lines = ["*KEYWORD", *header]
     lines += _node_block(node_ids, coords_mm)
     lines.append("*ELEMENT_SHELL")
@@ -192,7 +253,7 @@ def jig_text(*, header: Sequence[str], node_ids: Sequence[int], coords_mm: np.nd
         t_mm = units.to_file("length", p.thickness_m)
         # SECID ELFORM SHRF NIP PROPT QR/IRID ICOMP SETYP / T1..T4 NLOC MAREA IDOF EDGSET
         lines += ["*SECTION_SHELL",
-                  i10(p.secid) + i10(2) + f10(1.0) + i10(2) + f10(0.0) + f10(0.0) + i10(0) + i10(1),
+                  i10(p.secid) + i10(p.elform) + f10(1.0) + i10(2) + f10(0.0) + f10(0.0) + i10(0) + i10(1),
                   f10(t_mm) * 4 + f10(0.0) + f10(0.0) + f10(0.0) + i10(0)]
     for p in parts:
         # MID RO E PR N COUPLE M ALIAS / CMO CON1 CON2 / LCO|A1..A6
@@ -278,7 +339,6 @@ def read_k(data: bytes | str, kind: str = "specimen") -> KFile:
         raise KFormatError("first line must be *KEYWORD")
     if lines[-1] != "*END":
         raise KFormatError("last line must be *END")
-    allowed = SPECIMEN_KEYWORDS if kind == "specimen" else JIG_KEYWORDS
     kf = KFile()
     kf.line_endings_normalized = crlf
     for ln in lines:
@@ -312,6 +372,13 @@ def read_k(data: bytes | str, kind: str = "specimen") -> KFile:
             raise KFormatError(f"header field {key!r} missing")
     if hf["units"] != units.UNIT_SYSTEM:
         raise KFormatError(f"units must be {units.UNIT_SYSTEM}")
+    axisym = hf["topology"] == AXISYM_TOPOLOGY
+    if axisym and hf.get("axisym_axis") != "y":
+        raise KFormatError("quad4_axisym mesh needs header '$ axisym_axis=y'")
+    if kind == "specimen":
+        allowed = AXISYM_SPECIMEN_KEYWORDS if axisym else SPECIMEN_KEYWORDS
+    else:
+        allowed = JIG_KEYWORDS
     solid_seen = 0
     for kw, body in blocks:
         if kw not in allowed:
@@ -392,6 +459,14 @@ def read_k(data: bytes | str, kind: str = "specimen") -> KFile:
         for n in ids:
             if n not in kf.nodes:
                 raise KFormatError(f"node set {sid} references undefined node {n}")
+    if axisym:
+        if kind == "specimen" and not kf.shells:
+            raise KFormatError("axisymmetric specimen has no *ELEMENT_SHELL")
+        nid = sorted(kf.nodes)
+        pos = {n: k for k, n in enumerate(nid)}
+        coords = np.array([kf.nodes[n] for n in nid], dtype=float).reshape(-1, 3)
+        quads = np.array([[pos[n] for n in c] for _p, c in kf.shells.values()], dtype=int).reshape(-1, 4)
+        check_axisym_geometry(coords, quads, kind)
     return kf
 
 

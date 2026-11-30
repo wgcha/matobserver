@@ -86,10 +86,11 @@ def test_coarsen_impossible_raises(tmp_path):
         BoxMesher({}).mesh(box_spec(), opts("hex8", mins=8, max_elements=5), tmp_path)
 
 
-@pytest.mark.parametrize("topo", ["quad4_axisym", "shell4"])
-def test_reserved_topologies_rejected(tmp_path, topo):
+@pytest.mark.parametrize("topo, msg", [("quad4_axisym", "not supported"), ("shell4", "reserved")])
+def test_reserved_topologies_rejected(tmp_path, topo, msg):
+    """shell4 는 예약, (1.4) quad4_axisym 은 cylinder·frustum 전용(box 는 거절)."""
     o = dataclasses.replace(opts(), topology=topo)
-    with pytest.raises(MeshError, match="reserved"):
+    with pytest.raises(MeshError, match=msg):
         BoxMesher({}).mesh(box_spec(), o, tmp_path)
 
 

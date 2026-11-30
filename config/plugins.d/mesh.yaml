@@ -1,4 +1,5 @@
-# 소유자: Impl-Mesh — geometry_mesher 플러그인 항목만 추가한다 (box, layered_box, stp, jig.bending3p_rollers).
+# 소유자: Impl-Mesh — geometry_mesher 플러그인 항목만 추가한다 (box, layered_box, stp, jig.bending3p_rollers,
+#   (1.4) cylinder, frustum, jig.compression_platens).
 # 형식: docs/contracts/plugins.md §2. 다른 소유자의 항목을 이 파일에 쓰지 않는다.
 # defaults 의 품질·허용오차·지그 강체 값은 설정 mesh.* 기본값(module-boundaries.md §6)과 같다.
 # 엔진/백엔드가 설정값을 options 로 넘기면 그 값이 우선한다(defaults ← options).
@@ -51,3 +52,39 @@ plugins:
       shell_thickness_m: 1.0e-4        # 강체 셸 두께(접촉 두께)
       contact_offset: true             # 셸 바깥면이 시편과 접하도록 중심을 t/2 이동(초기 간격 0)
       min_segments: 24
+
+  # ---- (1.4) 2차 압축 (plugins.md §4.4.1) ----
+  - type: geometry_mesher
+    name: cylinder
+    class: "matobserver.mesh.axisym:CylinderMesher"
+    version: "1.0.0"
+    enabled: true
+    defaults:
+      min_scaled_jacobian: 0.2
+      max_aspect_ratio: 10.0
+      volume_rel_tol_parametric: 1.0e-9
+
+  - type: geometry_mesher
+    name: frustum
+    class: "matobserver.mesh.axisym:FrustumMesher"
+    version: "1.0.0"
+    enabled: true
+    defaults:
+      min_scaled_jacobian: 0.2
+      max_aspect_ratio: 10.0
+      volume_rel_tol_parametric: 1.0e-9
+
+  - type: geometry_mesher
+    name: jig.compression_platens
+    class: "matobserver.mesh.jig:CompressionPlatensJig"
+    version: "1.0.0"
+    enabled: true
+    defaults:
+      rigid_E_pa: 2.1e11               # mesh.jig.rigid_E_pa
+      rigid_poisson: 0.3               # mesh.jig.rigid_poisson
+      rigid_density_kg_m3: 7850.0      # mesh.jig.rigid_density_kg_m3
+      platen_size_factor: 2.0          # mesh.jig.platen_size_factor (platen_size: auto)
+      shell_thickness_m: 1.0e-4        # 3D 강체 판 셸 두께(접촉 두께)
+      contact_offset: true             # 3D: 셸 바깥면이 시편 면에 닿도록 중면을 t/2 바깥으로(초기 간격 0)
+      axisym_elform: 15                # 축대칭 띠 ELFORM 기본(params_si.section_elform 이 우선, G3-1)
+      axisym_section_thickness_m: 1.0e-3   # 2D *SECTION_SHELL 두께 칸 1.0 mm (G3-5)
