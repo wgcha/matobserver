@@ -1,8 +1,10 @@
-schema_version: 1.3 · 상태: 승인(G1, MINOR 1.3) · 2026-11-09
+schema_version: 1.4 · 상태: 승인(G1, MINOR 1.4 초안) · 2026-11-30
 
 # API 계약 (REST)
 
 matobserver의 외부 계약. 소비자는 MatNexus(서비스 토큰)와 관리자(관리자 토큰·CLI)다. 근거: `docs/plan.md` 「API 계약 초안」, 「레시피 구조」, 「시험 데이터 입력」, `docs/decisions.md`.
+
+(1.4) 2차 압축: `test_type: compression`, 형상 `cylinder`·`frustum`·`auto`, `displacement_channel: strain`, 시험별 `friction`·`run_scalars`·`extensometer`·`region_weights`, μ 식별(`friction.mode=identify`)·공유(`share_with`), 모드 B 탄소성 해제, phase `friction_check`, 400 코드 추가(§7.4). MatNexus 참조 v1.352.0.
 
 관련 계약: 재료·플러그인 이름은 [plugins.md](plugins.md), 응답 정의·정렬은 [testspec.md](testspec.md), 레시피 매니페스트는 [recipe.md](recipe.md), 결과 본문은 [result.md](result.md), 구현 소유는 [module-boundaries.md](module-boundaries.md).
 
@@ -16,7 +18,7 @@ matobserver의 외부 계약. 소비자는 MatNexus(서비스 토큰)와 관리�
 | 시각 | ISO 8601 UTC(`2026-11-08T03:12:00Z`) |
 | 필드 이름 | snake_case. 응답에 모르는 필드가 있으면 클라이언트는 무시해야 한다 |
 | 요청 필드 | 엄격: 정의되지 않은 필드는 400 `SCHEMA_INVALID` |
-| `schema_version` | 요청 본문(JSON)에 필수, 모든 응답 본문에 포함. 형식 `"MAJOR.MINOR"` (현재 `"1.3"`; `"1.0"`–`"1.2"` 요청도 수용) |
+| `schema_version` | 요청 본문(JSON)에 필수, 모든 응답 본문에 포함. 형식 `"MAJOR.MINOR"` (현재 `"1.4"`; `"1.0"`–`"1.3"` 요청도 수용. 요청 버전으로 필드 해석을 바꾸지 않는다 — 1.1–1.3과 같은 방식) |
 | 페이지 | 목록은 `limit`(기본 `api.page_default_limit`=50, 최대 `api.page_max_limit`=500), `offset`(0부터). 응답 `{items, total, limit, offset}` (MatNexus `Page` 형과 같은 모양) |
 | 경로 비노출 | 어떤 응답에도 서버 파일 경로를 넣지 않는다. 파일은 `file_id`(입력)·`artifact_id`(출력)로만 다룬다 |
 
@@ -108,7 +110,7 @@ multipart 필드:
 | `optimizer` | string \| `{name, options}` | 아니오 | — | 탄소성 단계 최적화기 레지스트리 이름. 기본 `engine.stages.plastic.optimizer`(=`lsq`, 1.1; BO는 `"bo"`로 지정하는 옵션) |
 | `elastic_optimizer` | string \| `{name, options}` | 아니오 | — | 탄성 단계 최적화기. 기본 `engine.stages.elastic.optimizer`(=`lsq`) |
 | `solver` | string \| `{name, options}` | 아니오 | — | 솔버 어댑터 이름. 기본 `engine.default_solver`(=`lsdyna`) |
-| `friction` | `FrictionInput` | 아니오 | — | 지그–시편 마찰. 생략 시 레시피 파라미터 `fric` 기본값 |
+| `friction` | `FrictionInput` | 아니오 | — | 지그–시편 마찰(모든 시험 공통 기본). 생략 시 레시피 파라미터 `fric` 기본값. (1.4) 시험별 `tests[].friction`이 우선하고, 둘 다 없으면 TestSpec 기본(compression: `identify`) |
 | `budget` | `BudgetInput` | 아니오 | — | 해석 예산 |
 | `seed` | int ≥0 | 아니오 | — | 난수 시드. 생략 시 `engine.default_seed`. 재현성 근거 |
 | `explicit_check` | `ExplicitCheckInput` | 아니오 | — | 식별 후 explicit 재현 검사(1차 옵션, §4.6.1). 생략 시 설정 `verify.explicit_check.enabled`(기본 false) |
@@ -118,15 +120,19 @@ multipart 필드:
 | 필드 | 타입 | 필수 | 단위 | 설명 |
 | --- | --- | --- | --- | --- |
 | `test_key` | string `^[a-z0-9_]{1,16}$` | 예(약식은 자동 `t1`) | — | 잡 내 고유 |
-| `test_type` | string | 예 | — | TestSpec 레지스트리 키. 1차 `bending`. 2차 `compression` (확장 가능 enum) |
+| `test_type` | string | 예 | — | TestSpec 레지스트리 키. 1차 `bending`. 2차 `compression`(1.4 활성) (확장 가능 enum) |
 | `recipe` | string | 예 | — | `recipe_id@version`. 상태 `active`여야 함 |
 | `geometry` | `GeometryInput` | 예 | — | §4.4 |
 | `test_run_ids` | uuid[] | † | — | MatNexus TestRun ID. SW가 직접 가져옴 |
 | `inline_runs` | `InlineRun[]` | † | — | MatNexus 밖 데이터(오프라인·테스트). §4.5 |
-| `displacement_channel` | `"auto"` \| `"displacement"` \| `"deflection"` | 아니오 | — | 기본 `auto`. 규칙은 [testspec.md §6](testspec.md) |
+| `displacement_channel` | `"auto"` \| `"displacement"` \| `"deflection"` \| (1.4) `"strain"` | 아니오 | — | 기본 `auto`. 규칙은 [testspec.md §6](testspec.md)(굽힘), [testspec.md §13.3](testspec.md)(압축). `strain`은 압축 전용 |
 | `recipe_params` | object `{name: number}` | 아니오 | 매니페스트 선언 SI 단위 | 레시피 노출 파라미터 덮어쓰기. 우선순위: 이 값 > 시편 치수(MatNexus 키 매핑) > 레시피 기본값 |
 | `user_window` | `{x_min, x_max}` | 아니오 | 기준축 단위(m 또는 s) | 사용자 절단점([testspec.md §5](testspec.md) 4단계) |
 | `weight` | number >0 | 아니오 | 1 | 다중 시험 결합 가중 `W_t` (기본 1.0) |
+| `friction` | `FrictionInput` | 아니오 | — | (1.4) 이 시험의 마찰. 최상위 `friction`보다 우선(§4.6) |
+| `run_scalars` | object `{run_id: {key: number}}` | 아니오 | SI | (1.4) MatNexus run의 스칼라 측정값(MatNexus에 없는 값). 1.4 키: `barrel_diameter`[m](압축 cylinder, [testspec.md §13.6](testspec.md)). run_id는 `test_run_ids` 원소여야 함. inline run은 `InlineRun.scalars`를 쓴다(둘 다 주면 400 `SCALAR_INPUT_INVALID`) |
+| `extensometer` | `{gauge_length: number}` | 아니오 | m | (1.4) 압축 `strain` 채널이 시편에 물린 신율계일 때 게이지 길이(없으면 압축계 = 초기 높이 기준). [testspec.md §13.3](testspec.md) |
+| `region_weights` | `{elastic: number≥0, plastic: number≥0}` | 아니오 | 1 | (1.4) 이 시험의 구간 가중 w_k. `objective.region_weights`·응답 `window.region_weights`보다 우선([testspec.md §8](testspec.md)). 둘 다 0이면 400 `SCHEMA_INVALID` |
 
 † `test_run_ids`와 `inline_runs` 중 정확히 하나, 원소 1..`api.max_runs_per_test`(=20).
 
@@ -156,8 +162,9 @@ multipart 필드:
 | 조건 | 코드 |
 | --- | --- |
 | `mode=A`인데 슬롯이 2개 이상이거나 형상 영역이 둘 이상의 슬롯에 매핑 | `MODE_A_MULTI_SLOT` |
-| `mode=B`에서 `identify` 슬롯이 plastic 단계 변수를 가짐(fixed_value로 모두 고정하지 않음) | `MODE_B_PLASTIC_UNSUPPORTED` (2차에서 해제) |
+| `mode=B`에서 `identify` 슬롯이 plastic 단계 변수를 가짐(fixed_value로 모두 고정하지 않음) | `MODE_B_PLASTIC_UNSUPPORTED` — **(1.4) 해제**: 이 조건으로는 더 이상 거절하지 않는다(코드는 호환 목록에 남김). 대신 plastic 변수 슬롯 수 > `material.mode_b.max_plastic_slots`(2)이면 `MODE_B_PLASTIC_SLOTS_EXCEEDED`, 시험 구성 부족은 식별성 사전 점검([testspec.md §8.6](testspec.md)) |
 | `identify` 슬롯 0개 | `SLOT_NO_IDENTIFY` |
+| (1.4) 슬롯 MaterialModel의 재료군이 솔버 `material_families`에 없음 | `MATERIAL_FAMILY_UNSUPPORTED` |
 
 `ν` 미입력 시 400 `POISSON_RATIO_REQUIRED`(identify 슬롯도 `reference.elastic.poisson_ratio` 필수). `density` 미입력 시 설정 `material.default_density_kg_m3`(기본 1000)를 쓰고 경고 `DENSITY_DEFAULTED`.
 
@@ -165,14 +172,15 @@ multipart 필드:
 
 | 필드 | 타입 | 필수 | 단위 | 적용 kind | 설명 |
 | --- | --- | --- | --- | --- | --- |
-| `kind` | enum | 예 | — | 전부 | 1차 `box`, `layered_box`, `stp`. 2차 `cylinder`, `frustum` 예약 (확장 가능 enum) |
-| `dimensions` | object | 아니오 | m | box, layered_box | MatNexus 시편 치수 키 덮어쓰기. 굽힘: `width`, `thickness`, `total_length`. 생략 키는 MatNexus 시편 치수(measured 우선, 없으면 nominal)에서 |
+| `kind` | enum | 예 | — | 전부 | 1차 `box`, `layered_box`, `stp`. 2차 `cylinder`, `frustum`(1.4 활성), (1.4) `auto`(TestSpec이 MatNexus 단면 모양·치수로 확정, compression만 — [testspec.md §13.1](testspec.md)) (확장 가능 enum) |
+| `dimensions` | object | 아니오 | m | box, layered_box | MatNexus 시편 치수 키 덮어쓰기. 굽힘: `width`, `thickness`, `total_length`. (1.4) 압축: `width`, `thickness`, `height`(굽힘 키 `total_length` 혼입은 400 `GEOMETRY_DIMENSION_INVALID`). 생략 키는 MatNexus 시편 치수(measured 우선, 없으면 nominal — §4.5.1)에서 |
 | `layers` | `[{slot, thickness}]` | layered_box 예 | m | layered_box | 아래→위 적층. 두께 합은 `thickness`와 상대오차 ≤ `geometry.layer_sum_rel_tol`(1e-3) |
 | `stack_axis` | `"z"` \| `"y"` | 아니오 | — | layered_box | 적층 방향. `z`=하중축(기본), `y`=폭 방향(측면 하중). 방향이 다른 시험 동시 피팅용 |
 | `file_id` | string | stp 예 | — | stp | `POST /v1/files` 결과 |
 | `placement` | object | 아니오 | m, deg | stp | `{mode: "auto"\|"explicit", translate: [x,y,z], rotate_deg: [rx,ry,rz]}`. 규약은 [recipe.md §4.3](recipe.md) |
 | `body_slots` | `[{body: int\|string, slot}]` | stp 다중 바디 예 | — | stp | 바디 인덱스(0부터) 또는 STEP 바디 이름 → 슬롯 |
-| `diameter`, `top_diameter`, `bottom_diameter`, `height` | number | — | m | cylinder, frustum | 2차 예약 |
+| `diameter`, `top_diameter`, `bottom_diameter`, `height` | number | — | m | cylinder, frustum | (1.4 활성) cylinder: `height`, `diameter` — 생략 시 MatNexus 「압축」 치수. frustum: `height`(생략 시 MatNexus), `top_diameter`·`bottom_diameter`는 **필수**(MatNexus에 키 없음 — [matnexus-integration.md](../matnexus-integration.md) R5). cylinder·frustum은 `dimensions` 객체를 쓰지 않는다(쓰면 400 `SCHEMA_INVALID`) |
+| `file_id`, `placement` (압축) | — | — | m, deg | stp | (1.4) 압축 STP: 하중축 −z, 배치 규약은 [recipe.md §4.3](recipe.md) STP 행. MatNexus에 STP 참조 키 없음(R5) |
 
 ### 4.5 `InlineRun` (MatNexus 어휘 JSON)
 
@@ -194,15 +202,30 @@ multipart 필드:
 ```
 
 - 채널 키·단위는 MatNexus `BUILTIN_TEST_TYPES`의 채널 정의와 같다. 단위는 SI 정본만 허용(`N`, `m`, `s`, `1`). 다르면 400 `CHANNEL_UNIT_INVALID`. 모든 채널 길이 동일, ≥ `alignment.min_raw_points`(20).
-- 치수 키는 MatNexus 시편 분류 「굽힘」 칸(`width`, `thickness`, `span`, `load_span`, `total_length`).
+- 치수 키는 MatNexus 시편 분류 「굽힘」 칸(`width`, `thickness`, `span`, `load_span`, `total_length`). (1.4) 압축은 「압축」 칸(`height`, `diameter`, `width`, `thickness`), `test_type_key: "compression"`, 채널 `force`·`displacement`·`strain`·`time`.
+- (1.4) 선택 필드 `scalars: {"barrel_diameter": m}`(run 스칼라 측정값, [testspec.md §13.6](testspec.md)), `specimen_meta: {"cross_section": "circle"|"rectangle"|…, "curve_origin": "measured"|…}`(MatNexus 어휘, `kind: auto` 판별·출처 경고용).
+
+#### 4.5.1 (1.4) MatNexus 조회 보강 (Impl-Backend, MatNexus v1.352.0)
+
+| 항목 | MatNexus 원천 | `RunRecord` |
+| --- | --- | --- |
+| 단면 모양·단면적·규격 | `GET /api/specimens/{id}/dimensions` → `SpecimenSizesOut.cross_section`, `area`, `standard` | `specimen_meta.cross_section`, `area_m2`, `standard` |
+| 곡선 출처 | `GET /api/test-runs/{id}` → `curve_origin` | `specimen_meta.curve_origin`(없으면 `measured`) |
+| 치수 출처 | 설정 `matnexus.dimension_source`: `specimen`(기본, 1.3 동작 — `fields[].measured ?? nominal`) \| `run_effective`(`GET /api/test-runs/{id}/instrument-dimensions` → `items[].run_m` = MatNexus 실효 치수: ① 그 시험 파일이 잰 값 ② 시편 실측 ③ 규격 공칭 ④ 재료 두께 순) | `specimen_dimensions`, `specimen_meta.dimension_sources`(`{key: source}`) |
+| 곡선 | `/curve`(1.3 그대로). v1.352의 `curve` 쿼리(곡선 키)는 쓰지 않는다(첫 곡선 = 압축·굽힘 파일의 단일 표) | — |
+
+- `specimen_meta`는 `fetched_hash`에 넣지 않는다(1.3 bending 결과 해시 불변). 치수 값 자체는 `fetched_hash`(specimen_dimensions 포함)로 `input_hash`에 반영되므로 `dimension_source`는 `config_hash`에 넣지 않는다. `kind: auto`가 `cross_section`으로 정한 형상은 해석된 요청(`request_hash`)에 들어간다.
+- 치수 출처 기본값은 사용자 결정 대기(§10 U-3).
 
 ### 4.6 `FrictionInput`, `BudgetInput`
 
 | 객체 | 필드 | 타입 | 단위 | 설명 |
 | --- | --- | --- | --- | --- |
-| Friction | `mode` | `"fixed"` \| `"identify"` | — | 1차(굽힘) `identify`는 400 `FRICTION_IDENTIFY_UNSUPPORTED`. 2차 압축에서 기본 `identify` |
+| Friction | `mode` | `"fixed"` \| `"identify"` | — | 1차(굽힘) `identify`는 400 `FRICTION_IDENTIFY_UNSUPPORTED`(1.4에서도 굽힘은 그대로 — TestSpec `param_space`가 μ를 내지 않는 시험). 2차 압축에서 기본 `identify`(1.4) |
 | | `value` | number ≥0 | 1 | fixed일 때 |
-| | `lower`, `upper` | number | 1 | identify일 때 |
+| | `lower`, `upper` | number | 1 | identify일 때. (1.4) 생략 시 `testspec.compression.mu_bounds`([0.0, 0.5]) |
+| | `initial` | number | 1 | (1.4) identify일 때 초기값·민감도 체크 「고정」 판정 시 고정값. 생략 시 `testspec.compression.mu_initial`(0.1) |
+| | `share_with` | string | — | (1.4) `test_key`. 시험별 `tests[].friction`에서만. 그 시험의 μ 변수를 함께 쓴다(`mode`·값 필드와 동시 사용 불가). 규칙 [testspec.md §13.5](testspec.md), 위반 400 `FRICTION_SHARE_INVALID` |
 | Budget | `max_evaluations` | int ≥1 | 회 | 해석 총 횟수 상한. 기본 `budget.default_max_evaluations`, 상한 `budget.max_evaluations_limit` 초과 400 `BUDGET_EXCEEDS_LIMIT` |
 | | `max_wall_time_s` | number | s | 잡 전체 시간. 기본 `budget.default_max_wall_time_s` |
 | | `run_timeout_s` | number | s | 해석 1회 상한. 기본 `solver.run_timeout_s` |
@@ -218,6 +241,8 @@ multipart 필드:
 | `section` | object | 아니오 | — | 슬롯 공통 덮어쓰기 `{elform: int, hourglass: {ihq: int, qm: number}}`. 슬롯별은 `slots: {slot: {...}}`. 생략 시 설정 `verify.explicit_check.elform`·`verify.explicit_check.hourglass.*` |
 | `loading_velocity` | number >0 | 아니오 | m/s | 준정적 압자 속도. 생략 시 `verify.explicit_check.loading_velocity_m_s` |
 | `max_ke_ratio` | number | 아니오 | 1 | 운동에너지/내부에너지 비 상한. 생략 시 `verify.explicit_check.max_ke_ratio` |
+
+(1.4) 축대칭 케이스(cylinder·frustum)는 낙하 모델 요소 정식화와 비교할 수 없어 explicit 재현 검사를 하지 않는다: 요청·설정 어느 쪽으로 켜져도 거절 없이 `skipped`(`skip_reason: axisymmetric_model`) + 경고 `EXPLICIT_CHECK_SKIPPED`.
 
 요청에서 `enabled=true`인데 레시피에 explicit 제어 파일이 없거나 레시피 검증에서 질량 스케일링(`WARN_MASS_SCALING`)이 기록됐으면 400 `EXPLICIT_CHECK_UNAVAILABLE`; elform이 시편 topology와 맞지 않으면 400 `EXPLICIT_CHECK_SECTION_INVALID`. 설정 기본값으로 켜진 경우에는 같은 조건에서 검사를 건너뛰고 경고 `EXPLICIT_CHECK_SKIPPED`.
 
@@ -276,7 +301,7 @@ multipart 필드:
 | --- | --- | --- |
 | `iter` | int | 완료된 해석 평가 수(전 단계 누적, plan의 `iter`) |
 | `best_J` | number \| null | 현재 단계까지 최소 목적함수([testspec.md §8](testspec.md)) |
-| `progress.stage` | `"preprocess"` \| `"elastic"` \| `"plastic"` \| `"joint"`(1.2) \| `"diagnostics"` \| `"finalize"` \| `"explicit_check"` | |
+| `progress.stage` | `"preprocess"` \| `"elastic"` \| (1.4) `"friction_check"` \| `"plastic"` \| `"joint"`(1.2) \| `"diagnostics"` \| `"finalize"` \| `"explicit_check"` | |
 | `error` | `{code, message}` \| null | `failed`일 때만. 코드는 §7.3 |
 
 ### 4.10 E6 `GET /v1/calibrations/{job_id}/result`
@@ -290,10 +315,10 @@ multipart 필드:
 | 필드 | 타입 | 단위 | 설명 |
 | --- | --- | --- | --- |
 | `eval_index` | int | — | 0부터, 잡 내 고유 |
-| `stage` | `"elastic"` \| `"plastic"` \| `"joint"`(1.2, 예산 포함) \| `"diagnostics"` \| `"roundtrip"` \| `"explicit_check"` | — | explicit_check 평가는 예산 밖 |
+| `stage` | `"elastic"` \| (1.4) `"friction_check"`(예산 포함, [testspec.md §8.4](testspec.md)) \| `"plastic"` \| `"joint"`(1.2, 예산 포함) \| `"diagnostics"` \| `"roundtrip"` \| `"explicit_check"` | — | explicit_check 평가는 예산 밖 |
 | `theta` | object `{"{slot}.{param}" \| "_test.{test_key}.{param}": number}` | SI | 이 평가의 전체 θ(고정값 제외). 재료·비재료 이름 공간은 [plugins.md §3](plugins.md) R1·R9 |
 | `J` | number \| null | 1 | 결합 목적함수. 실패 시 페널티 값 |
-| `J_components` | object | 1 | `{test_key: {response_key: {elastic, plastic, shortfall, scalar}}}` |
+| `J_components` | object | 1 | `{test_key: {response_key: {elastic, plastic, shortfall, scalar}}}`. (1.4) 스칼라 응답(`barrel_diameter`)은 `scalar`만 채운다 |
 | `status` | `"ok"` \| `"penalized"` | — | penalized=해석 실패·시간 초과·범위 부족 페널티 적용 |
 | `run_status` | object | — | `{test_key/case_id: "normal"\|"error"\|"timeout"\|"diverged"\|"license_timeout"}` |
 | `mode_used` | object | — | `{test_key/case_id: "implicit"\|"explicit"}` |
@@ -326,7 +351,7 @@ Backend 취소 처리 규칙(1.1): 엔진은 `CancelToken`을 확인하면 예�
 | `failed` | 예 | §7.3 실행 오류. 해석 개별 실패는 페널티로 처리하고 잡을 실패시키지 않는다 |
 | `cancelled` | 예 | 취소 완료 |
 
-- `phase`(running 하위 표시, 상태 아님): `preprocess` → `elastic` → `plastic`(탄성 전용 잡은 생략) → `joint`(1.2, 공동 재정밀화, testspec.md §8.2) → `diagnostics` → `finalize`(결과 테이블 확정·왕복 검사) → `explicit_check`(옵션, 왕복 검사 이후) → 결과 저장. 상태 enum은 plan 그대로 5개로 고정하고 세부는 `phase`로만 늘린다.
+- `phase`(running 하위 표시, 상태 아님): `preprocess` → `elastic` → (1.4) `friction_check`(μ 식별 시험이 있을 때) → `plastic`(탄성 전용 잡은 생략) → `joint`(1.2, 공동 재정밀화, testspec.md §8.2) → `diagnostics` → `finalize`(결과 테이블 확정·왕복 검사) → `explicit_check`(옵션, 왕복 검사 이후) → 결과 저장. 상태 enum은 plan 그대로 5개로 고정하고 세부는 `phase`로만 늘린다.
 - 워커 재시작 시 `running`으로 남은 잡은 `failed`(`WORKER_LOST`)로 바꾼다. 재개(restore)는 1차 범위 밖이며 최적화기 `state()/restore()` 계약으로 확장 지점만 둔다.
 
 ## 6. artifact 규칙
@@ -403,26 +428,34 @@ Backend 취소 처리 규칙(1.1): 엔진은 `CancelToken`을 확인하면 예�
 | | `RECIPE_PARAM_UNKNOWN`, `RECIPE_PARAM_OUT_OF_RANGE` | `recipe_params` 또는 MatNexus 치수가 매니페스트 범위 밖 |
 | 슬롯 | `SLOT_UNKNOWN` | 요청 슬롯이 레시피 매니페스트에 없음 |
 | | `SLOT_UNASSIGNED` | 형상 영역이 어느 슬롯에도 매핑 안 됨 |
-| | `SLOT_NO_IDENTIFY`, `MODE_A_MULTI_SLOT`, `MODE_B_PLASTIC_UNSUPPORTED` | §4.3 |
+| | `SLOT_NO_IDENTIFY`, `MODE_A_MULTI_SLOT`, `MODE_B_PLASTIC_UNSUPPORTED`(1.4부터 발생 안 함), (1.4) `MODE_B_PLASTIC_SLOTS_EXCEEDED` | §4.3 |
 | | `FIXED_SLOT_REFERENCE_MISSING`, `POISSON_RATIO_REQUIRED` | |
 | 시험 데이터 | `RUN_NOT_FOUND` | MatNexus 404 |
 | | `RUN_UNREADABLE` | MatNexus run 상태가 파싱 실패 |
-| | `CHANNEL_MISSING` | 필수 채널 없음(굽힘: force + displacement/deflection 중 하나) |
+| | `CHANNEL_MISSING` | 필수 채널 없음(굽힘: force + displacement/deflection 중 하나, (1.4) 압축: force + displacement/strain 중 하나) |
 | | `DISPLACEMENT_CHANNEL_UNAVAILABLE` | 지정 채널 없음 |
 | | `CHANNEL_UNIT_INVALID`, `INLINE_RUN_INVALID` | |
-| | `SPECIMEN_DIMENSION_MISSING` | TestSpec 필수 치수(굽힘: width, thickness, span) 없음 |
+| | `SPECIMEN_DIMENSION_MISSING` | TestSpec 필수 치수(굽힘: width, thickness, span; (1.4) 압축: height + cylinder diameter / box width, thickness / frustum top·bottom_diameter) 없음 |
+| | `SCALAR_INPUT_INVALID` | (1.4) `run_scalars`의 run_id가 시험 run이 아님, 모르는 키, 값 비유한·≤0·배럴링 지름 ≤ 초기 지름, `run_scalars`와 `InlineRun.scalars` 중복 |
+| | `SCALAR_RESPONSE_UNSUPPORTED` | (1.4) 스칼라 측정값을 지원하지 않는 형상·시험(배럴링: cylinder 외) |
+| | `EXTENSOMETER_INVALID` | (1.4) 게이지 길이 ≤0 또는 ≥ 초기 높이, `extensometer`와 `displacement_channel=displacement` 동시 지정, 압축 외 시험에 `extensometer` |
 | 곡선 | `CURVE_TOO_FEW_POINTS` | 정규화 후 점 수 < `alignment.min_raw_points` |
 | | `CURVE_NOT_MONOTONIC` | 단조 하중 구간 길이가 전체 x 범위의 `alignment.min_loading_fraction`(0.3) 미만 |
 | | `CURVE_NO_CONTACT` | 접촉 시작 판정 실패 |
 | | `CURVE_NO_ELASTIC_REGION` | 토우 맞춤 점 < `alignment.toe_fit_min_points`(5) 또는 탄성 구간 원본 점 < `alignment.elastic_min_raw_points`(5) |
 | 형상 | `GEOMETRY_KIND_NOT_ALLOWED` | TestSpec 허용 형상 또는 매니페스트 `specimen.geometry_kinds` 밖 |
-| | `GEOMETRY_DIMENSION_MISSING`, `GEOMETRY_DIMENSION_INVALID` | ≤0, 레이어 합 불일치 등 |
+| | `GEOMETRY_DIMENSION_MISSING`, `GEOMETRY_DIMENSION_INVALID` | ≤0, 레이어 합 불일치 등. (1.4) 압축 종횡비 하한·원뿔대 규칙·굽힘 키 혼입([testspec.md §13.2](testspec.md)) |
+| | `GEOMETRY_KIND_AMBIGUOUS` | (1.4) `kind: auto`인데 단면 모양·치수로 cylinder/box를 정할 수 없음 |
+| | `GEOMETRY_SYMMETRY_INCOMPATIBLE` | (1.4) 레시피 대칭(eighth)에 대칭이 아닌 적층(layered_box) |
 | | `FILE_NOT_FOUND`, `STP_UNREADABLE`, `STP_BODY_SLOT_MISMATCH`, `STP_CHECK_FAILED` | 임포트 실패·바디 수 불일치·형상 검사(얇은 부위 등) 실패 |
 | 파라미터 | `PARAM_UNKNOWN` | 모델 `param_space()`에 없는 이름 |
 | | `PARAM_RANGE_INVALID` | lower ≥ upper, initial 범위 밖, 물리 한계 위반(E≤0 등) |
 | 조합 | `MATERIAL_SOLVER_INCOMPATIBLE` | MaterialModel `capabilities().solvers`에 솔버 없음 |
 | | `SOLVER_ANALYSIS_UNSUPPORTED` | 레시피 해석 모드를 솔버가 지원 안 함 |
-| | `FRICTION_IDENTIFY_UNSUPPORTED` | |
+| | `SOLVER_MODEL_UNSUPPORTED` | (1.4) 레시피 모델 차원(3d·axisym)을 솔버 `capabilities().model_dimensions`가 지원 안 함 |
+| | `MATERIAL_FAMILY_UNSUPPORTED` | (1.4) 슬롯 재료군(plugins.md §4.3.1)을 솔버가 지원 안 함 |
+| | `FRICTION_IDENTIFY_UNSUPPORTED` | μ를 내지 않는 시험(굽힘)에 `friction.mode=identify` |
+| | `FRICTION_SHARE_INVALID` | (1.4) `share_with` 대상 없음·압축 아님·자기 참조·사슬·대상이 fixed, `share_with`와 `mode`·값 동시 사용, 최상위 `friction`에 `share_with` |
 | 예산 | `BUDGET_EXCEEDS_LIMIT` | |
 | explicit 검사 | `EXPLICIT_CHECK_UNAVAILABLE`, `EXPLICIT_CHECK_SECTION_INVALID` | §4.6.1 |
 | 식별성 | `IDENTIFIABILITY_UNDERDETERMINED` | 사전 점검 실패(`identifiability.precheck_mode=reject`일 때). [testspec.md §9](testspec.md) |
@@ -477,7 +510,7 @@ verifying ──(검증 PASS)──→ active ──(retire)──→ retired
 | 고정 enum 값 추가(`status` 등) | MAJOR | — |
 | 필드 삭제·이름 변경·단위 변경·의미 변경 | MAJOR(`/v2`) | — |
 
-- 확장 가능 enum으로 지정된 것: `test_type`, `geometry.kind`, `material_model`, `optimizer`, `solver`, `phase`, `progress.stage`, `history.stage`, `artifact.kind`, `run_status` 값, 모든 오류·경고 코드.
+- 확장 가능 enum으로 지정된 것: `test_type`, `geometry.kind`, `material_model`, `optimizer`, `solver`, `phase`, `progress.stage`, `history.stage`, `artifact.kind`, `run_status` 값, 모든 오류·경고 코드. (1.4) `displacement_channel`(요청·결과 `metadata.tests[].displacement_channel`·`compliance[].displacement_channel`)을 이 목록에 넣는다: 새 값 `strain`은 새 시험 종류(`compression`)에서만 나오므로 1.3 이하 굽힘 요청·결과에는 나타나지 않는다 — §10 A-8.
 - 서버는 `schema_version` MINOR ≤ 자신의 MINOR인 요청을 받는다. 결과는 생성 당시 `schema_version`으로 저장·반환한다(이전 결과를 재작성하지 않음).
 - 2차·n차 추가는 이 표의 MINOR 범위로만 한다(결정 2026-10-24).
 
@@ -494,6 +527,9 @@ verifying ──(검증 PASS)──→ active ──(retire)──→ retired
 | A-7 | `rejected` 레시피 버전 번호는 재사용 허용 | 가정 |
 | U-1 | 결과 반입 경로(ADR 0026 구현 vs parameter-set 직접 입력)는 MatNexus 협의 대기. 이 계약은 결과를 조회 API로만 제공 | 미결 |
 | U-2 | 잡 삭제·artifact 정리 API 필요 여부 | 미결 |
+| A-8 | (1.4) `displacement_channel`을 확장 가능 enum으로 지정(값 `strain` 추가). 1.3 정책상 「고정 enum」이었으나 새 값은 압축 시험에서만 생기고 기존 값 의미는 그대로라 MINOR로 본다 — 사용자 확인 대상 | 가정 |
+| A-9 | (1.4) 시험별 `friction`이 최상위 `friction`보다 우선. 최상위 `identify`는 μ를 내지 않는 시험에서 1.3처럼 400 | 가정 |
+| U-3 | (1.4) `matnexus.dimension_source` 기본값: `specimen`(1.3 동작·해시 유지) vs `run_effective`(MatNexus 실효 치수, 같은 시편의 시험별 실측 반영) — 사용자 결정 대기. 현재 `specimen` | 미결 |
 
 ## 변경 이력
 
@@ -503,3 +539,8 @@ verifying ──(검증 PASS)──→ active ──(retire)──→ retired
 | 1.0 → 1.1 | 2026-11-08 | 취소 처리 규칙과 `CalibrationCancelled` 연계(§4.12) |
 | 1.1 → 1.2 | 2026-11-09 | `progress.stage`·history `stage`·`phase`에 `joint` 추가(공동 재정밀화) |
 | 1.2 → 1.3 | 2026-11-09 | 내용 변경 없음(버전 번호만 1.3; 배포·운영은 deploy.md) |
+| 1.3 → 1.4 | 2026-11-30 | `schema_version` 1.4(1.0–1.3 수용), `test_type: compression` 활성, `displacement_channel: strain`, `TestInput.friction`·`run_scalars`·`extensometer`·`region_weights` |
+| 1.3 → 1.4 | 2026-11-30 | `geometry.kind` `cylinder`·`frustum` 활성·`auto`, 예약 필드 `diameter`·`top_diameter`·`bottom_diameter`·`height` 활성, 압축 `dimensions.height` |
+| 1.3 → 1.4 | 2026-11-30 | `FrictionInput.initial`·`share_with`, 압축 μ 기본 `identify`, 모드 B 탄소성 해제(`MODE_B_PLASTIC_SLOTS_EXCEEDED`), 축대칭 explicit 검사 skip |
+| 1.3 → 1.4 | 2026-11-30 | `InlineRun.scalars`·`specimen_meta`, §4.5.1 MatNexus 조회 보강(`matnexus.dimension_source`), phase·stage `friction_check` |
+| 1.3 → 1.4 | 2026-11-30 | 400 코드 `SCALAR_INPUT_INVALID`, `SCALAR_RESPONSE_UNSUPPORTED`, `EXTENSOMETER_INVALID`, `GEOMETRY_KIND_AMBIGUOUS`, `GEOMETRY_SYMMETRY_INCOMPATIBLE`, `SOLVER_MODEL_UNSUPPORTED`, `MATERIAL_FAMILY_UNSUPPORTED`, `FRICTION_SHARE_INVALID`, `MODE_B_PLASTIC_SLOTS_EXCEEDED`; §9 `displacement_channel` 확장 가능 enum, A-8·A-9·U-3 |

@@ -1,8 +1,10 @@
-schema_version: 1.3 · 상태: 승인(G1, MINOR 1.3) · 2026-11-09
+schema_version: 1.4 · 상태: 승인(G1, MINOR 1.4 초안) · 2026-11-30
 
 # 레시피 계약 (지그·경계조건)
 
-근거: plan.md 「레시피(지그·경계조건) 구조」, 「변위 채널과 컴플라이언스 보정」, 「해석 실행 전략」, decisions.md(2026-11-08 레시피 불변·관리자 전용·폴더+CLI+관리자 토큰 API, C 레시피 등록).
+근거: plan.md 「레시피(지그·경계조건) 구조」, 「변위 채널과 컴플라이언스 보정」, 「해석 실행 전략」(축대칭·대칭 축소), decisions.md(2026-11-08 레시피 불변·관리자 전용·폴더+CLI+관리자 토큰 API, C 레시피 등록, 2026-11-30 2차 압축 착수).
+
+(1.4) 압축 레시피: 지그 생성기 `jig.compression_platens`(§4.5.1), 대칭 `eighth`·`axisym`과 `disp_scale`(§4.2), 축대칭 시편 배치·노드 세트(§4.3), `SECTION_SHELL` 축대칭 섹션(§4.4), `fric` 필수(§4.6), 압축 응답 예(§4.7), 정적·dry-run 검사 확장(§7).
 
 엔진은 항상 **레시피 + 파라미터 → 덱**만 처리한다. 파라미터형 템플릿도 레시피의 한 종류다. 지그가 바뀌면 레시피를 새로 등록하고 엔진 코드는 고치지 않는다.
 
@@ -10,7 +12,7 @@ schema_version: 1.3 · 상태: 승인(G1, MINOR 1.3) · 2026-11-09
 
 | 구분 | 파라미터형 (`kind: parametric`) | 고정 (`kind: fixed`) |
 | --- | --- | --- |
-| 대상 | 3점굽힘 표준 지그(ASTM D790, ISO 178 등), 압축판(2차) | 사내 전용 지그, 복잡한 치구, 임의 시험 |
+| 대상 | 3점굽힘 표준 지그(ASTM D790, ISO 178 등), 압축판(2차, 1.4 `jig.compression_platens`) | 사내 전용 지그, 복잡한 치구, 임의 시험 |
 | 지그 메시 | matobserver가 치수로 생성(`jig.generator`, GeometryMesher `role=jig`) → `mo_jig.k` | 관리자가 덱에 포함 |
 | 시편 메시 | matobserver 생성 → `mo_specimen.k` | 같음 |
 | 가변값 | 스팬, 압자 R, 지지 R, 시편 L·W·T(형상), 오버행, 속도, 마찰 — 모두 매니페스트 `parameters`로 노출 | 덱이 `*PARAMETER`로 참조하고 매니페스트 `parameters`에 선언한 값만 |
@@ -76,6 +78,8 @@ schema_version: 1.3 · 상태: 승인(G1, MINOR 1.3) · 2026-11-09
 
 `mo_dend`·`mo_tend`·`mo_htop`·`mo_hbot`은 TestSpec `engine_params()`가, `mo_dtout`·`mo_dtplt`·`mo_dtmax`는 엔진(정렬 7단계)이 계산한다.
 
+(1.4) 압축에서의 의미(이름·단위 불변): `mo_dend` = 상판 최종 변위(대칭 모델이면 `symmetry.disp_scale`로 나눈 값, [testspec.md §13.9](testspec.md)), `mo_htop` = 상판 접촉면의 하중축 좌표(3D z, 축대칭 y), `mo_hbot` = 하판 접촉면 좌표(eighth는 중앙면 0). 「압자」는 상판으로 읽는다.
+
 **implicit 제어 강제**: `deck.controls.implicit` 파일은 `*CONTROL_IMPLICIT_AUTO`를 포함하고 DTMAX 칸에 `&mo_dtmax`를 써야 한다(출력 시점을 건너뛰는 큰 증분 방지). `*CONTROL_IMPLICIT_GENERAL`의 DT0이 상수면 `mo_dtmax` 이하인지 dry-run에서 확인한다. 위반은 정적 검사 `RECIPE_IMPLICIT_DTMAX_MISSING`.
 
 덱은 하중 경로를 `&mo_dend`, `&mo_tend`로 정의한다(예: `*DEFINE_CURVE` 점 (0,0), (&mo_tend, &mo_dend) + `*BOUNDARY_PRESCRIBED_MOTION_RIGID`). 고정 레시피는 압자 초기 위치를 `&mo_htop`으로 맞춘다(초기 간격 0).
@@ -96,7 +100,7 @@ schema_version: 1.3 · 상태: 승인(G1, MINOR 1.3) · 2026-11-09
 | `recipe_id` | string `^[a-z0-9][a-z0-9-]{2,63}$` | 예 | |
 | `version` | int ≥1 | 예 | 같은 id 안에서 증가 권장(강제는 아님) |
 | `kind` | `parametric` \| `fixed` | 예 | |
-| `test_type` | string | 예 | TestSpec 레지스트리 키(`bending`) |
+| `test_type` | string | 예 | TestSpec 레지스트리 키(`bending`, (1.4) `compression`) |
 | `title` | string | 예 | |
 | `description` | string | 아니오 | |
 | `standards` | string[] | 아니오 | 예: `["ASTM D790-17", "ISO 178:2019"]` |
@@ -129,10 +133,19 @@ deck:
     explicit: deck/controls_explicit.k
   files: [deck/contact.k]            # main.k가 include하는 레시피 소유 파일 전체(해시·검사 대상)
 symmetry:
-  type: quarter                      # none | half | quarter
-  planes: [x0, y0]                   # 대칭면: x0 = (x=0 평면), y0 = (y=0 평면)
-  force_scale: 4.0                   # 반력 배율(none=1, half=2, quarter=4)
+  type: quarter                      # none | half | quarter | (1.4) eighth | axisym
+  planes: [x0, y0]                   # 대칭면: x0 = (x=0 평면), y0 = (y=0 평면), (1.4) z0 = (z=0 평면, eighth의 높이 중앙면)
+  force_scale: 4.0                   # 반력 배율(none=1, half=2, quarter=4, (1.4) eighth=4, axisym=매니페스트 값 — 아래)
+  disp_scale: 1.0                    # (1.4) 선택. 변위 추출기 `scale: symmetry` 배율. 기본 1, eighth=2
 ```
+
+(1.4) 대칭 종류별 규칙(정적 검사 `RECIPE_SYMMETRY_INVALID`):
+
+| type | planes | force_scale | disp_scale | 노드 세트(`specimen.node_sets`) | 용도 |
+| --- | --- | --- | --- | --- | --- |
+| none / half / quarter | 1.3 그대로 | 1 / 2 / 4 | 1(생략 가능) | 1.3 그대로 | 굽힘, 압축 quarter·none |
+| `eighth` | [x0, y0, z0] | 4 | 2 | `sym_x0`, `sym_y0`, `sym_z0` | 압축 box(높이 중앙면 대칭: 하판 대신 z0 SPC, 상판만 이동 — 시편 전체 변형 = 상판 변위 × 2) |
+| `axisym` | [] | 선언값 > 0. LS-DYNA 2D 축대칭(ELFORM 14·15)의 접촉 반력이 라디안당 값이면 2π(≈6.2832)를 쓴다 — **G3 확인 항목 G3-2**. 오선언은 dry-run `VERIFY_UNITS`(비 2π는 허용 1.5 밖)가 잡는다 | 1 | `axis` | 압축 cylinder·frustum(`specimen.element.topology = quad4_axisym`과 짝) |
 
 ### 4.3 `specimen` — 시편 슬롯과 배치 규약
 
@@ -140,7 +153,7 @@ symmetry:
 specimen:
   geometry_kinds: [box, layered_box, stp]   # TestSpec allowed_geometries의 부분집합
   element:
-    topology: hex8                   # hex8 | tet4 | tet10 (stp 기본 tet10). 2차: quad4_axisym
+    topology: hex8                   # hex8 | tet4 | tet10 (stp 기본 tet10). (1.4) quad4_axisym — symmetry.type=axisym과 짝
     target_size_m: 0.0005            # 권장 시편 요소 크기
     min_elems_through_thickness: 4
     stp_topology: tet10
@@ -148,6 +161,7 @@ specimen:
   node_sets:                         # 대칭면 노드 세트 ID (덱 *BOUNDARY_SPC_SET이 참조)
     sym_x0: 901
     sym_y0: 902
+    # (1.4) sym_z0: 903 (eighth), axis: 904 (axisym, 덱이 DOFX=1 구속)
   id_ranges:                         # 엔진 생성 시편 노드·요소 ID 범위
     node: [1, 4999999]
     element: [1, 4999999]
@@ -173,6 +187,19 @@ specimen:
 | STP `placement.mode=explicit` | 요청 `rotate_deg`(x→y→z 순 고정축 회전) 후 `translate` 적용, 그 뒤 최저 z가 0이 아니면 400 `STP_CHECK_FAILED` |
 | STP 단위 | STEP 파일 선언 단위를 읽어 m로 변환. 1차 STP는 대칭 미적용(`symmetry.type`과 무관하게 none으로 메시, 경고 `SYMMETRY_IGNORED_STP`) |
 
+(1.4) 배치 규약(압축). 매니페스트 `placement`는 아래 값을 쓴다(정적 검사는 `test_type: compression`이면 이 표와 일치하는지 확인 → 불일치 `RECIPE_MODEL_DIMENSION_INVALID`):
+
+| 항목 | 3D(`hex8`·`tet10`, symmetry eighth·quarter·none) | 축대칭(`quad4_axisym`, symmetry axisym) |
+| --- | --- | --- |
+| `placement` 값 | `{load_axis: -z, origin: centroid}`(eighth) / `{load_axis: -z, origin: center_bottom}`(quarter·none) | `{radial_axis: x, load_axis: -y, origin: axis_bottom}` |
+| 좌표 | x = width, y = thickness, z = height(하중축) | x = 반경 r ≥ 0, y = 축(하중축), z = 0 |
+| 원점 | eighth: 시편 중심(높이 중앙), z ∈ [0, h₀/2] / 그 밖: 바닥면 중심, z ∈ [0, h₀] | 바닥면 중심, y ∈ [0, h₀]. frustum은 큰 지름(밑면)이 y = 0 |
+| 상판 | 아랫면 = z = `mo_htop`, −z로 이동 | 아랫면 = y = `mo_htop`, −y로 이동 |
+| 하판 | 윗면 = z = `mo_hbot` = 0, 고정(eighth는 없음, z0 SPC) | 윗면 = y = 0, 고정 |
+| 초기 간격 | 0(관통 검사 대상) | 0 |
+| 축 구속 | — | `axis` 세트 DOFX = 1(`*BOUNDARY_SPC_SET`) |
+| STP | 기존 STP 배치 규약(최저 z = 0, x·y 중심), 대칭 none | 해당 없음 |
+
 ### 4.4 `material_slots`
 
 ```yaml
@@ -184,8 +211,9 @@ material_slots:
     secid: 101
     lcid: 1101                       # MAT_024 응력-변형률 곡선 ID (mat001이면 미사용)
     section:
-      keyword: SECTION_SOLID         # SECTION_SOLID | (2차) SECTION_SHELL
-      elform: -2                     # hex8: -2 | -1 | 1 | 2 ; tet10: 16 | 17 ; tet4: 10 | 13
+      keyword: SECTION_SOLID         # SECTION_SOLID | (1.4) SECTION_SHELL (quad4_axisym 전용)
+      elform: -2                     # hex8: -2 | -1 | 1 | 2 ; tet10: 16 | 17 ; tet4: 10 | 13 ; (1.4) quad4_axisym: 15(기본) | 14
+      # (1.4) 선택: hourglass: {ihq: int, qm: number} — 슬롯 *HOURGLASS·PART HGID (축대칭 1점 적분 요소용, G3-4)
 ```
 
 | 규칙 | 내용 |
@@ -193,7 +221,7 @@ material_slots:
 | 영역 매핑 | 형상 영역 → 슬롯: 매니페스트 `regions`가 기본. 요청 `geometry.layers[].slot`/`body_slots`가 있으면 그것이 우선(단, 슬롯은 매니페스트에 있어야 함) |
 | ID 소유 | `part_id`, `mid`, `secid`, `lcid`는 엔진 생성 파일만 정의. 레시피 덱이 같은 ID를 정의하면 `RECIPE_SLOT_ID_CONFLICT` |
 | 접촉 참조 | 덱 접촉은 `specimen.part_set_id`(시편 전체) 또는 슬롯 `part_id`를 참조 |
-| 요소 호환 | `topology`–`elform` 조합이 표 밖이면 `RECIPE_SECTION_INVALID` |
+| 요소 호환 | `topology`–`elform` 조합이 표 밖이면 `RECIPE_SECTION_INVALID`. (1.4) `quad4_axisym`은 `keyword: SECTION_SHELL` + elform 14·15만. 한 레시피의 축대칭 슬롯 elform은 모두 같아야 한다(LS-DYNA는 2D 요소 종류를 섞지 않는다) |
 
 ### 4.5 `jig` (parametric)
 
@@ -216,6 +244,24 @@ jig:
 
 fixed 레시피에는 `jig`를 두지 않는다(지그는 `deck.files`에 포함).
 
+#### 4.5.1 (1.4) `jig.compression_platens` — 강체 압축판
+
+```yaml
+jig:
+  generator: jig.compression_platens
+  part_ids: {platen_top: 1001, platen_bottom: 1002}   # eighth는 platen_bottom을 두지 않는다
+  mids: {platen_top: 1001, platen_bottom: 1002}
+  id_ranges: {node: [5000000, 5999999], element: [5000000, 5999999]}
+  params:
+    platen_size: auto                # auto = mesh.jig.platen_size_factor × 시편 최대 횡치수(3D: 정사각 한 변, 축대칭: 반경 방향 길이). 또는 parameters 이름
+  reference_nodes: [platen_top_ref, platen_bottom_ref]   # eighth: [platen_top_ref]
+  # section_elform: 15               # 축대칭 지그 2D 강체 띠의 ELFORM. 생략 시 시편 슬롯 elform과 같게(엔진이 채움)
+```
+
+- 3D: 정사각 강체 셸 판(`*SECTION_SHELL` B-T, 두께 = mesh.yaml `shell_thickness_m`), 판 중심이 하중축 위. 축대칭: 반경 방향 강체 띠(2D 사각 요소, ELFORM = 시편과 같음). 생성 규칙·참조 노드는 [plugins.md §4.4.1](plugins.md).
+- 접촉(레시피 덱 소유): 3D `*CONTACT_AUTOMATIC_SURFACE_TO_SURFACE_ID`, 축대칭 `*CONTACT_2D_AUTOMATIC_SURFACE_TO_SURFACE`(ID 지정 방식과 implicit RCFORC 출력은 G3-3). 마찰 FS = FD = `&fric`, DC = 0([testspec.md §12 T-10](testspec.md)).
+- 하중 경로: 상판 `*BOUNDARY_PRESCRIBED_MOTION_RIGID`(−z 또는 −y, `&mo_dend`·`&mo_tend` 곡선), 하판 강체 전 자유도 구속(`*MAT_RIGID` CON1·CON2).
+
 ### 4.6 `parameters`
 
 ```yaml
@@ -235,6 +281,8 @@ parameters:
 ```
 
 - 마찰은 노출 파라미터 `fric`로 둔다. 요청 `friction.mode=fixed, value`는 `fric`를 덮어쓴다(1차).
+- (1.4) `test_type: compression` 레시피는 `fric`(dimensionless, range ⊆ [0, 1])이 **필수**이고 덱 접촉 카드 하나 이상이 `&fric`을 참조해야 한다. 위반은 정적 검사 `RECIPE_FRICTION_PARAM_MISSING`. μ 식별 시 엔진이 `fric` 값을 θ의 `_test.{key}.mu`로 평가마다 덮는다([testspec.md §13.5](testspec.md)). 범위 밖 μ 경계 요청은 400 `RECIPE_PARAM_OUT_OF_RANGE`.
+- (1.4) 압축 시편 치수(height, diameter, width, thickness, top_diameter, bottom_diameter)는 파라미터가 아니라 형상이다(굽힘 L·W·T와 같은 원칙).
 - 시편 L·W·T는 파라미터가 아니라 형상(`geometry.dimensions`, MatNexus 치수)에서 온다. 파라메트릭 레시피 덱이 시편 치수를 써야 하면(예: 롤러 길이) 생성 지그가 처리하고, 덱 참조용으로 엔진이 `mo_params.k`에 넣지 않는다(1차).
 
 ### 4.7 `responses`
@@ -254,7 +302,35 @@ responses:
     window: {split: auto}
 ```
 
-필드 의미는 [testspec.md §3](testspec.md) `ResponseDef`와 같다. `contact_id`는 덱의 `*CONTACT_..._ID` CID, `node.id`는 레시피 소유 노드, `node.ref`는 정의된 참조점 이름만 허용: 지그 생성기 필수 참조 노드(`indenter_ref`, `support_top`) 또는 TestSpec 시편 참조점(bending: `midspan_bottom`). 고정 레시피는 지그 노드를 `node.id`로 지정한다. 엔진은 응답 노드 전부를 `mo_output.k`의 `*DATABASE_HISTORY_NODE`에 넣는다.
+(1.4) 압축 예(축대칭 원기둥·원뿔대):
+
+```yaml
+responses:
+  - response_key: force_disp
+    test_channel: force
+    axis: displacement
+    extractor:
+      y: {name: rcforc_resultant, contact_id: 1, side: master, component: y, sign: -1, scale: symmetry}
+      x: {name: nodout_disp, node: {ref: platen_top_ref}, component: y, sign: -1}
+    alt_axes:
+      strain_platen:                 # 압축계(압판 간 변위)
+        x: {name: nodout_rel_disp, node: {ref: platen_top_ref}, ref_nodes: [{ref: platen_bottom_ref}], component: y, sign: -1}
+      strain_gauge:                  # 신율계(시편 게이지, 요청 extensometer가 있을 때만 사용)
+        x: {name: nodout_rel_disp, node: {ref: gauge_top}, ref_nodes: [{ref: gauge_bottom}], component: y, sign: -1}
+    weight: 1.0
+    window: {split: auto, toe_method: max_slope}
+  - response_key: barrel_diameter    # 선택. TestSpec이 run 스칼라가 있을 때만 활성
+    kind: scalar
+    test_channel: barrel_diameter
+    extractor:
+      value: {name: nodout_radial_max, node_set: {ref: outer_surface}, axis: y}
+      x: {name: nodout_disp, node: {ref: platen_top_ref}, component: y, sign: -1}
+    evaluate_at: final_x
+```
+
+3D eighth(box)는 성분 `z`, x 추출기에 `scale: symmetry`(disp_scale 2), `strain_platen`은 `nodout_disp`(상판, `scale: symmetry`) — 하판이 없으므로. `scalar_baseline`·`weight`는 TestSpec이 채운다(매니페스트 값이 있으면 TestSpec 값이 우선).
+
+필드 의미는 [testspec.md §3](testspec.md) `ResponseDef`와 같다. `contact_id`는 덱의 `*CONTACT_..._ID` CID, `node.id`는 레시피 소유 노드, `node.ref`는 정의된 참조점 이름만 허용: 지그 생성기 필수 참조 노드(`indenter_ref`, `support_top`; (1.4) `platen_top_ref`, `platen_bottom_ref`) 또는 TestSpec 시편 참조점(bending: `midspan_bottom`; (1.4) compression: `top_center`, `gauge_top`, `gauge_bottom`, 노드 세트 `outer_surface`는 `node_set.ref`로). 고정 레시피는 지그 노드를 `node.id`로 지정한다. 엔진은 응답 노드 전부를 `mo_output.k`의 `*DATABASE_HISTORY_NODE`에 넣는다.
 
 ### 4.8 `compliance` — 장비+지그 컴플라이언스 C
 
@@ -282,6 +358,8 @@ verification:
     quantities: [initial_slope, force_at_end]
   reference_curve: verification/reference_curve.csv  # 선택
 ```
+
+(1.4) 압축 레시피의 `reference_dimensions`: 축대칭 `{height, diameter}`(frustum 전용 레시피면 `{height, top_diameter, bottom_diameter}`), 3D `{height, width, thickness}`. `reference_window_m` = dry-run 상판 변위(전체 변형량 기준). `reference_params`에 `fric`을 주지 않으면 매니페스트 기본값. `mesh_convergence.quantities`는 굽힘과 같은 `initial_slope`, `force_at_end`.
 
 ## 5. 버전·해시·불변·폐기
 
@@ -331,12 +409,14 @@ verification:
 | `RECIPE_SLOT_ID_CONFLICT` | 슬롯 part/mid/secid/lcid를 덱이 정의 |
 | `RECIPE_SECTION_INVALID` | topology–elform 비호환 |
 | `RECIPE_ID_RANGE_CONFLICT` | 덱의 노드·요소 ID가 엔진 범위(시편·지그)와 겹침 |
-| `RECIPE_RESPONSE_ID_MISSING` | `contact_id`가 덱 `*CONTACT_*_ID`에 없음, `node.id`가 덱에 없음, `node.ref`가 생성기·TestSpec 참조점에 없음 |
-| `RECIPE_SYMMETRY_INVALID` | `force_scale`이 type과 불일치, 대칭 노드 세트 ID 누락 |
+| `RECIPE_RESPONSE_ID_MISSING` | `contact_id`가 덱 `*CONTACT_*_ID`에 없음, `node.id`가 덱에 없음, `node.ref`가 생성기·TestSpec 참조점에 없음. (1.4) `*CONTACT_2D_*`의 ID 표기는 G3-3 결과에 맞춰 리더가 인식(그 전에는 2D 접촉 카드의 첫 데이터 줄 ID 칸 또는 `_ID` 접미 둘 다 허용) |
+| `RECIPE_SYMMETRY_INVALID` | `force_scale`이 type과 불일치, 대칭 노드 세트 ID 누락. (1.4) eighth: planes·force_scale 4·disp_scale 2·`sym_z0` 세트, axisym: `force_scale` > 0·`axis` 세트, `disp_scale` ≤ 0 |
 | `RECIPE_COMPLIANCE_INVALID` | `value_m_per_n` ≤ 0 |
 | `RECIPE_REFERENCE_CARD_INVALID` | 기준 카드가 NeutralMaterial 불변식 위반([plugins.md §1](plugins.md)), 슬롯 누락 |
 | `RECIPE_KIND_MISMATCH` | parametric인데 `jig` 없음, fixed인데 `jig` 있음 |
 | `RECIPE_IMPLICIT_DTMAX_MISSING` | implicit 제어 파일에 `*CONTROL_IMPLICIT_AUTO` DTMAX=`&mo_dtmax` 없음 |
+| `RECIPE_FRICTION_PARAM_MISSING` | (1.4) `test_type: compression`인데 `fric` 파라미터 없음·범위가 [0, 1] 밖·덱 접촉 카드가 `&fric`을 참조하지 않음 |
+| `RECIPE_MODEL_DIMENSION_INVALID` | (1.4) 모델 차원 불일치: `quad4_axisym` ↔ `symmetry.type: axisym` 짝이 아님, 축대칭 레시피의 `geometry_kinds` ⊄ {cylinder, frustum}, 3D 압축 레시피의 `geometry_kinds` ⊄ {box, layered_box, stp}, 압축 배치(§4.3 표) 불일치, 축대칭 슬롯 elform 혼용 |
 
 ### 7.2 dry-run 검증 (비동기, Verifier 대상)
 
@@ -346,7 +426,7 @@ verification:
 | --- | --- | --- | --- |
 | `VERIFY_TERMINATION` | 정상 종료 | d3hsp/messag `Normal termination`. primary 실패 후 fallback 성공은 PASS + WARN `VERIFY_FALLBACK_USED` | FAIL |
 | `VERIFY_RESPONSE` | 응답 추출 | 모든 `responses`에서 곡선 점 ≥ `recipe_verify.min_points`(20), x 단조 하중 구간 존재, F_peak > 0 | FAIL |
-| `VERIFY_UNITS` | 단위 일관성 | parametric 굽힘: dry-run 초기 기울기 k_sim과 보 이론 k_th = 4·E·b·h³/L³의 비 ∈ [1/`recipe_verify.unit_ratio_tol`, `unit_ratio_tol`](기본 1.5). fixed: 비 ∈ [0.1, 10](자릿수 오류 검출) | FAIL |
+| `VERIFY_UNITS` | 단위 일관성 | parametric 굽힘: dry-run 초기 기울기 k_sim과 보 이론 k_th = 4·E·b·h³/L³의 비 ∈ [1/`recipe_verify.unit_ratio_tol`, `unit_ratio_tol`](기본 1.5). (1.4) parametric 압축: k_th = E·A₀/h₀(cylinder πD²/4, box W·T), frustum E·π·D_t·D_b/(4h₀) — 같은 비 범위(축대칭 `force_scale` 2π 오선언·대칭 배율 오류 검출). fixed: 비 ∈ [0.1, 10](자릿수 오류 검출) | FAIL |
 | `VERIFY_PENETRATION` | 시편–지그 관통 | d3hsp 초기 관통 보고 최대값 ≤ `recipe_verify.max_initial_penetration_m`(1e-6) 그리고 첫 출력 시점 접촉력 ≤ `recipe_verify.max_initial_force_ratio`(0.01)·F_peak | FAIL |
 | `VERIFY_MESH_CONVERGENCE` | 메시 수렴 | `size_factors` 각각 실행, 인접 크기 간 `initial_slope`·`force_at_end` 상대 변화 ≤ `recipe_verify.mesh_convergence_tol`(0.02) | FAIL |
 | `VERIFY_REFERENCE_CURVE` | 기대 곡선(있을 때) | 엔진 공개 함수(`engine.alignment.align_pair` + `engine.objective.curve_error`, [module-boundaries.md §4.6](module-boundaries.md))로 정렬 8단계 후 J(Ω 전체) ≤ `recipe_verify.reference_curve_tol`(0.05) | FAIL |
@@ -390,6 +470,8 @@ verification:
 | R-8 | implicit DTMAX를 예약 파라미터 `mo_dtmax`로 강제 | 가정 |
 | R-9 | 생성 지그 *MAT_RIGID 기본값은 강재(E 2.1e11 Pa, ν 0.3, ρ 7850) | 가정 |
 | R-10 | 레시피 업로드 시도별 하위 경로(`<verification_id>/`) 저장 | 가정 |
+| R-11 | (1.4) 압축 레시피는 모델 차원별로 따로 등록한다(축대칭 1개: cylinder·frustum, 3D eighth 1개: box, 3D none 1개: stp·layered_box). 한 레시피가 2D·3D를 겸하지 않는다 | 가정 |
+| R-12 | (1.4) 축대칭 반력 배율·2D 접촉 ID·RCFORC 출력·섹션 두께 칸은 G3-2·G3-3·G3-5 확인 전까지 매니페스트 선언값과 dry-run 판정에 맡긴다 | 가정 |
 | U-1 | 사내 LS-DYNA 배치 정보 미수령 — dry-run도 어댑터 설정(`solver.lsdyna.batch_command`)에 의존 | 미결 |
 | U-2 | MatNexus 관리자 화면 연동(레시피 등록 UI)은 추후 협의 | 미결 |
 
@@ -400,3 +482,6 @@ verification:
 | 1.0 → 1.1 | 2026-11-08 | 내용 변경 없음(버전 번호만 1.1로 맞춤) |
 | 1.1 → 1.2 | 2026-11-09 | 내용 변경 없음(버전 번호만 1.2로 맞춤) |
 | 1.2 → 1.3 | 2026-11-09 | 내용 변경 없음(버전 번호만 1.3) |
+| 1.3 → 1.4 | 2026-11-30 | `test_type: compression`, 대칭 `eighth`·`axisym`·`z0`·`disp_scale`(선택, 기본 1), 압축 배치 규약·노드 세트 `sym_z0`·`axis`, `SECTION_SHELL` 축대칭 섹션·`hourglass` |
+| 1.3 → 1.4 | 2026-11-30 | §4.5.1 `jig.compression_platens`, `fric` 필수, 압축 응답 예(`alt_axes.strain_platen`·`strain_gauge`, 배럴링), 압축 `reference_dimensions` |
+| 1.3 → 1.4 | 2026-11-30 | 정적 검사 `RECIPE_FRICTION_PARAM_MISSING`·`RECIPE_MODEL_DIMENSION_INVALID`, 기존 코드 판정 범위 확장, `VERIFY_UNITS` 압축식, 가정 R-11·R-12 |

@@ -1,4 +1,4 @@
-schema_version: 1.3 · 상태: 승인(G1, MINOR 1.3) · 2026-11-09
+schema_version: 1.4 · 상태: 승인(G1, MINOR 1.4 초안) · 2026-11-30
 
 # 배포·운영 계약 (Windows)
 
@@ -143,7 +143,7 @@ PID 파일: `runtime.pid_dir`(기본 `<paths.data_dir>/run`)의 `server.pid`, `w
 항목별 상태 `OK` \| `WARN` \| `FAIL` \| `SKIP` \| `INFO`. 사람용 표(ID, 항목, 상태, 상세) + `--json`:
 
 ```json
-{"version": "0.4.0", "contract_schema_version": "1.3", "config_path": "C:\\...\\matobserver.yaml",
+{"version": "0.5.0", "contract_schema_version": "1.4", "config_path": "C:\\...\\matobserver.yaml",
  "summary": {"ok": 10, "warn": 1, "fail": 0, "skip": 1},
  "checks": [{"id": "D03", "name": "lsdyna_version", "status": "WARN", "detail": "버전 문자열 미확인", "data": {}}]}
 ```
@@ -179,9 +179,9 @@ JobStore 스키마 버전은 SQLite `PRAGMA user_version`(정수). 마이그레�
 | 항목 | 규칙 |
 | --- | --- |
 | 패키지 버전 | SemVer `X.Y.Z` (`matobserver.__version__`, `pyproject.toml`) |
-| 계약 버전 | `matobserver.CONTRACT_SCHEMA_VERSION = "1.3"` (이 문서 묶음의 schema_version). `/v1/health`의 `schema_version`, `matobserver --version`, 결과 `schema_version`이 이 값 |
+| 계약 버전 | `matobserver.CONTRACT_SCHEMA_VERSION = "1.4"` (이 문서 묶음의 schema_version; 1.3 → 1.4는 2차 압축 개정이며 패키지 MINOR 상승 — 예: 0.4.x → 0.5.0). `/v1/health`의 `schema_version`, `matobserver --version`, 결과 `schema_version`이 이 값 |
 | 관계 | 계약 MINOR 상승 → 패키지 MINOR 이상 상승. 계약 MAJOR 상승 → 패키지 MAJOR 상승. 패키지 PATCH는 계약을 바꾸지 않는다. 0.x 동안에도 이 규칙을 따른다 |
-| 표기 | 릴리스 노트 머리에 「contract schema_version 1.3」 명시 |
+| 표기 | 릴리스 노트 머리에 「contract schema_version 1.4」 명시 |
 
 ### 3.2 릴리스 태그
 
@@ -219,3 +219,4 @@ JobStore 스키마 버전은 SQLite `PRAGMA user_version`(정수). 마이그레�
 | 버전 | 날짜 | 변경 |
 | --- | --- | --- |
 | 1.3 | 2026-11-09 | 신규: Windows PowerShell 설치 스크립트, 운영 CLI(start/stop/status/doctor/db migrate), `file:` 비밀값 참조, 버전·릴리스 규칙 |
+| 1.3 → 1.4 | 2026-11-30 | 계약 버전 값 1.4(§3.1, doctor 예시), 배포 절차 변경 없음. 업데이트 시 새 설정 키(module-boundaries.md §6 「(1.4)」)는 기본값으로 채워진다(설정 파일 수정 불필요) |

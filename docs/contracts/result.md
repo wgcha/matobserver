@@ -1,8 +1,10 @@
-schema_version: 1.3 · 상태: 승인(G1, MINOR 1.3) · 2026-11-09
+schema_version: 1.4 · 상태: 승인(G1, MINOR 1.4 초안) · 2026-11-30
 
 # 결과 스키마 계약
 
 근거: plan.md 「개요·목표」(솔버 중립 산출물·메타데이터), 「재료 슬롯과 멀티스케일 등가화」, 「방법론」(Verifier 왕복·외삽 표시), 「시험 데이터 입력: MatNexus 어휘 채택」(카드 블록 어휘·ADR 0026), decisions.md(1차 산출물 솔버 중립, LS-DYNA 카드 2차 산출물, artifact_id).
+
+(1.4) 2차 압축 추가분: 슬롯 `material_family`, 시험별 `friction`·`window.x_toe_fit_hi`·압축 형상, 스칼라 잔차, `termination.per_stage.friction_check`, 등가화 구성의 압축 필드, 경고·가정 코드, MatNexus v1.352 매핑(§7.1). 기존 필드 의미는 바꾸지 않는다.
 
 `GET /v1/calibrations/{job_id}/result`(api.md E6)의 본문이다. 결과는 `succeeded` 시점에 JobStore에 확정 저장되고 이후 바뀌지 않는다. 수치는 모두 SI.
 
@@ -53,7 +55,8 @@ schema_version: 1.3 · 상태: 승인(G1, MINOR 1.3) · 2026-11-09
   "valid_range": {"max_plastic_strain": 0.083, "source": "field_max", "test_keys": ["t1"]},
   "extrapolation": {"method": "last_slope", "beyond_plastic_strain": 0.083, "rows_extrapolated_from_index": 9},
   "hardening": {"law": null, "coefficients": null},
-  "derived": {"lsdyna_keyword": "MAT_024"}
+  "derived": {"lsdyna_keyword": "MAT_024"},
+  "material_family": "j2_plasticity"
 }
 ```
 
@@ -71,6 +74,7 @@ schema_version: 1.3 · 상태: 승인(G1, MINOR 1.3) · 2026-11-09
 | `extrapolation` | object \| null | — | §3.2 |
 | `hardening` | `{law, coefficients}` | SI | 계수 모드면 `law`(`swift`\|`voce`\|`swift_voce`)와 계수, 테이블 모드면 null. (1.1) 계수는 강상관으로 비유일할 수 있어 참고값이며, **판정·불확도·MatNexus 반입은 `card_blocks.table` 기준** |
 | `derived.lsdyna_keyword` | string | — | 2차 산출물 카드 키워드(`MAT_001`\|`MAT_024`) |
+| `material_family` | string | — | (1.4) MaterialModel 재료군([plugins.md §4.3.1](plugins.md)). 1.4는 항상 `j2_plasticity`. 비-J2 family가 열리면 `card_blocks`에 그 family의 MatNexus 블록 키가 추가된다(j2 키 집합 불변) |
 
 `ParamResult`: `{value, unit, stage, lower, upper, initial, at_bound}`. `at_bound` = 값이 경계에서 정규화 거리 `result.at_bound_tol`(0.01) 이내 → 경고 `PARAM_AT_BOUND`.
 
@@ -142,9 +146,38 @@ MatNexus `elastic` 블록은 온도별 행을 가질 수 있으나 이 SW는 온
 
 `identified_params`: 비재료 식별 변수([plugins.md §3 R9](plugins.md), 키는 `_test.{test_key}.` 뒤 이름, 값은 §2 `ParamResult`). 1차 bending은 항상 `{}`. 2차 압축의 `mu` 등이 여기에 온다.
 
+(1.4) 압축 시험 예(추가 필드만):
+
+```json
+{"test_key": "t2", "test_type": "compression", "recipe_ref": "cmp-platens-axisym@1",
+ "recipe_params": {"fric": 0.12},
+ "geometry": {"kind": "cylinder", "kind_requested": "auto", "dimensions": {"height": 0.012, "diameter": 0.008}},
+ "displacement_channel": "displacement",
+ "window": {"axis": "displacement", "x_min": 0.0, "x_max": 0.0048, "x_elastic_end": 0.00011, "x_toe_fit_hi": 0.00009,
+            "x_final": {"6f1c...": 0.0051}, "cut_by": "max_nominal_strain"},
+ "identified_params": {"mu": {"value": 0.12, "unit": "1", "stage": "plastic", "lower": 0.0, "upper": 0.5, "initial": 0.1, "at_bound": false}},
+ "friction": {"mode": "identify", "value": 0.12, "source": "identified", "share_with": null,
+              "check": {"mu_values": [0.0, 0.3], "d_force": 0.043, "d_barrel": 0.31, "tol": 0.01, "decision": "identify", "reason": null}},
+ "scalars": {"barrel_diameter": {"runs_with_value": 3, "runs_total": 3}},
+ "sign_flipped": {"6f1c...": {"force": true, "x": true}},
+ "weight": 1.0}
+```
+
+| 필드(1.4) | 규칙 |
+| --- | --- |
+| `geometry.kind_requested` | 요청 kind(`auto`였으면 `auto`). `kind`는 확정값 |
+| `geometry.dimensions` | `TestSpec.geometry_dimensions()` 결과(케이스 평균 전 run 공통 키, 1.3 굽힘은 기존 키 그대로) |
+| `displacement_channel` | `displacement` \| `deflection` \| `strain`(1.4) |
+| `window.x_toe_fit_hi` | `toe_method = max_slope`일 때 맞춤 구간 끝(아니면 null) |
+| `window.x_final` | 배럴링 응답이 활성일 때 run별 x_final(아니면 null) |
+| `window.cut_by` | X_u를 정한 규칙: `data_end` \| `failure` \| `user_window` \| `max_nominal_strain` |
+| `friction` | μ를 쓰는 시험만(굽힘은 null). `mode`: `identify` \| `fixed` \| `shared`. `source`: `identified` \| `fixed_request` \| `fixed_insensitive`(민감도 체크로 고정) \| `fixed_elastic_only` \| `shared`. `check`: [testspec.md §8.4](testspec.md) 기록(체크 안 했으면 null) |
+| `scalars` | 스칼라 응답별 입력 run 수 |
+| `sign_flipped` | run별 부호 정규화 여부([testspec.md §13.3](testspec.md)) |
+
 ### 4.2 `Assumption`
 
-`{code, text}`. 항상 포함: `J2_ISOTROPIC_HARDENING`(J2 등방경화), `RATE_INDEPENDENT`(속도 무관 — 근거 값은 `metadata.rate.reference_strain_rate_1_s`, §4.13), `TEMPERATURE_INDEPENDENT`, `POISSON_RATIO_INPUT`(ν 입력값), `NO_DAMAGE`(파단·손상 미포함). 조건부: `ISOTROPIC_EQUIVALENT`(모드 A, 등가 등방성), `RIGID_JIG`(지그 강체), `COMPLIANCE_FROM_RECIPE`, `ELASTIC_ONLY`(취성 재료 E만), `FRICTION_FIXED`.
+`{code, text}`. 항상 포함: `J2_ISOTROPIC_HARDENING`(J2 등방경화), `RATE_INDEPENDENT`(속도 무관 — 근거 값은 `metadata.rate.reference_strain_rate_1_s`, §4.13), `TEMPERATURE_INDEPENDENT`, `POISSON_RATIO_INPUT`(ν 입력값), `NO_DAMAGE`(파단·손상 미포함). 조건부: `ISOTROPIC_EQUIVALENT`(모드 A, 등가 등방성), `RIGID_JIG`(지그 강체), `COMPLIANCE_FROM_RECIPE`, `ELASTIC_ONLY`(취성 재료 E만), `FRICTION_FIXED`. (1.4) `FRICTION_COULOMB`(압축: 압판 마찰을 Coulomb 상수 μ로 모델링), `FRICTION_IDENTIFIED`(μ를 식별함), `AXISYMMETRIC_MODEL`(축대칭 2D 해석 — 시편·하중이 축대칭이라는 가정), `SYMMETRY_EIGHTH`(1/8 대칭 — 상·하 압판 마찰 동일 가정), `BARREL_AFTER_UNLOAD`(배럴링 지름은 제하 후 측정값을 최종 변위 해석값과 비교, 탄성 회복 무시).
 
 ### 4.3 `residuals`
 
@@ -154,12 +187,15 @@ MatNexus `elastic` 블록은 온도별 행을 가질 수 있으나 이 SW는 온
   "J_stage": {"elastic": 0.0081, "plastic": 0.0412},
   "per_test": [{"test_key": "t1", "J_t": 0.0412,
                 "per_response": [{"response_key": "force_disp", "J": 0.0412, "elastic": 0.0081, "plastic": 0.0331, "shortfall": 0.0}]}],
+  "per_scalar": [],
   "per_run": [{"run_id": "6f1c...", "test_key": "t1", "J": 0.0398, "rmse_N": 3.21, "max_abs_err_N": 9.8,
                "nrmse": 0.021, "shortfall": 0.0}]
 }
 ```
 
 `J`·구간 오차 정의는 [testspec.md §8](testspec.md). `nrmse` = RMSE / max|F_exp| (전 구간). 잔차 곡선 자체는 artifact `curve_compare`.
+
+(1.4) 스칼라 응답이 있으면 `per_test[].per_response[]` 원소에 `{"response_key": "barrel_diameter", "J": ..., "scalar": ...}`(곡선 키 `elastic`·`plastic`·`shortfall`은 null)가 오고, run별 값은 `per_scalar[]`: `{"run_id", "test_key", "response_key", "s_exp", "s_sim", "s_baseline", "J"}`(SI). 스칼라 응답이 없으면 `per_scalar: []`.
 
 ### 4.4 `uncertainty` — 시편별 피팅 통계
 
@@ -209,7 +245,7 @@ MatNexus `elastic` 블록은 온도별 행을 가질 수 있으나 이 SW는 온
  "method": "rigid_block", "calibrated_at": "2026-10-01", "reason": null, "warnings": []}
 ```
 
-`applied=false`일 때 `reason`: `missing`(C 없음 → 경고 `COMPLIANCE_MISSING` "E 신뢰도 낮음") | `deflectometer`. `warnings`: `COMPLIANCE_INSTRUMENT_MISMATCH`, `COMPLIANCE_NONMONOTONIC`.
+`applied=false`일 때 `reason`: `missing`(C 없음 → 경고 `COMPLIANCE_MISSING` "E 신뢰도 낮음") | `deflectometer` | (1.4) `compressometer` | `extensometer`. `warnings`: `COMPLIANCE_INSTRUMENT_MISMATCH`, `COMPLIANCE_NONMONOTONIC`.
 
 ### 4.7 `equivalence` — 등가화 구성·하중 모드
 
@@ -226,11 +262,13 @@ MatNexus `elastic` 블록은 온도별 행을 가질 수 있으나 이 SW는 온
 }
 ```
 
+(1.4) 압축 구성 원소: `{"test_key", "geometry_kind": "cylinder"|"frustum"|"box"|"layered_box"|"stp", "stack_axis", "regions": [...], "model": "axisym"|"3d", "symmetry": "axisym"|"eighth"|"quarter"|"none", "height_m", "aspect_ratio", "orientation": "load_along_height"}`. `span_m`은 null. `aspect_ratio`는 [testspec.md §13.2](testspec.md) 종횡비 정의.
+
 `load_mode` 값은 TestSpec 클래스 속성 `load_mode`(1.1, plugins.md §4.5)에서 온다. 시험마다 다르면 목록. enum(확장 가능): `three_point_bending`(1차), `four_point_bending`, `uniaxial_compression`(2차), `dynamic_bending`(n차).
 
 ### 4.8 `termination`
 
-`{reason, evaluations, evaluations_failed, wall_time_s, per_stage: {elastic: {reason, evaluations, best_eval_index}, plastic: {...}, joint: {..., accepted: bool}}, final_stage, e_by_stage}`. (1.2) `final_stage`: `elastic`\|`plastic`\|`joint`. `e_by_stage`: `[{slot, elastic: E₁, plastic: E(=E₁), joint: E₃\|null, rel_change_joint: (E₃−E₁)/E₁}]` (Pa, 1). `reason`: `budget` | `stagnation` | `converged` | `wall_time` (wall_time이면 경고 `WALL_TIME_REACHED`).
+`{reason, evaluations, evaluations_failed, wall_time_s, per_stage: {elastic: {reason, evaluations, best_eval_index}, plastic: {...}, joint: {..., accepted: bool}}, final_stage, e_by_stage}`. (1.4) `per_stage.friction_check: {evaluations, tests: [test_key...]}`(체크가 없으면 키 없음). (1.2) `final_stage`: `elastic`\|`plastic`\|`joint`. `e_by_stage`: `[{slot, elastic: E₁, plastic: E(=E₁), joint: E₃\|null, rel_change_joint: (E₃−E₁)/E₁}]` (Pa, 1). `reason`: `budget` | `stagnation` | `converged` | `wall_time` (wall_time이면 경고 `WALL_TIME_REACHED`).
 
 ### 4.9 `roundtrip` — 솔버 중립 테이블 왕복 검사
 
@@ -245,6 +283,20 @@ Verifier 기능을 결과 확정 단계에서 자동 실행: 슬롯별 `card_blo
 ### 4.10 `Warning`
 
 `{code, message, test_key?, slot?, run_id?, param?}`. 1차 경고 코드: `COMPLIANCE_MISSING`, `COMPLIANCE_INSTRUMENT_MISMATCH`, `COMPLIANCE_NONMONOTONIC`, `DENSITY_DEFAULTED`, `PARAM_AT_BOUND`, `IDENTIFIABILITY_LOW_DATA`, `HIGH_CORRELATION`, `INSENSITIVE_PARAM`, `ILL_CONDITIONED`, `DIAGNOSTICS_SKIPPED`, `TABLE_NODES_BEYOND_VALID_RANGE`, `ROUNDTRIP_FAILED`, `WALL_TIME_REACHED`, `FALLBACK_EXPLICIT_USED`, `KE_RATIO_HIGH`, `BEAM_THEORY_APPROXIMATE`, `MESH_COARSENED`, `SYMMETRY_IGNORED_STP`, `PARAM_OVERRIDES_SPECIMEN`, `RECIPE_WARNINGS`(레시피 검증 경고 승계), `MESH_QUALITY_LOW`(1.1: 메시 품질 임계 미달, 경고 — plugins.md G12), `EXPLICIT_CHECK_DEVIATION`, `EXPLICIT_CHECK_KE_HIGH`, `EXPLICIT_CHECK_FAILED`, `EXPLICIT_CHECK_SKIPPED`(§4.12), `RATE_DEPENDENCE_NOT_IDENTIFIED`, `REFERENCE_RATE_UNKNOWN`(§4.13). 새 코드는 MINOR에서 추가.
+
+(1.4) 추가 경고 코드:
+
+| 코드 | 조건 | 정의 |
+| --- | --- | --- |
+| `FRICTION_CHECK_FIXED` | μ 민감도가 임계 이하라 μ를 고정 | [testspec.md §8.4](testspec.md) |
+| `FRICTION_CHECK_SKIPPED` | 민감도 체크 생략(`no_plastic_region`·`run_failed`·`budget`) | 같음 |
+| `FRICTION_HARDENING_CORRELATION` | μ와 소성 변수 \|corr\| > `identifiability.friction_corr_threshold` | testspec.md §9.3 |
+| `COMPRESSION_STRAIN_LIMITED` | 비교 구간을 공칭 변형률 상한으로 자름 | testspec.md §13.8 |
+| `COMPRESSION_BUCKLING_RISK` | 종횡비 > `buckling_aspect_ratio` | testspec.md §13.2 |
+| `DIMENSION_AREA_MISMATCH` | 형상 단면적과 MatNexus `area` 차 > `area_check_rel_tol` | testspec.md §13.1 |
+| `RUN_CURVE_NOT_MEASURED` | MatNexus `curve_origin` ≠ `measured`(디지타이즈·덱 복원·합성) | testspec.md §13.1, api.md §4.5.1 |
+| `REFERENCE_RATE_SPREAD` | 시험 간 ε̇_ref 비 > `engine.multi_test.rate_ratio_warn` | testspec.md §8.5 |
+| `TEST_CONDITION_MISMATCH` | 시험 간 온도 차 > `engine.multi_test.temperature_tol_k` | testspec.md §8.5 |
 
 ### 4.11 `traceability`
 
@@ -298,7 +350,7 @@ Verifier 기능을 결과 확정 단계에서 자동 실행: 슬롯별 `card_blo
 | `per_case[].status` | `ok` \| `deviation` \| `failed` \| `skipped` | `deviation` = 임계값 초과(경고 `EXPLICIT_CHECK_DEVIATION`) |
 | `vs_implicit`, `vs_experiment` | object | 구간별 정규화 오차 e_k(1), 피크 하중 상대차(1), 범위 부족 비율(1). (1.1) `vs_experiment`는 케이스 내 run별 지표의 산술평균 |
 | `ke_ie_ratio_max` | number | GLSTAT 운동/내부 에너지 비 최대 |
-| `skip_reason` | string \| null | `skipped`일 때: `no_explicit_controls` \| `mass_scaling` \| `adapter_unsupported` |
+| `skip_reason` | string \| null | `skipped`일 때: `no_explicit_controls` \| `mass_scaling` \| `adapter_unsupported` \| (1.4) `axisymmetric_model` |
 
 ### 4.13 `rate` — 기준 변형률속도와 속도 의존
 
@@ -319,7 +371,7 @@ Verifier 기능을 결과 확정 단계에서 자동 실행: 슬롯별 `card_blo
 
 | 필드 | 규칙 |
 | --- | --- |
-| `reference_strain_rate_1_s` | TestSpec `reference_strain_rate()`(bending: 6hV/L², [testspec.md §10.6](testspec.md)) run별 값과 시험별 요약. 계산 불가 run은 `value: null` + 경고 `REFERENCE_RATE_UNKNOWN` |
+| `reference_strain_rate_1_s` | TestSpec `reference_strain_rate()`(bending: 6hV/L², [testspec.md §10.6](testspec.md); (1.4) compression: V/h₀, [testspec.md §13.11](testspec.md)) run별 값과 시험별 요약. 계산 불가 run은 `value: null` + 경고 `REFERENCE_RATE_UNKNOWN` |
 | `rate_dependence_identified` | 1차·2차 항상 false → 경고 `RATE_DEPENDENCE_NOT_IDENTIFIED`를 `warnings`와 `advisory`에 함께 기록(동적 해석 적용 시 주의) |
 | `rate_model`, `rate_coefficients`, `identified_rate_range_1_s` | 1차 null. **n차 확장 지점**: 고속 TestSpec이 같은 필드를 채운다(`rate_model: "cowper_symonds"`, `rate_coefficients: {cs_d, cs_p}` — `card_blocks.rate_table.values`와 같은 키, 또는 `"table"` + `rate_table.rows`) |
 | ADR 0026 | `EstimatedProperty.valid_range.rate = overall_range` |
@@ -369,6 +421,12 @@ LS-DYNA 카드(.k)는 `card_blocks`에서 파생한 2차 산출물이다(artifac
 | 4점 판별 | 같음 | `load_span` | m | 값 있으면 1차 거절 |
 | 형상 길이 | 같음 | `total_length` | m | |
 | 압축(2차) | 시편 분류 「압축」 | `height`, `diameter`, `width`, `thickness` | m | 원뿔대 `top_diameter`·`bottom_diameter`는 SW 정의 |
+| (1.4) `tests[].test_type=compression` | `TestType.key` | `compression` (abbr CMP) | — | 채널 `force`(필수), `displacement`, `strain`, `time`(선택). 조건 `temperature`, `test_speed`, `testing_group` |
+| (1.4) x 채널(압축계·신율계) | compression 채널 | `strain` | 1 | x = ε·L_b([testspec.md §13.3](testspec.md)), 보정 생략 |
+| (1.4) 형상 kind auto·면적 대조 | `GET /api/specimens/{id}/dimensions` | `cross_section`, `area` | —, m² | circle → cylinder, rectangle → box |
+| (1.4) 실효 치수(선택) | `GET /api/test-runs/{id}/instrument-dimensions` | `items[].run_m`, `source` | m | `matnexus.dimension_source=run_effective`일 때 |
+| (1.4) 곡선 출처 | `TestRun` | `curve_origin` | — | `measured` 아니면 경고 |
+| (1.4) 배럴링 지름 | — (MatNexus 없음) | 요청 `run_scalars.barrel_diameter` | m | SW 정의 |
 | 조건 기록 | flexural 조건 | `temperature`, `test_speed` | K, m/s | |
 | 컴플라이언스 장비 대조 | `TestRun` | `instrument` | — | |
 | 목록 재료 필터 | `TestRun` | `material_id` | — | |
@@ -396,6 +454,7 @@ LS-DYNA 카드(.k)는 `card_blocks`에서 파생한 2차 산출물이다(artifac
 | `InverseRun.input_run_ids` | `metadata.tests[].runs[].run_id` (MatNexus uuid만) | inline run은 제외 |
 | `InverseRun.free_params` `{member_position, property, bounds}` | 슬롯 `identified_params[*]`: `member_position`=슬롯 `member_position`, `property`=param 이름(E→`youngs_modulus`), `bounds`=[lower, upper] | |
 | `InverseRun.fixed` `{member_position, property, value, source}` | fixed 슬롯 `card_blocks`, 각 슬롯 `fixed_params`, `compliance`, 레시피 `fric` | `source` 그대로 |
+| (1.4) `InverseRun.free_params`(시험 조건 변수) | `metadata.tests[].identified_params.mu` → `{member_position: null, property: "friction_coefficient", bounds}` | μ는 재료 물성이 아니라 시험 조건 — `EstimatedProperty`로 반입하지 않는다(협의) |
 | `InverseRun.status` | `succeeded`→`done`, `failed`/`cancelled`→`failed`, `queued`/`running` 동일 | |
 | `InverseRun.fit` | `metadata.residuals` | |
 | `InverseRun.residual_curves` | artifact `curve_compare` | |
@@ -416,6 +475,7 @@ LS-DYNA 카드(.k)는 `card_blocks`에서 파생한 2차 산출물이다(artifac
 | S-4 | 테이블은 기본적으로 유효 범위까지만 내고 외삽 행은 설정으로만 추가 | 가정 |
 | U-1 | ADR 0026은 제안 상태이고 테이블형 물성을 담을 자리가 없음 → 결과 반입 형식은 MatNexus 협의(decisions: MatNexus 무수정) | 미결 |
 | U-2 | ADR `classification`(기밀 여부)은 matobserver가 판단할 수 없어 출력하지 않음 | 미결 |
+| S-6 | (1.4) μ 식별값은 시험 조건 변수로 `metadata.tests[]`에만 두고 슬롯 결과(`card_blocks`)에는 넣지 않는다 | 가정 |
 
 ## 변경 이력
 
@@ -430,3 +490,6 @@ LS-DYNA 카드(.k)는 `card_blocks`에서 파생한 2차 산출물이다(artifac
 | 1.1 → 1.2 | 2026-11-09 | 슬롯 `regularization` 필드(§2) |
 | 1.1 → 1.2 | 2026-11-09 | `termination.final_stage`·`per_stage.joint`·`e_by_stage`(§4.8) |
 | 1.2 → 1.3 | 2026-11-09 | 내용 변경 없음(버전 번호만 1.3) |
+| 1.3 → 1.4 | 2026-11-30 | 슬롯 `material_family`(§2), TestSummary 압축 필드(`friction`, `window.x_toe_fit_hi`·`x_final`·`cut_by`, `geometry.kind_requested`, `scalars`, `sign_flipped`)(§4.1) |
+| 1.3 → 1.4 | 2026-11-30 | 가정 코드 5종(§4.2), `residuals.per_scalar`(§4.3), 보정 사유 `compressometer`·`extensometer`(§4.6), 압축 등가화 구성(§4.7), `per_stage.friction_check`(§4.8) |
+| 1.3 → 1.4 | 2026-11-30 | 경고 코드 9종(§4.10), `skip_reason: axisymmetric_model`(§4.12), compression ε̇_ref(§4.13), MatNexus v1.352 매핑(§7.1), μ의 ADR 대응(§7.3), S-6 |

@@ -1,18 +1,20 @@
-schema_version: 1.3 · 상태: 승인(G1, MINOR 1.3) · 2026-11-09
+schema_version: 1.4 · 상태: 승인(G1, MINOR 1.4 초안) · 2026-11-30
 
 # 플러그인 계약
 
-근거: plan.md 「모듈 분리·교체 구조」, 「재료 슬롯과 멀티스케일 등가화」, 「시험 정의(TestSpec)」, decisions.md(플러그인 5종 분리, 슬롯 구조, 기본 카드 MAT_001/MAT_024).
+근거: plan.md 「모듈 분리·교체 구조」, 「재료 슬롯과 멀티스케일 등가화」, 「시험 정의(TestSpec)」, decisions.md(플러그인 5종 분리, 슬롯 구조, 기본 카드 MAT_001/MAT_024, 2026-11-30 2차 압축 착수·비-J2 확장 지점 예약·LS-DYNA 단일 솔버 유지).
 
 식별 엔진은 아래 5개 인터페이스에만 의존한다. 하나를 바꿔도 엔진과 나머지 플러그인은 수정하지 않는다. 구현 이름은 엔진 코드에 쓰지 않고 레지스트리 설정에서만 나온다.
 
-| 플러그인 | 레지스트리 `type` | 1차 구현(이름) | 확장 후보 |
-| --- | --- | --- | --- |
-| Optimizer | `optimizer` | `bo`, `lsq`, `random`(시험용) | `srsm`, 외부 라이브러리 |
-| SolverAdapter | `solver` | `lsdyna`, `surrogate_beam`(기준 구현·대리모델) | 타 솔버, `surrogate_compression`(2차) |
-| MaterialModel | `material_model` | `mat001`, `mat024_coeff`, `mat024_table` | `mat187`, 사용자 경화식 |
-| GeometryMesher | `geometry_mesher` | `box`, `layered_box`, `stp`, `jig.bending3p_rollers` | `cylinder`, `frustum`, `axisym`(2차) |
-| TestSpec | `test_spec` | `bending` | `compression`(2차), `generic`, `shear`, `bending_dynamic`(n차) |
+| 플러그인 | 레지스트리 `type` | 1차 구현(이름) | (1.4) 2차 구현 | 확장 후보 |
+| --- | --- | --- | --- | --- |
+| Optimizer | `optimizer` | `bo`, `lsq`, `random`(시험용) | — | `srsm`, 외부 라이브러리 |
+| SolverAdapter | `solver` | `lsdyna`, `surrogate_beam`(기준 구현·대리모델) | `lsdyna` 축대칭 2D·1/8 대칭 확장, `surrogate_compression`(압축 대리모델, §4.2.1) | 타 솔버(CalculiX는 보류 — decisions 2026-11-30) |
+| MaterialModel | `material_model` | `mat001`, `mat024_coeff`, `mat024_table` | 같은 3종(모드 B 탄소성 다중 슬롯 허용) | `mat187`, 사용자 경화식, 비-J2 재료군(§4.3.1 예약: 초탄성·크러시블 폼·cohesive) |
+| GeometryMesher | `geometry_mesher` | `box`, `layered_box`, `stp`, `jig.bending3p_rollers` | `cylinder`, `frustum`(축대칭 `quad4_axisym`), `box`·`layered_box` 압축 배치(`height` 키), `jig.compression_platens` | 중공·다층 원기둥 |
+| TestSpec | `test_spec` | `bending` | `compression`([testspec.md §13](testspec.md)) | `generic`, `shear`, `bending_dynamic`(n차), 점착·접착(3차 후보) |
+
+(1.4) 2차 이전 표의 확장 후보 `axisym`은 별도 메셔가 아니라 `cylinder`·`frustum` 메셔의 토폴로지 `quad4_axisym`으로 흡수한다.
 
 ## 1. 공통 타입 (`matobserver.core.types`)
 
@@ -27,7 +29,7 @@ from typing import Any, ClassVar, Literal, Mapping, Protocol, Sequence, runtime_
 import numpy as np
 
 Theta = Mapping[str, float]          # 전역 이름 "{slot}.{param}" 또는 "_test.{test_key}.{param}" → SI 값
-Stage = Literal["elastic", "plastic"]  # 확장: "rate"(n차), "friction"(2차), "alignment"(n차 time_shift)
+Stage = Literal["elastic", "plastic"]  # 확장: "rate"(n차), "friction"(예약 — 1.4 압축 μ는 "plastic" 태그, testspec.md §13.5), "alignment"(n차 time_shift)
 
 @dataclass(frozen=True)
 class Issue:                         # 검증 결과 1건 (api.md §7.4 코드 체계)
@@ -93,6 +95,9 @@ class NeutralMaterial:
     rate_table: RateTableBlock | None = None           # n차
     extensions: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     # extensions 키 = "<solver>.<keyword>" (예: "lsdyna.mat187"). 솔버 전용 필드만.
+    family: str = "j2_plasticity"                      # (1.4) 재료군 식별자(§4.3.1). 1·2차 구현은 이 값만
+    blocks: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    # (1.4 예약) 비-J2 재료군의 솔버 중립 블록. 키 = MatNexus 카드 블록 키(§4.3.1). j2_plasticity는 항상 빈 매핑
     def to_card_blocks(self) -> dict[str, Any]: ...    # result.md §3 card_blocks JSON
 
 class CancelToken(Protocol):         # 취소 신호 (Backend 워커가 구현, api.md §4.12)
@@ -125,11 +130,13 @@ n차 `rate_table` 형(MatNexus `deck.values("rate_table")`·`deck.rows("rate_tab
 | 첫 행 | `plastic_strain == 0.0` (항복점, MAT_024 SIGY) |
 | 변형률 | 엄격 증가 |
 | 응력 | 비감소(`true_stress[i+1] ≥ true_stress[i]`), > 0 |
+| (1.4) family | `family == "j2_plasticity"`이면 `blocks == {}`이고 `to_card_blocks()` 키 집합은 1.3과 같다(계약 M4 불변). 다른 family 불변식은 그 재료군을 여는 MINOR에서 정한다 |
 
 ## 2. 레지스트리 (설정 파일)
 
 - 위치: `registry.paths`(기본 `["config/plugins.d"]`) 아래 `*.yaml`을 이름순으로 모두 읽어 합친다. 에이전트별 파일을 나눠 충돌을 막는다: `mesh.yaml`(Impl-Mesh: geometry_mesher), `solver.yaml`(Impl-Solver: lsdyna), `optim.yaml`(Impl-Optim: optimizer, material_model, test_spec, surrogate_beam). [module-boundaries.md §1](module-boundaries.md)과 같음.
 - 같은 (`type`, `name`)이 두 번 나오면 기동 실패.
+- (1.4) 추가 항목의 파일: `mesh.yaml` ← `cylinder`, `frustum`, `jig.compression_platens`(Impl-Mesh) / `optim.yaml` ← `test_spec: compression`, `solver: surrogate_compression`(Impl-Optim) / `solver.yaml` 변경 없음(`lsdyna` 기능 확장은 `version` MINOR 증가로 표시, Impl-Solver).
 
 ```yaml
 schema_version: "1.0"
@@ -169,7 +176,10 @@ plugins:
 | R6 결과 | 결과는 슬롯별 `card_blocks`([result.md §3](result.md)) |
 | R7 제약 | 슬롯 내부 제약만 허용(슬롯 간 제약 없음, 1차) |
 | R8 순서 | 2단계: `elastic` 단계(모든 identify 슬롯의 E) → `plastic` 단계(E 고정). plastic 변수가 없으면 plastic 단계 생략. (1.2) plastic 뒤 공동 재정밀화 `joint` 단계(E + 소성 변수, E 범위는 E₁ 중심 ±`e_bound_rel`, [testspec.md §8.2](testspec.md))가 기본으로 이어진다. **elastic 단계 해석은 탄성 전용 카드**: 엔진이 identify 슬롯 `to_neutral` 결과에서 `table`을 None으로 바꿔(MAT_001 등가) 솔버에 넘긴다(σy 초기값에 의한 E 편향 방지, [testspec.md §8](testspec.md)) |
-| R9 비재료 파라미터 | θ에는 재료 외 공급자의 변수도 들어간다. 공급자 = 시험별 `TestSpec.param_space(test_input, manifest)`(레시피 매니페스트 파라미터 중 식별 대상 포함). 이름 공간 `"_test.{test_key}.{param}"`(예: `_test.t1.mu`, `_test.t1.time_shift`). 슬롯 이름은 `^[a-z]`로 시작하므로 `_` 접두사와 충돌하지 않는다. R2 조립 시 슬롯 공간 뒤에 시험 순서대로 붙이고, 단계 태그(`friction`, `alignment` 등 Stage 확장값)를 따른다. 평가 시 엔진이 `"_test.{test_key}."` 접두사로 잘라 `TestSpec.param_targets()`가 가리키는 대상(레시피 파라미터 덮어쓰기 `recipe:fric`, 정렬 보조 변수 `alignment:time_shift`)에 넣는다. **1차 bending은 빈 공간**이지만 이 경로는 계약·엔진에 존재해야 한다. 결과는 `metadata.tests[].identified_params`([result.md §4.1](result.md)) |
+| R9 비재료 파라미터 | θ에는 재료 외 공급자의 변수도 들어간다. 공급자 = 시험별 `TestSpec.param_space(test_input, manifest)`(레시피 매니페스트 파라미터 중 식별 대상 포함). 이름 공간 `"_test.{test_key}.{param}"`(예: `_test.t1.mu`, `_test.t1.time_shift`). 슬롯 이름은 `^[a-z]`로 시작하므로 `_` 접두사와 충돌하지 않는다. R2 조립 시 슬롯 공간 뒤에 시험 순서대로 붙이고, 단계 태그(`friction`, `alignment` 등 Stage 확장값)를 따른다. 평가 시 엔진이 `"_test.{test_key}."` 접두사로 잘라 `TestSpec.param_targets()`가 가리키는 대상(레시피 파라미터 덮어쓰기 `recipe:fric`, 정렬 보조 변수 `alignment:time_shift`)에 넣는다. **1차 bending은 빈 공간**이지만 이 경로는 계약·엔진에 존재해야 한다. 결과는 `metadata.tests[].identified_params`([result.md §4.1](result.md)). (1.4) 2차 `compression`이 첫 사용처: `mu`(Stage `plastic`, → `recipe:fric`, [testspec.md §13.5](testspec.md)) |
+| R10 (1.4) 비재료 변수 공유 | 요청 `friction.share_with`(api.md §4.6)로 시험 t가 시험 s의 μ를 쓰면 t의 `param_space()`는 비고, 엔진이 평가 시 t의 `param_targets` 대상(`recipe:fric`)에 θ[`_test.{s}.mu`]를 넣는다. 공유 변수는 θ에 한 번만 나온다(이름은 리더 s의 이름 공간). 결과 `metadata.tests[t].friction.share_with = s` |
+| R11 (1.4) 모드 B 탄소성 | plastic 변수를 가진 identify 슬롯을 여러 개 허용(상한 `material.mode_b.max_plastic_slots`). R2–R4 조립·분할 규칙은 그대로이고, 사전 점검은 [testspec.md §8.6·§9.2](testspec.md) |
+| R12 (1.4) 마찰 민감도 체크 | `elastic`과 `plastic` 사이에 엔진 phase `friction_check`([testspec.md §8.4](testspec.md)). 최적화 단계가 아니라 고정 2점 평가이며 최적화기 인스턴스를 만들지 않는다. 판정이 「고정」이면 그 μ 변수를 이후 단계 공간에서 빼고 `fixed_value`처럼 θ_local에 채운다 |
 
 ## 4. 인터페이스
 
@@ -212,6 +222,7 @@ class Optimizer(Protocol):
 - 종료 판정의 주체는 엔진: 예산(`budget.max_evaluations`), 정체, 시간, 취소. 최적화기는 `suggest_stop`으로 수렴만 알린다.
 - (1.1) 정체 판정: 단계 최적 J의 상대 개선이 최근 **k·(d+1) 평가**(k = `engine.stagnation.k`, d = 단계 변수 수) 동안 `engine.stagnation.rel_tol` 미만이면 종료. 차분 기반 최적화기의 한 반복이 d+1 평가이므로 「연속 k회」를 반복 단위로 본다.
 - (1.1) 단계별 예산: plastic 단계가 있으면 elastic 단계 평가 상한 = max(1, ceil(0.3·N)) (N = `budget.max_evaluations`), 남은 평가는 plastic 단계. 진단·왕복·explicit 검사는 예산 밖.
+- (1.4) `friction_check`(R12)는 예산에 포함: 잡 시작 시 2·(체크 대상 시험 수)를 joint 예약과 함께 예약하고, plastic 상한 = N − elastic 사용 수 − joint 예약 − friction_check 예약([testspec.md §8.4](testspec.md)).
 - (1.2) joint 단계가 켜져 있으면 예산에 포함: joint 상한 = `engine.stages.joint.max_evaluations`(null → ceil(0.2·N)), 잡 시작 시 예약하고 plastic 상한 = N − elastic 사용 수 − joint 예약. 최적화기 인스턴스는 단계마다 새로 만든다(`engine.stages.joint.optimizer`=lsq).
 - (1.2) 정칙화: plastic·joint 단계에서 `EvalOutcome.J` = J(데이터) + J_reg, 잔차 벡터 뒤에 정칙화 잔차를 같은 `residual:` 키 체계로 이어 붙인다([testspec.md §8.3](testspec.md)). `components["J_data"]`, `components["J_reg"]`에 각각 기록.
 - (1.1) 잔차 전달 규약: 엔진은 `tell`의 `EvalOutcome.components`에 잔차 벡터 r을 `"residual:{i:07d}"` 키로 싣는다. r = [testspec.md §9.3](testspec.md)의 √(scale·w_k)·(F_sim − F_exp)/‖F_exp‖_{Ω_k}을 시험·run·응답·구간 순으로 연결한 것(scale = 그 run·응답의 결합 가중, 해석 범위 밖 격자점은 F_sim = 0, w_k = 0 구간은 제외해 단계 안에서 길이 고정). `lsq`는 이 벡터가 있으면 Gauss–Newton/LM, 없으면 J 스칼라 모드. 접두사는 옵션 `residual_prefix`(기본 `"residual:"`)로만 바꿀 수 있다.
@@ -301,6 +312,8 @@ class SolverCapabilities:
     unit_system: str                     # 파일 단위계 "mm-N-s-tonne"
     supports_overrides: bool             # RunOverrides(요소 정식화·hourglass·질량 스케일링 금지) 지원 — explicit 재현 검사 필요조건
     card_format: str | None = None       # (1.1) render_card 출력 형식. lsdyna: "lsdyna_k", surrogate_beam: None(카드 산출물 없음)
+    model_dimensions: frozenset[str] = frozenset({"3d"})            # (1.4) "3d" | "axisym". lsdyna·surrogate_compression: {"3d","axisym"}
+    material_families: frozenset[str] = frozenset({"j2_plasticity"})  # (1.4) 해석 가능한 NeutralMaterial.family
 
 @dataclass(frozen=True)
 class RunOverrides:                      # explicit 재현 검사용 실행 덮어쓰기 (testspec.md §8.1)
@@ -354,6 +367,33 @@ class SolverAdapter(Protocol):
 - `extract`는 `NORMAL`이 아니어도 부분 곡선을 돌려줄 수 있다(범위 부족 페널티 계산용). 곡선이 없으면 빈 배열.
 - `cleanup`: 작업 폴더 **내부에서만** 삭제. 엔진이 위 매핑표대로 keep을 고른다.
 - `CancelToken`: `is_set() -> bool` 하나. 어댑터는 `solver.poll_interval_s` 간격으로 확인해 프로세스를 종료하고 `CANCELLED`.
+- (1.4) 축대칭 케이스(`case.specimen_mesh.model_dimension == "axisym"`): 슬롯 파일 `mo_mat_<slot>.k`에 `*SECTION_SHELL`(SECID = 매니페스트 `secid`, ELFORM = 매니페스트 `section.elform` ∈ {14, 15}, 두께 칸 T1–T4 = 1.0 mm(축대칭 정식화에서 쓰이지 않는 값 — **G3-5**))과, 매니페스트 `section.hourglass`가 있으면 `*HOURGLASS`·PART HGID를 쓴다(**G3-4**). `capabilities().model_dimensions`에 없는 차원의 케이스는 잡 생성 시 400 `SOLVER_MODEL_UNSUPPORTED`. 그래도 `prepare`에 들어오면(또는 대리모델이 형상을 처리하지 못하면) 새 예외 `IncompatibleCase`(`core.errors`, `IncompatibleMaterial`과 같은 계층)를 던지고, 엔진은 그 평가를 실패 페널티(`objective.failed_run_J`)로 처리한다.
+- (1.4) 추출기 배율: `rcforc_resultant`의 `scale: symmetry` → `symmetry.force_scale`(축대칭은 매니페스트 값, LS-DYNA 2D 축대칭 반력이 라디안당 값이면 2π — **G3-2**), `nodout_disp`·`nodout_rel_disp`의 `scale: symmetry` → `symmetry.disp_scale`(기본 1). `nodout_radial_max`는 응답 `evaluate_at = final_x`이면 `Extracted.curves[response_key]`(x = 같은 응답 `extractor.x`의 이력, y = 직경, `y_quantity = "diameter"`)로, 아니면 `Extracted.scalars[response_key]`(마지막 시점 값)로 돌려준다. 필요한 노드 세트는 엔진이 `OutputRequest.history_nodes`에 넣는다([testspec.md §4](testspec.md)).
+- (1.4) 2D 접촉 반력: 축대칭 레시피의 압판–시편 접촉은 `*CONTACT_2D_AUTOMATIC_SURFACE_TO_SURFACE`(레시피 소유). implicit에서 RCFORC 출력과 접촉 ID 지정이 되는지는 **G3-3**. 안 되면 강체 압판 반력 추출기를 MINOR 개정으로 추가한다.
+
+#### 4.2.1 `surrogate_compression` — 압축 대리모델 (1.4, Impl-Optim)
+
+LS-DYNA 없이 G2-압축([module-boundaries.md §5.3](module-boundaries.md) O-22–O-26)을 통과시키기 위한 해석적 기준 구현. `capabilities()`: `analysis_modes={"implicit","explicit"}`(모드 무관 같은 결과), `extractors={"rcforc_resultant","nodout_disp","nodout_rel_disp","nodout_radial_max","field_max","time"}`, `material_keywords={"MAT_001","MAT_024"}`, `unit_system="mm-N-s-tonne"`, `supports_overrides=False`, `card_format=None`, `model_dimensions={"3d","axisym"}`.
+
+형상은 `case.specimen_mesh`(bbox·regions·symmetry)에서 읽는다: cylinder(축대칭) D₀ = 2·x_max, h₀ = y 범위 / box(eighth) W = 2·x_max, T = 2·y_max, h₀ = 2·z_max / layered_box는 층 두께를 regions에서. 지원: `cylinder`, `box`, `layered_box`(stack z = 직렬, stack y = 병렬). `frustum`·`stp`는 `prepare`에서 `IncompatibleCase` 예외(엔진은 그 평가를 실패 페널티로 처리하므로 G2 픽스처에서 쓰지 않는다). μ는 `params_si["fric"]`.
+
+변위 δ ∈ [0, mo_dend·disp_scale]에서(SI, 슬롯 재료 = NeutralMaterial 테이블 선형 보간 + 마지막 기울기 외삽):
+
+```
+h = h₀ − δ,  ε = ln(h₀/h)                               (진변형률, 균일)
+εp: E·(ε − εp) = σ_f(εp) 의 해 (σ < σ_y면 εp = 0),  σ = E·(ε − εp)
+A = A₀·h₀/h,  d_u = sqrt(4A/π)                          (체적 보존 균일 단면, 등가 지름)
+μ_eff = μ / (1 + μ/μ_s)                                 (고착 포화, μ_s = options.sticking_mu)
+φ = εp / (εp + ε_t)                                     (탄성 구간 마찰 영향 0 → 연속, ε_t = options.friction_ramp_strain)
+F = σ·A·(1 + μ_eff·φ·d_u/(3h))                          (Siebel형 평균 압력 보정)
+D_max = d_u·(1 + c_b·μ_eff·(d_u/h)·εp)                  (배럴링, cylinder만, c_b = options.barrel_coeff)
+```
+
+층상(stack z): 층마다 같은 F에서 h_i 변형을 풀어 δ = Σ δ_i(직렬, 마찰 보정은 전체 h·d_u로). stack y: 같은 δ에서 F = Σ F_i(병렬). 출력: `force_disp` 곡선(x = δ — 대칭 배율 적용 후 전체 변형량, y = F), `barrel_diameter` 이력, `field_max` = 슬롯별 최대 εp. 옵션 기본값(`optim.yaml` defaults): `sticking_mu`(0.5), `friction_ramp_strain`(0.002), `barrel_coeff`(0.25), `n_steps`(400).
+
+- 이 식은 **파이프라인 검증용**이며 물리 보정 모델이 아니다(Siebel·Avitzur 계열의 정성적 거동 — μ·d/h에 비례하는 하중 증가, 고착 포화, μ·변형에 비례하는 배럴링 — 만 재현). LS-DYNA 원기둥과의 경향 대조는 **G3-6**(기록용, 판정 아님).
+- 굽힘 케이스(`case.manifest.test_type == "bending"`)는 `surrogate_beam`의 해석 모듈(`solvers/surrogate/beam.py`)을 그대로 호출해 같은 결과를 낸다 — 굽힘+압축 동시 피팅 G2(O-25)를 단일 솔버로 돌리기 위함. 같은 소유자(Impl-Optim) 패키지 안 import라 플러그인 간 import 금지의 예외로 둔다([module-boundaries.md §1](module-boundaries.md)).
+- `single_element_uniaxial`은 `surrogate_beam`과 같은 해석적 반환.
 
 ### 4.3 MaterialModel
 
@@ -367,6 +407,7 @@ class MaterialCapabilities:
     stages: frozenset[Stage]             # mat001 → {"elastic"}
     produces_table: bool
     rate_dependent: bool                 # 1차 모두 False
+    family: str = "j2_plasticity"        # (1.4) §4.3.1. 솔버 capabilities().material_families와 대조
 
 @runtime_checkable
 class MaterialModel(Protocol):
@@ -386,7 +427,7 @@ class MaterialModel(Protocol):
 
 (1.1) 엔진 호출 순서: `__init__(options)` → `bind(reference)` → `initial_guess(hints)` → `param_space()` → `to_neutral(θ)`… `param_space()`의 기본 범위·initial은 `bind`·`initial_guess`에서 받은 값으로 정해지므로 이 순서를 지킨다.
 
-`hints` 키(TestSpec이 채움, SI): `E0`(해석식 E), `sigma_y0`(항복 추정), `eps_p_max0`(최대 소성변형률 추정). 없는 키는 무시. 힌트가 없으면(STP 형상) 기본 범위는 설정 `material.default_E_range_pa`([1e6, 1e12], log)와 `material.default_sigma_y_range_pa`([1e5, 5e9], log)를 쓰고, initial은 기준 카드(`reference`) 값, 그것도 없으면 log 중앙값.
+`hints` 키(TestSpec이 채움, SI): `E0`(해석식 E), `sigma_y0`(항복 추정), `eps_p_max0`(최대 소성변형률 추정). 없는 키는 무시. (1.4) 선택 키 `flow_eps_{k:02d}`·`flow_sig_{k:02d}`(k = 0..K−1, 직접 환산 유동곡선 점, [testspec.md §13.10](testspec.md)): 있으면 `mat024_table`은 노드 응력 initial을 이 곡선의 선형 보간(범위 밖은 끝값)으로, `mat024_coeff`는 선택 경화식을 이 점들에 최소제곱으로 맞춘 계수를 initial로 쓴다(맞춤 실패 시 기존 규칙). 둘 다 경계 안으로 자른다. `mu0` 등 재료 외 키는 무시. 힌트가 없으면(STP 형상) 기본 범위는 설정 `material.default_E_range_pa`([1e6, 1e12], log)와 `material.default_sigma_y_range_pa`([1e5, 5e9], log)를 쓰고, initial은 기준 카드(`reference`) 값, 그것도 없으면 log 중앙값.
 
 1차 구현 파라미터 이름(요청 `params`와 결과 `identified_params`에서 그대로 쓴다):
 
@@ -416,6 +457,24 @@ class MaterialModel(Protocol):
 | | `max_strain_auto` | 엔진이 설정(요청·레지스트리 기본에 `max_strain`이 없을 때 true) | (1.2 문서화) true면 `initial_guess`에서 max_strain = min(max_strain, eps_p_max0 + sigma_y0/E0, 하한 2·first_node_strain)로 줄인다. **실제 적용 max_strain은 `resolved_options()`에 기록** |
 | | `max_strain` | 0.2 | 마지막 노드 εp |
 
+(1.4) 압축은 εp가 굽힘보다 훨씬 크다(공칭 60%면 εp ≈ 0.9). `max_strain_auto`의 eps_p_max0는 TestSpec 힌트(압축은 [testspec.md §13.10](testspec.md))에서 오므로 규칙은 그대로다. 요청·레지스트리 `max_strain`(0.2)을 명시하면 압축 유효 범위를 잘라 쓰게 되므로, 압축 잡에는 `max_strain`을 주지 않는 것(auto)을 권장한다.
+
+#### 4.3.1 재료군 `family` — 비-J2 확장 지점 (1.4 예약, 구현 없음)
+
+decisions 2026-11-30: 재료모델 인터페이스는 비-J2(초탄성·크러시블 폼·cohesive) **확장 지점만** 예약한다. 1.4 구현은 모두 `j2_plasticity`이다.
+
+| family | 대상 | 예약 블록(`NeutralMaterial.blocks` 키 = MatNexus 카드 블록 키) | LS-DYNA 후보 키워드 | 필요한 다른 확장 |
+| --- | --- | --- | --- | --- |
+| `j2_plasticity` | 금속·플라스틱(J2 등방경화), 탄성 전용(mat001) | 없음(`elastic`·`table`·`rate_table` 필드 사용) | MAT_001, MAT_024 | — (1.4 구현) |
+| `hyperelastic` | 고무·실리콘 | `hyperelastic`(MatNexus 블록: 식 이름·시험 모드·계수 — 공칭 응력·변형률 기준) | MAT_077_O(Ogden)·MAT_027(Mooney-Rivlin)·MAT_077_H | 압축 TestSpec 재사용, 비압축성 요소(혼합 정식화), Stage 확장값(예: `hyperelastic`) |
+| `crushable_foam` | EPS·경질 폼 | `foam_curve`(MatNexus: 공칭 압축 응력–변형률 표, MAT_057용) — MAT_063은 체적 변형률–항복 응력이 필요해 블록 정의를 MINOR에서 추가 | MAT_063, MAT_057 | 체적 변형률 응답, 고속 TestSpec과 결합 |
+| `cohesive` | 점착·접착 계면 | `cohesive_zone`(MatNexus: `fracture_energy` G_c, `peak_traction` T_max, `mode`) | MAT_138, MAT_186 | 3차 TestSpec(lap shear·peel), cohesive 요소(ELFORM 19/20) 메셔, 파괴 응답(현재 범위 밖) |
+
+규칙(1.4):
+- MaterialModel은 `capabilities().family`를 선언하고, 엔진은 슬롯 재료군이 선택 솔버 `capabilities().material_families`에 없으면 잡 생성 시 400 `MATERIAL_FAMILY_UNSUPPORTED`. 1.4 레지스트리에는 `j2_plasticity` 외 구현이 없으므로 이 코드는 확장 지점 검증용이다.
+- 결과 `SlotResult.material_family`([result.md §2](result.md))에 family를 기록한다. 비-J2 family의 `card_blocks`는 그 family를 여는 MINOR에서 키를 추가한다(j2의 키 집합은 바꾸지 않는다).
+- 비-J2 family는 `ElasticBlock`을 그대로 갖되(초기 접선 E, ν, ρ) J2 불변식의 `table` 규칙은 적용하지 않는다(그 MINOR에서 대체 불변식 정의).
+
 ### 4.4 GeometryMesher
 
 ```python
@@ -423,11 +482,14 @@ class MaterialModel(Protocol):
 class ReferencePointRequest:
     name: str                       # "midspan_bottom" 등, 메시 결과 reference_nodes 키
     locate: Mapping[str, Any]       # {"x": 0.0, "y": 0.0, "z": "min"} (SI, 또는 "min"/"max")
+    kind: Literal["node", "node_set"] = "node"   # (1.4) node_set: locate 조건을 만족하는 초기 표면 노드 전부 → MeshResult.node_sets[name]
 
 @dataclass(frozen=True)
 class GeometrySpec:
-    kind: str                       # "box" | "layered_box" | "stp" | (2차) "cylinder" | "frustum"
+    kind: str                       # "box" | "layered_box" | "stp" | (1.4) "cylinder" | "frustum"
     dimensions: Mapping[str, float] # SI m. 굽힘 box: width, thickness, total_length
+                                    # (1.4) 압축 box·layered_box: width, thickness, height / cylinder: height, diameter
+                                    #       frustum: height, top_diameter, bottom_diameter (§4.4.1)
     layers: tuple[tuple[str, float], ...] = ()   # (region 이름 "layer:{i}", 두께 m)
     stack_axis: Literal["z", "y"] = "z"
     stp_path: Path | None = None
@@ -437,16 +499,16 @@ class GeometrySpec:
 
 @dataclass(frozen=True)
 class MeshOptions:
-    topology: Literal["hex8", "tet4", "tet10"]   # 확장: "quad4_axisym", "shell4"
+    topology: Literal["hex8", "tet4", "tet10", "quad4_axisym"]   # (1.4) quad4_axisym 활성. 확장: "shell4"
     target_size_m: float
     min_elems_through_thickness: int
     max_elements: int               # mesh.max_elements; 초과 시 target_size를 키워 재시도
     size_factor: float = 1.0        # 메시 수렴 검사용 배율
-    symmetry: Literal["none", "half", "quarter"] = "none"
+    symmetry: Literal["none", "half", "quarter", "eighth", "axisym"] = "none"   # (1.4) eighth, axisym
     node_id_range: tuple[int, int] = (1, 4_999_999)
     element_id_range: tuple[int, int] = (1, 4_999_999)
     part_set_id: int = 0            # 매니페스트 specimen.part_set_id
-    node_set_ids: Mapping[str, int] = field(default_factory=dict)  # "sym_x0","sym_y0" → 매니페스트 값
+    node_set_ids: Mapping[str, int] = field(default_factory=dict)  # "sym_x0","sym_y0", (1.4) "sym_z0","axis" → 매니페스트 값
 
 @dataclass(frozen=True)
 class MeshQuality:
@@ -471,10 +533,12 @@ class MeshResult:
     quality: MeshQuality
     target_size_used_m: float
     warnings: tuple[Issue, ...]          # (1.1) 품질 임계 미달은 MESH_QUALITY_LOW(경고)로 여기에
+    model_dimension: Literal["3d", "axisym"] = "3d"   # (1.4)
+    load_axis: Literal["z", "y"] = "z"   # (1.4) 하중축 좌표. axisym = "y"(LS-DYNA 2D 축대칭의 대칭축). top_z_at_load_m·bottom_z_m은 이 축의 좌표
 
 @dataclass(frozen=True)
 class JigSpec:
-    generator: str                  # "jig.bending3p_rollers"
+    generator: str                  # "jig.bending3p_rollers" | (1.4) "jig.compression_platens"
     params_si: Mapping[str, float]  # span, indenter_r, support_r, jig_len ...
     part_ids: Mapping[str, int]     # 매니페스트 jig.part_ids (SECTION_SHELL ID = part_id)
     mids: Mapping[str, int]         # 매니페스트 jig.mids (*MAT_RIGID)
@@ -488,6 +552,7 @@ class JigSpec:
 class JigResult:
     mesh_path: Path
     reference_nodes: Mapping[str, int]   # jig.bending3p_rollers 필수: "indenter_ref"(압자 강체 노드), "support_top"(지지 롤러 강체 노드, 처짐계 기준)
+                                         # (1.4) jig.compression_platens 필수: "platen_top_ref", eighth 외에는 "platen_bottom_ref"
     part_ids: Mapping[str, int]
 
 @runtime_checkable
@@ -502,6 +567,23 @@ class GeometryMesher(Protocol):
 
 - 시편 메시는 θ와 무관하므로 케이스당 1회 생성해 모든 평가에서 재사용한다.
 - 결정성: 같은 입력이면 바이트 동일 파일(gmsh 시드·스레드 1 고정).
+
+#### 4.4.1 압축 형상 메셔 (1.4, Impl-Mesh)
+
+| 메셔(role) | 입력 치수 | 토폴로지·대칭 | 배치(좌표) | 메시 규칙 |
+| --- | --- | --- | --- | --- |
+| `cylinder`(specimen) | `height`, `diameter` | `quad4_axisym`, symmetry `axisym` | x = 반경 r ≥ 0, y = 축(하중축, 압판은 −y로 이동), z = 0. 원점 = 바닥면 중심, y ∈ [0, h₀] | 구조 사각 격자(r × y). 반경 방향 요소 수 ≥ `min_elems_through_thickness`, 높이 방향 ≥ 같은 값. 목표 크기 `target_size_m`, 종횡비 ≤ `mesh.max_aspect_ratio` |
+| `frustum`(specimen) | `height`, `top_diameter`, `bottom_diameter` | 같음 | 같음. 큰 지름(밑면)이 y = 0, 작은 지름(윗면)이 y = h₀ | 사다리꼴의 매핑 사각 격자(층마다 반경 방향 같은 분할 수, 옆면 노드가 경사선 위에 정확히) |
+| `box`(specimen, 압축 배치) | `height`, `width`, `thickness` | `hex8`, symmetry `eighth`·`quarter`·`none` | x = width 방향, y = thickness 방향, z = height(하중축). eighth: 원점 = 시편 중심(높이 중앙), z ∈ [0, h₀/2]. quarter·none: 원점 = 바닥면 중심, z ∈ [0, h₀] | 굽힘 box와 같은 구조 격자. **치수 키로 배치를 고른다**: {width, thickness, total_length} → 굽힘 배치(1.3 그대로), {width, thickness, height} → 압축 배치. 두 집합이 섞이면 Issue `GEOMETRY_DIMENSION_INVALID` |
+| `layered_box`(specimen, 압축 배치) | 위 + layers | `hex8`, `quarter`·`none`(eighth는 회문 적층만) | 같음, 적층 방향 `stack_axis` z(높이)·y | 굽힘과 같은 계면 공유 규칙 |
+| `stp`(specimen) | 파일 | `tet10`, `none` | 기존 STP 배치 규약, 하중축 −z | 1.3 그대로 |
+| `jig.compression_platens`(jig) | `JigSpec.params_si`: `platen_size`(m, 생략 시 `mesh.jig.platen_size_factor` × 시편 최대 횡치수), 시편 `MeshResult` | 3D: `*ELEMENT_SHELL` 정사각 강체판(B-T 셸, 두께 `shell_thickness_m`), axisym: 2D 강체 띠(`*ELEMENT_SHELL` 사각, `*SECTION_SHELL` ELFORM = 시편 슬롯 ELFORM — LS-DYNA는 한 모델의 2D 요소 종류를 섞지 않는다) | 상판 접촉면 = 시편 윗면(하중축 좌표 `top_z_at_load_m`), 하판 접촉면 = 바닥(`bottom_z_m`), 초기 간격 0. eighth는 하판 없음(z0 대칭면) | 참조 노드 `platen_top_ref`, `platen_bottom_ref`(eighth 제외) = 각 강체 파트 소속 노드. *MAT_RIGID 값 규칙은 굽힘 지그와 같음(`mesh.jig.rigid_*`, 매니페스트 `jig.rigid`) |
+
+- 축대칭 메시의 `volume_m3`·`regions[].volume_m3`·`reference_volume_m3`는 **회전체 전체 3D 체적**(2π∫r dA)이다. 직선 변 사각 요소의 Pappus 적분이라 파라메트릭 형상은 해석 체적과 정확히 같아야 한다(G1 `volume_rel_tol_parametric`).
+- 축대칭 노드 세트 `axis`(x = 0 정확히)를 `node_set_ids["axis"]`로 쓴다(레시피 덱 `*BOUNDARY_SPC_SET` DOFX = 1이 참조). eighth 대칭면 세트는 `sym_x0`, `sym_y0`, `sym_z0`.
+- `outer_surface`(node_set 참조점): 축대칭은 초기 옆면(경사면 포함) 노드 전부, 3D는 1.4 미사용.
+- 축대칭 `elems_through_thickness`는 반경 방향 요소 수(최소 단면 기준)로 보고한다.
+- 메시 파일 규격(2D `*ELEMENT_SHELL` 형식·절점 순서)은 [module-boundaries.md §2](module-boundaries.md).
 
 ### 4.5 TestSpec
 
@@ -519,14 +601,19 @@ class RunRecord:                     # MatNexus run 또는 inline run을 Backend
     source_sha256: str | None
     fetched_hash: str                # 정규화 데이터 sha256
     scalars: Mapping[str, float] = field(default_factory=dict)   # 스칼라 측정값(SI) 예약. 2차 "barrel_diameter" 등. 1차 빈 매핑
+                                     # (1.4) 채움: 요청 tests[].run_scalars / InlineRun.scalars (api.md §4.2·§4.5)
+    specimen_meta: Mapping[str, Any] = field(default_factory=dict)
+    # (1.4) MatNexus 시편·곡선 메타(api.md §4.5.1): "cross_section"(str|None), "area_m2"(float|None),
+    #       "standard"(str|None), "curve_origin"(str, 기본 "measured"), "dimension_sources"({key: source}).
+    #       fetched_hash 계산에는 넣지 않는다(1.3 해시 불변)
 
 @dataclass(frozen=True)
 class TestData:                      # TestSpec.map_run 결과
     run_id: str
-    x_quantity: str                  # 선택된 기준축 채널 ("displacement"|"deflection"|"time")
-    x: np.ndarray                    # SI
+    x_quantity: str                  # 선택된 기준축 채널 ("displacement"|"deflection"|"time"|(1.4)"strain")
+    x: np.ndarray                    # SI ((1.4) strain 축도 ε·L_b로 환산한 m)
     y: np.ndarray                    # SI
-    displacement_source: Literal["crosshead", "deflectometer", "time"]
+    displacement_source: Literal["crosshead", "deflectometer", "time", "compressometer", "extensometer"]   # (1.4) 뒤 둘
     compliance_m_per_n: float | None # 전달만. 보정은 엔진 정렬 1단계(c)에서 1회 (testspec.md §7)
     scalars: Mapping[str, float]     # RunRecord.scalars 중 TestSpec이 쓰는 것
     dimensions: Mapping[str, float]
@@ -560,13 +647,24 @@ class TestSpec(Protocol):
     def engine_params(self, window: Mapping[str, float], mode: Literal["implicit", "explicit"],
                       mesh: MeshResult) -> Mapping[str, float]: ...
         # mo_dend, mo_tend, mo_htop, mo_hbot (SI)만. mo_dtout/mo_dtplt/mo_dtmax는 엔진이 계산 (testspec.md §5 7단계)
+        # window 키: 1.3 "X_u"(별칭 "x_max"). (1.4) 엔진이 선택 키를 더 넣는다: "X_final_max"(배럴링 응답 활성 시 max_r x_final,r),
+        #   "disp_scale"(매니페스트 symmetry.disp_scale, 기본 1), "length_basis_ratio"(신율계 h₀/L_g, 그 밖 1). 모르는 키는 무시
+    def geometry_dimensions(self, kind: str, run: RunRecord, geometry_input: Mapping[str, Any],
+                            params_si: Mapping[str, float]) -> Mapping[str, float]: ...
+        # (1.4) GeometrySpec.dimensions 결정(요청 > run 치수). 엔진은 이 메서드로 형상 치수·케이스 묶음 키를 얻는다.
+        # bending도 구현한다(1.3 엔진 내부 규칙 그대로: width, thickness, total_length = span + 2·overhang 보충)
+    def resolve_geometry_kind(self, geometry_input: Mapping[str, Any], runs: Sequence[RunRecord]) -> str: ...
+        # (1.4) 요청 kind가 "auto"일 때 확정(compression: testspec.md §13.1). auto를 지원하지 않는 TestSpec은
+        # 요청 kind를 그대로 반환하고, "auto"면 Issue GEOMETRY_KIND_AMBIGUOUS를 validate에서 낸다
 ```
+
+(1.4) `reference_points(manifest, test_input=None)`: 신율계 게이지 점처럼 요청 값에 따라 위치가 정해지는 참조점을 위해 선택 인자 `test_input`(요청 TestInput 해석값)을 받는다. bending은 무시한다. `validate`는 kind별 필수 치수·형상 규칙·마찰·스칼라 입력 검사를 Issue로 낸다(compression: [testspec.md §13.12](testspec.md)).
 
 ```python
 @dataclass(frozen=True)
 class RateInfo:
     value_1_s: float | None              # 계산 불가면 None (경고 REFERENCE_RATE_UNKNOWN)
-    formula: str                         # 예 "6*h*V/L^2"
+    formula: str                         # 예 "6*h*V/L^2", (1.4) compression "V/h"
     inputs: Mapping[str, float]          # {"h": m, "V": m/s, "L": m}
     velocity_source: Literal["condition.test_speed", "time_channel", "none"]
 ```
@@ -608,6 +706,10 @@ class RateInfo:
 | S11 | `single_element_uniaxial`: MAT_024 테이블 입력 → 출력 응력이 입력 테이블 재현 | 최대 상대오차 ≤ `verify.roundtrip_tol` |
 | S12 | `supports_overrides=True`면 `RunOverrides` 반영(*SECTION elform·*HOURGLASS·HGID가 덱에 기록), 질량 스케일링 제어 파일 + `forbid_mass_scaling` → `IncompatibleOverride`, explicit 고정·fallback 없음 | 통과 |
 | S13 | (1.1) `render_card`: 결과 NeutralMaterial → 카드 → `.k` 리더 재파싱 시 E·ν·ρ·테이블 상대오차 ≤1e-6, 테이블 마지막 행 = 입력 마지막 행(절단·외삽 반영값). `card_format=None`이면 `NotImplementedError` | 통과 |
+| S14 | (1.4) `model_dimensions`에 `axisym`이 있으면: 축대칭 케이스 `prepare`가 `*SECTION_SHELL`(ELFORM = 매니페스트 값, 14·15만), 슬롯 `*PART`, `section.hourglass` 반영. 3D 전용 어댑터에 축대칭 케이스 → `IncompatibleCase` | 통과 |
+| S15 | (1.4) 대칭 배율: `nodout_disp`·`nodout_rel_disp`의 `scale: symmetry` = `symmetry.disp_scale`, `rcforc_resultant`는 `force_scale`(축대칭 매니페스트 값 포함) | 기준 곡선 대비 ≤1e-9(배율만 다른 두 매니페스트로 비교) |
+| S16 | (1.4) `nodout_radial_max`: `evaluate_at = final_x` 응답은 `curves[response_key]`(x 단조, y > 0), 아니면 `scalars`. 직경 = 2·max r(현재 좌표) | `surrogate_compression`: 해석식과 ≤1e-9 / `lsdyna`: 기준 binout 픽스처 |
+| S17 | (1.4) `material_families`: `j2_plasticity` 외 family의 NeutralMaterial → `IncompatibleMaterial` | 통과 |
 
 ### 5.3 MaterialModel
 
@@ -623,6 +725,8 @@ class RateInfo:
 | M8 | `mat024_table`: 임의 θ에서 단조성(변수 정의로 보장) | 위반 0 |
 | M9 | (1.1) 호출 순서 `bind → initial_guess → param_space`에서 initial이 경계 안, 순서를 지키면 결정적 | 통과 |
 | M10 | (1.2) `resolved_options()`가 `max_strain`(auto 적용값)·`smoothing_weight`를 포함, `regularization_residuals`: 선형 테이블 → 0 벡터, weight=0 → 빈 배열, 길이 m−1 | 통과 |
+| M11 | (1.4) `capabilities().family == "j2_plasticity"`, `to_neutral` 결과 `family == "j2_plasticity"`·`blocks == {}`, `to_card_blocks()` 키 집합 M4와 같음 | 통과 |
+| M12 | (1.4) `flow_eps_*`·`flow_sig_*` 힌트: 있으면 initial이 그 곡선 기반(table: 노드 보간값과 ≤1e-9, coeff: 맞춤 곡선의 힌트 점 RMS 상대오차 ≤ 맞춤 전), 없으면 1.3과 같은 initial(비트 동일), 경계 안 | 통과 |
 
 ### 5.4 GeometryMesher
 
@@ -640,6 +744,11 @@ class RateInfo:
 | G10 | `max_elements` 초과 입력 → 조대화 후 상한 이하 + 경고 `MESH_COARSENED` | 통과 |
 | G11 | `layered_box`: 레이어별 체적 합 = 전체, 계면 노드 공유(연속 메시) | 통과 |
 | G12 | (1.1) 품질 임계(`mesh.min_scaled_jacobian`·`mesh.max_aspect_ratio`) 미달이지만 유효한(뒤집힘 없는) 메시 → 실패가 아니라 `MeshResult.warnings`에 `MESH_QUALITY_LOW`. scaled Jacobian ≤ 0(뒤집힘)은 `mesh` 실패(엔진 `MESH_FAILED`) | 통과 |
+| G13 | (1.4) 축대칭(`cylinder`, `frustum`): 모든 노드 x ≥ 0·z = 0(정확히), 요소 절점 반시계(면적 > 0), `axis` 세트 노드 x = 0, `model_dimension="axisym"`, `load_axis="y"`, 체적 = 회전체 해석 체적(G1 parametric 허용오차), 반경·높이 방향 요소 수 ≥ `min_elems_through_thickness` | 통과 |
+| G14 | (1.4) `frustum`: 옆면 노드가 경사선 위(거리 ≤1e-12 m), 밑면 y=0 지름 = `bottom_diameter`, 윗면 지름 = `top_diameter` | 통과 |
+| G15 | (1.4) `box` 압축 배치: {width, thickness, height} 입력에서 eighth(z ∈ [0, h₀/2], `sym_z0` 세트 z = 0)·quarter·none 체적과 배치, 굽힘 키 혼입 → Issue `GEOMETRY_DIMENSION_INVALID`. 굽힘 배치 결과는 1.3과 바이트 동일 | 통과 |
+| G16 | (1.4) `jig.compression_platens`: 상·하판 접촉면 좌표 = 시편 윗면·바닥(초기 간격 0, ≤1e-9 m), eighth는 하판 없음·`platen_bottom_ref` 없음, 판 크기 ≥ `platen_size_factor`·최대 횡치수, 축대칭 지그 ELFORM = 지정 값, `*MAT_RIGID` 값 규칙 | 통과 |
+| G17 | (1.4) `node_set` 참조점 `outer_surface`: 축대칭 초기 옆면 노드 전부(빠짐·잉여 0) | 통과 |
 
 ### 5.5 TestSpec
 
@@ -655,6 +764,13 @@ class RateInfo:
 | T9 | `reference_strain_rate`: bending 합성 입력(h, V, L)에서 6hV/L² 일치, test_speed 없고 time 채널 있으면 시간 채널 추정, 둘 다 없으면 `value_1_s=None` | 상대오차 ≤1e-12 / 규칙 일치 |
 | T10 | (1.1) 클래스 속성 `load_mode`가 result.md §4.7 enum 값 | 통과 |
 | T7 | 결정성 | 동일 |
+| T11 | (1.4) compression run 픽스처(원기둥·육면체, 부호 음수 기록 포함) → `map_run` SI·부호 정규화(`meta.sign_flipped`)·채널 선택(testspec.md §13.3: auto 크로스헤드, prefer_strain, strain 압축계·신율계 L_b) | 규칙 일치 |
+| T12 | (1.4) `geometry_dimensions`·`resolve_geometry_kind`: 요청 > run 치수, cross_section circle/rectangle·치수 판별, 모호 → `GEOMETRY_KIND_AMBIGUOUS`, bending은 1.3 엔진 규칙과 같은 값 | 일치 |
+| T13 | (1.4) compression `param_space`/`param_targets`: identify → `mu`(stage plastic, 경계·initial 규칙), fixed·share_with → 빈 공간 | 일치 |
+| T14 | (1.4) compression `initial_hints`: 합성 균일 압축 곡선(무마찰)에서 E0 ≤1e-3, sigma_y0 ≤1e-2, `flow_*` 힌트가 입력 유동곡선과 ≤1e-2(유효 구간), frustum E0 식 | 상대오차 |
+| T15 | (1.4) compression `reference_strain_rate` = V/h₀(test_speed, time 채널 추정, None) | ≤1e-12 / 규칙 일치 |
+| T16 | (1.4) compression `validate`: testspec.md §13.12 코드 각각 최소 1건 | 코드 일치 |
+| T17 | (1.4) compression `responses`: 배럴링 응답은 cylinder + 값 있는 run이 있을 때만, `evaluate_at = final_x`, `scalar_baseline = D₀`, `toe_method` 설정값, extractor 이름 ⊆ 솔버 capabilities | 일치 |
 
 ## 6. 가정·미결
 
@@ -671,6 +787,10 @@ class RateInfo:
 | P-9 | 탄성 단계는 identify 슬롯을 탄성 전용 카드로 해석 | 가정 |
 | P-10 | explicit 재현 검사는 `prepare(..., overrides=RunOverrides)` 한 경로로 처리(새 모드 없음). 질량 스케일링이 있는 레시피는 덱을 고치지 않고 검사 불가로 처리 | 가정 |
 | U-1 | 탄소성 기본 모드(coeff/table)와 기본 경화식 — 사용자 결정 대기. 현재 기본값(`engine.default_plasticity_mode`, `material.mat024_coeff.default_law`=`swift`) 유지 | 미결 |
+| P-11 | (1.4) 압축 μ의 Stage 태그는 `plastic`(별도 최적화 단계 없음), 시작 시 민감도 체크는 최적화기 없는 phase `friction_check` | 가정 |
+| P-12 | (1.4) 축대칭은 별도 메셔가 아니라 `cylinder`·`frustum`의 토폴로지 `quad4_axisym`. 기본 ELFORM 15 — G3-1 | 가정 |
+| P-13 | (1.4) `surrogate_compression`은 Siebel형 평균 압력 보정 + 배럴링 근사의 검증용 대리모델이며 물리 보정 모델이 아니다 — G3-6 | 가정 |
+| P-14 | (1.4) 비-J2 재료군은 `family`·`blocks` 필드와 `capabilities().family`·`material_families`만 예약. 블록 키는 MatNexus 카드 블록 키(`hyperelastic`, `foam_curve`, `cohesive_zone`)를 따른다 | 가정 |
 
 ## 변경 이력
 
@@ -687,3 +807,9 @@ class RateInfo:
 | 1.1 → 1.2 | 2026-11-09 | 정칙화 목적 규약(`EvalOutcome.J` = J + J_reg, `J_data`·`J_reg` 구성요소) |
 | 1.1 → 1.2 | 2026-11-09 | MaterialModel `resolved_options()`·`regularization_residuals()`, 옵션 `smoothing_weight`·`max_strain_auto` 문서화, 계약 M10 |
 | 1.2 → 1.3 | 2026-11-09 | 내용 변경 없음(버전 번호만 1.3) |
+| 1.3 → 1.4 | 2026-11-30 | 플러그인 표 2차 구현 열, `NeutralMaterial.family`·`blocks`(예약, 기본값 = 1.3 의미), `MaterialCapabilities.family`, §4.3.1 비-J2 재료군 예약 |
+| 1.3 → 1.4 | 2026-11-30 | R9 μ 첫 사용, R10 비재료 변수 공유, R11 모드 B 탄소성, R12 `friction_check`, §4.1 friction_check 예산 예약 |
+| 1.3 → 1.4 | 2026-11-30 | `SolverCapabilities.model_dimensions`·`material_families`, 축대칭 섹션·대칭 배율·`nodout_radial_max` 반환 규칙, §4.2.1 `surrogate_compression` |
+| 1.3 → 1.4 | 2026-11-30 | `ReferencePointRequest.kind`, 압축 치수 키, `MeshOptions` `quad4_axisym`·`eighth`·`axisym`·`sym_z0`·`axis`, `MeshResult.model_dimension`·`load_axis`, §4.4.1 압축 메셔 |
+| 1.3 → 1.4 | 2026-11-30 | `RunRecord.specimen_meta`, `TestData` strain 축·압축계·신율계, TestSpec `geometry_dimensions`·`resolve_geometry_kind`·`reference_points(test_input)`·`engine_params` 선택 키, flow 힌트 |
+| 1.3 → 1.4 | 2026-11-30 | 계약 테스트 S14–S17, M11–M12, G13–G17, T11–T17, 가정 P-11–P-14 |

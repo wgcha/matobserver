@@ -1,8 +1,10 @@
-schema_version: 1.3 · 상태: 승인(G1, MINOR 1.3) · 2026-11-09
+schema_version: 1.4 · 상태: 승인(G1, MINOR 1.4 초안) · 2026-11-30
 
 # TestSpec·응답 정의·정렬 규칙 계약
 
-근거: plan.md 「시험 정의(TestSpec)와 데이터 정렬 규칙」, 「정렬·재샘플링 규칙(표준, 1차부터 적용)」, 「변위 채널과 컴플라이언스 보정」, 「방법론」(목적함수), 「고속 시험(n차)」, decisions.md(8단계 규칙, 크로스헤드 기본·C 레시피 등록, 다중 시험 동시 피팅, 식별성 진단).
+근거: plan.md 「시험 정의(TestSpec)와 데이터 정렬 규칙」, 「정렬·재샘플링 규칙(표준, 1차부터 적용)」, 「변위 채널과 컴플라이언스 보정」, 「방법론」(목적함수), 「고속 시험(n차)」, 「해석 실행 전략」(축대칭·대칭 축소, μ 민감도 체크), decisions.md(8단계 규칙, 크로스헤드 기본·C 레시피 등록, 다중 시험 동시 피팅, 식별성 진단, 2026-10-24 압축 μ 기본 식별, 2026-11-30 2차 압축 착수·MatNexus 치수 기준).
+
+(1.4) 2차 압축 TestSpec `compression`은 §13, μ 민감도 체크는 §8.4, 다중 시험 동시 피팅 규칙은 §8.5, 모드 B 탄소성은 §8.6, 압축 대리모델 G2 기준은 [module-boundaries.md §5.3](module-boundaries.md) O-22–O-26. 공학적으로 불확실한 기본값은 「G3 확인 항목」(G3-n, [module-boundaries.md §8.1](module-boundaries.md))으로 표시한다.
 
 인터페이스 시그니처는 [plugins.md §4.5](plugins.md). 여기서는 데이터 모양과 수치 규칙을 정한다. 수치는 모두 SI.
 
@@ -18,6 +20,8 @@ schema_version: 1.3 · 상태: 승인(G1, MINOR 1.3) · 2026-11-09
 | 검증 규칙 | `validate()` | §10.2 |
 
 새 시험은 TestSpec 추가로만 대응하고 엔진은 수정하지 않는다. MatNexus `test_type_key`가 어떤 TestSpec의 `matnexus_test_type_keys`에도 없으면 잡 생성 400 `TEST_TYPE_UNMAPPED`.
+
+(1.4) 2차 `compression` 값: 데이터 매핑 §13.1, 허용 형상 `cylinder`·`frustum`·`box`·`layered_box`·`stp` §13.2, 응답 §13.7, 해석 모드 `quasi_static`, 검증 §13.12, 지그 = 파라미터형 레시피 `jig.compression_platens`([recipe.md §4.5.1](recipe.md)).
 
 ## 2. 엔진 처리 흐름(시험 1건 기준)
 
@@ -47,7 +51,12 @@ window:
   x_max: null
   split: auto                     # auto(탄성/소성 분할) | none(전 구간 Ω1)
   region_weights: null            # null → objective.region_weights 사용. {elastic: w1, plastic: w2}
+  toe_method: null                # (1.4) null → alignment.toe_method. force_window | max_slope (§5.2)
+evaluate_at: null                 # (1.4) scalar 전용. null = 해석 스칼라 1개 / final_x = run별 최종 변위에서 읽음(§8)
+scalar_baseline: null             # (1.4) scalar 전용. 기준값 s₀(SI). 있으면 J 분모가 |s_exp − s₀| 기준(§8)
 ```
+
+(1.4) `axis` 값에 `strain`을 추가한다: 기준축이 MatNexus `strain` 채널(압축계·신율계)이라는 뜻이며, TestSpec `map_run`이 x = ε·L_b(기준 길이, [m])로 환산해 넘기므로 정렬·격자·J의 x 단위는 다른 변위 축과 같은 m다(§13.3). `evaluate_at: final_x`인 스칼라 응답은 `extractor`에 `value`와 함께 `x`를 둔다(값 이력과 기준축 이력의 짝, §4 `nodout_radial_max`).
 
 Python 형:
 
@@ -63,16 +72,19 @@ class ResponseWindow:
     x_max: float | None
     split: Literal["auto", "none"]
     region_weights: Mapping[str, float] | None
+    toe_method: Literal["force_window", "max_slope"] | None = None   # (1.4) §5.2
 
 @dataclass(frozen=True)
 class ResponseDef:
     response_key: str
     kind: Literal["curve", "scalar"]
     test_channel: str
-    axis: Literal["displacement", "deflection", "time"] | None
-    extractor: Mapping[str, ExtractorRef]   # curve: {"x","y"} / scalar: {"value"}
+    axis: Literal["displacement", "deflection", "time", "strain"] | None   # (1.4) "strain" 추가
+    extractor: Mapping[str, ExtractorRef]   # curve: {"x","y"} / scalar: {"value"} 또는 (1.4) {"value","x"}
     weight: float
     window: ResponseWindow
+    evaluate_at: Literal["final_x"] | None = None    # (1.4) scalar 전용
+    scalar_baseline: float | None = None             # (1.4) scalar 전용, SI
 ```
 
 ## 4. 추출기 카탈로그
@@ -82,15 +94,17 @@ SolverAdapter `capabilities().extractors`가 지원 이름을 선언한다. 출�
 | 이름 | 인자 | 출력 | 단계 |
 | --- | --- | --- | --- |
 | `rcforc_resultant` | `contact_id`(int), `side`(`master`\|`slave`, 기본 `master`), `component`(`x`\|`y`\|`z`\|`magnitude`), `sign`(±1), `scale`(`symmetry`\|number\|생략) | 시간별 힘 [N] | 1차 |
-| `nodout_disp` | `node`(`{id: int}` 또는 `{ref: str}`), `component`, `sign` | 시간별 변위 [m] | 1차 |
-| `nodout_rel_disp` | `node`, `ref_nodes`(목록, 평균), `component`, `sign` | 상대 변위 [m] (처짐계 대응) | 1차 |
+| `nodout_disp` | `node`(`{id: int}` 또는 `{ref: str}`), `component`, `sign`, (1.4) `scale`(`symmetry`\|number\|생략) | 시간별 변위 [m] | 1차 |
+| `nodout_rel_disp` | `node`, `ref_nodes`(목록, 평균), `component`, `sign`, (1.4) `scale` | 상대 변위 [m] (처짐계·압축계·신율계 대응) | 1차 |
 | `time` | — | 시간 [s] | 1차(n차 기준축) |
 | `field_max` | `quantity`(`eff_plastic_strain`), `per`(`slot`) | 슬롯별 최대값 → 결과 유효 범위 | 1차 |
 | `glstat_ratio` | `numerator`(`kinetic`), `denominator`(`internal`) | 최대 비율 → explicit 준정적 검사 | 1차 |
-| `nodout_radial_max` | `node_set`(ref), `axis` | 최대 직경 [m] (배럴링) | 2차 예약 |
+| `nodout_radial_max` | `node_set`(`{ref: str}`), `axis`(`y`: 축대칭 대칭축 / `z`: 3D 하중축), `sign`(생략) | **시간별** 최대 직경 [m] = 2·max_i r_i(t), r = 현재 좌표의 대칭축 거리(축대칭: x + u_x). 응답이 `evaluate_at: final_x`이면 어댑터는 같은 응답의 `extractor.x`와 짝지어 `Extracted.curves[response_key]`(x=기준축, y=직경, `y_quantity="diameter"`)로 돌려주고, 엔진이 run별 최종 변위에서 보간한다(§8) | (1.4) 2차 활성 |
 | `rbdout_vel` | `part_id` | 충격체 속도 [m/s] | n차 예약 |
 
-`node.ref`는 정의된 참조점 이름만 쓸 수 있다: 시편 = TestSpec `reference_points()`가 요청한 이름(bending: `midspan_bottom`), 지그 = 생성기 필수 참조 노드(`jig.bending3p_rollers`: `indenter_ref`, `support_top`). 고정 레시피는 참조 이름 대신 `node.id`(레시피 소유 노드)를 쓴다.
+(1.4) 변위 추출기의 `scale: symmetry`는 매니페스트 `symmetry.disp_scale`(기본 1, `eighth` = 2: 높이 중앙면 대칭 모델에서 압축판 변위 × 2 = 시편 전체 변형량)을 곱한다. 힘 추출기의 `scale: symmetry`는 종전대로 `symmetry.force_scale`. 두 배율은 모두 어댑터가 부호와 함께 적용한다([recipe.md §4.2](recipe.md)).
+
+`node.ref`는 정의된 참조점 이름만 쓸 수 있다: 시편 = TestSpec `reference_points()`가 요청한 이름(bending: `midspan_bottom`; (1.4) compression: `top_center`, `gauge_top`, `gauge_bottom`, 노드 세트 `outer_surface` — §13.7), 지그 = 생성기 필수 참조 노드(`jig.bending3p_rollers`: `indenter_ref`, `support_top`; (1.4) `jig.compression_platens`: `platen_top_ref`, `platen_bottom_ref`(eighth 대칭에서는 없음)). 고정 레시피는 참조 이름 대신 `node.id`(레시피 소유 노드)를 쓴다.
 
 ## 5. 정렬·재샘플링 8단계 (수치 규칙)
 
@@ -112,6 +126,18 @@ SolverAdapter `capabilities().extractors`가 지원 이름을 선언한다. 출�
 - `window.split = none` 또는 잡에 plastic 단계 변수가 하나도 없으면(예: 전 슬롯 `mat001`): Ω1 = X 전체, Ω2 = ∅.
 - `auto`: 3단계 k₀(토우 보정 없으면 같은 맞춤 구간으로 계산)를 써서 x_e = { x > x(`toe_fit_hi`·F_peak) 이고 y(x) < (1 − `elastic_dev_tol`)·k₀·x 인 최소 x }. 없으면 x_e = X_u(전 구간 탄성). x_e는 [X_l, X_u]로 자른다.
 - 설정 키: `alignment.elastic_dev_tol`(**0.01**, 1.1; 1.0은 0.05 — G2에서 초기 소성 혼입으로 E −1.3% 편향, 0.015는 테이블 오차 3.2–3.5%로 G2 기준 3% 미달), `alignment.elastic_min_raw_points`(5).
+- (1.4) `toe_method = max_slope`(§5.2)이면 위 식의 하한 「x > x(`toe_fit_hi`·F_peak)」 대신 「x > 맞춤 구간 끝 x_fit_hi」를 쓴다. 나머지는 같다.
+
+### 5.2 토우 맞춤 방법 `toe_method` (1.4, 3단계 보조 규칙)
+
+3단계의 토우 맞춤 구간을 정하는 방법. 응답 `window.toe_method`가 있으면 그것, 없으면 `alignment.toe_method`(기본 `force_window` = 1.3까지의 규칙 그대로). 시험·해석에 같은 방법을 적용한다.
+
+| 방법 | 규칙 | 설정 키(기본) |
+| --- | --- | --- |
+| `force_window` | 3단계 표의 규칙(y ∈ [`toe_fit_lo`, `toe_fit_hi`]·F_peak, 피크 이전) | — |
+| `max_slope` | 압축처럼 F_peak가 항복 하중의 수 배가 되어 F_peak 비율 창이 소성 구간에 걸리는 시험용(ASTM D695·ISO 604의 「가장 가파른 처음 직선 구간」, MatNexus `compression.toe_compensation`·`tangent` 방법과 같은 취지). ① 피크 이전 하중 구간을 `filter.presample_points` 균일 x로 선형 재표본 ② 폭 w = `max_slope_window_frac`·(x 범위)의 이동 창마다 최소제곱 기울기 k(창), 창 평균 하중이 `contact_force_ratio`·F_peak 미만인 창은 제외 ③ k_max = max k, 맞춤 구간 = argmax 창을 포함하고 k ≥ `max_slope_band`·k_max인 연속 창들의 합집합 [x_fit_lo, x_fit_hi] ④ 그 구간의 **원본 점**으로 y = k₀x + b 최소제곱 → x₀ = −b/k₀. 맞춤 원본 점 < `toe_fit_min_points`이면 `CURVE_NO_ELASTIC_REGION` | `alignment.toe_method`(`force_window`), `alignment.max_slope_window_frac`(0.02), `alignment.max_slope_band`(0.9) — **G3 확인 항목 G3-8** |
+
+`max_slope`의 x_fit_hi는 결과 `metadata.tests[].window.x_toe_fit_hi`로 기록한다(result.md §4.1).
 
 ## 6. 변위 채널 선택 (굽힘)
 
@@ -120,6 +146,8 @@ SolverAdapter `capabilities().extractors`가 지원 이름을 선언한다. 출�
 | `auto` (기본) | **크로스헤드(`displacement`) 기본**(결정 2026-11-08). `testspec.bending.prefer_deflection`(기본 false)을 켜고 `deflection` 채널이 있을 때만 처짐계. `displacement`가 없고 `deflection`만 있으면 처짐계(경고 없이) |
 | `displacement` | 크로스헤드 사용, 컴플라이언스 보정 적용 |
 | `deflection` | 처짐계 사용, 보정 생략. 채널 없으면 400 `DISPLACEMENT_CHANNEL_UNAVAILABLE` |
+
+(1.4) 압축의 변위 채널 규칙(크로스헤드 기본 + 컴플라이언스 보정, `strain` 옵션)은 §13.3. 아래 표와 문단은 굽힘 전용이다.
 
 처짐계를 쓰면 응답의 `axis = deflection`이고 해석측 x 추출기는 매니페스트 `responses[].alt_axes.deflection`(보통 `nodout_rel_disp`: 시편 중앙 하면 노드 − 지지점 기준)을 쓴다. 매니페스트에 `alt_axes.deflection`이 없으면 400 `DISPLACEMENT_CHANNEL_UNAVAILABLE`.
 
@@ -135,6 +163,7 @@ SolverAdapter `capabilities().extractors`가 지원 이름을 선언한다. 출�
 | 적용 주체 | **엔진 정렬 1단계 (c)에서만** 적용(원점 정렬 전). `TestSpec.map_run`은 C를 `TestData.compliance_m_per_n`에 실어 전달만 하고 x를 바꾸지 않는다. 이중 적용 금지(계약 테스트 T6이 map_run 결과의 x가 원 채널과 같음을 검사). 해석측에는 적용하지 않음(지그 강체) |
 | C 없음 | 보정 없이 실행, 경고 `COMPLIANCE_MISSING`("E 신뢰도 낮음"), 결과 `metadata.compliance.applied=false` |
 | 처짐계 | 보정 생략, `compliance.applied=false`, `reason="deflectometer"` |
+| (1.4) 압축계·신율계(`strain` 채널) | 보정 생략, `compliance.applied=false`, `reason="compressometer"`(기준 길이 = 초기 높이) 또는 `"extensometer"`(기준 길이 = 요청 게이지 길이). §13.3 |
 | 장비 불일치 | 매니페스트 `compliance.instruments`가 있고 run의 `instrument`가 목록에 없으면 경고 `COMPLIANCE_INSTRUMENT_MISMATCH`(보정은 적용) |
 | 보정 후 검사 | 보정된 δ가 하중 구간에서 단조가 아니게 되면(C 과대) 경고 `COMPLIANCE_NONMONOTONIC` 후 1단계 (d) 규칙대로 처리 |
 
@@ -150,10 +179,18 @@ J_{r,i} = Σ_k w_k · e_{r,i,k}  +  λ_s · s_{r}                               
           λ_s = objective.shortfall_penalty
 
 스칼라 응답:  J_{r,i} = |s_sim − s_exp| / max(|s_exp|, objective.scalar_floor)
+  (1.4) scalar_baseline s₀가 있으면:
+              J_{r,i} = |s_sim − s_exp| / max(|s_exp − s₀|, objective.scalar_baseline_floor_rel·|s₀|, objective.scalar_floor)
+  (1.4) evaluate_at = final_x 이면 s_sim = 해석 이력 s(x)를 run r의 x_final,r에서 선형 보간한 값.
+        x_final,r = 시험 곡선의 1단계(d) 단조 하중 구간 마지막 점 x(컴플라이언스 보정·3단계 원점 이동 후, 4단계 절단 전).
+        해석이 x_final,r에 못 미치면 J_{r,i} = objective.failed_run_J(그 평가 penalized).
+  (1.4) 스칼라 응답은 s_exp가 있는 run만 평균에 넣는다(mean_r는 그 run들에 대해서만). 하나도 없으면 그 응답은 시험에서 빠진다(Σ_i w_i에서도 제외).
 
 시험 t:       J_t = Σ_i w_i · mean_r(J_{r,i}) / Σ_i w_i
 잡 전체:      J   = Σ_t W_t · J_t / Σ_t W_t          (W_t = tests[].weight)
 ```
+
+(1.4) 잔차 벡터(plugins.md §4.1 잔차 전달 규약·§9.3 진단)에서 스칼라 응답은 run마다 원소 1개: √(scale·w_i)·(s_sim − s_exp)/(위 J 식의 분모). 곡선 잔차 뒤, 같은 시험·run 순서로 붙인다. 요청 `tests[].region_weights`(api.md §4.2)가 있으면 그 시험의 w_k는 그것이 `window.region_weights`보다 우선한다.
 
 | 규칙 | 내용 | 설정 키(기본) |
 | --- | --- | --- |
@@ -165,6 +202,8 @@ J_{r,i} = Σ_k w_k · e_{r,i,k}  +  λ_s · s_{r}                               
 | 시간 초과 | 실패와 같음(부분 곡선 사용) | 요청 `budget.run_timeout_s`, 기본 `solver.run_timeout_s` |
 | 케이스 공유 | 같은 케이스(§9.1)의 run들은 하나의 해석 곡선과 각자 비교 | — |
 | 스칼라 하한 | 0 나눗셈 방지 | `objective.scalar_floor`(1e-12) |
+| (1.4) 스칼라 기준값 하한 | `scalar_baseline` 분모 하한(변화량이 거의 0인 run에서 J 폭주 방지) | `objective.scalar_baseline_floor_rel`(0.01) |
+| (1.4) 마찰 민감도 체크 | `elastic`과 `plastic` 사이 `friction_check` 단계(§8.4). μ 변수가 있는 시험만 | `engine.stages.friction_check.enabled`(true) |
 
 ### 8.1 explicit 재현 검사 (1차 옵션, 경고 전용)
 
@@ -209,6 +248,54 @@ J_reg   = Σ_slots Σ_i r_reg,i²
 - 계산 주체: MaterialModel `regularization_residuals(θ_local)`([plugins.md §4.3](plugins.md)). 엔진은 plastic·joint 단계 목적에만 더하고 elastic 단계에는 더하지 않는다.
 - 적용값은 해석된 옵션(`material_model.options.smoothing_weight`)에 기록되어 `input_hash`(설정·요청 경유)에 반영되고, 결과 `regularization`([result.md §2](result.md))에 남는다.
 
+### 8.4 마찰 μ 민감도 체크 `friction_check` (1.4)
+
+근거: plan 「압축 잡은 시작 시 μ 민감도 체크(μ = 0, 0.3 각 1회)를 자동 수행하고, 소성 구간 하중 차이가 작으면 μ를 고정」, decisions 2026-10-24(μ 기본 식별).
+
+| 항목 | 규칙 | 설정 키(기본) |
+| --- | --- | --- |
+| 대상 | 자기 μ 변수(`_test.{key}.mu`, §13.5)가 θ에 있는 시험 t마다. `friction.mode=fixed`이거나 `share_with`로 다른 시험 μ를 쓰는 시험은 대상 아님(공유 묶음은 리더 시험 하나로 체크하되 묶음 전 시험 케이스를 함께 해석) | `engine.stages.friction_check.enabled`(true). false면 체크 없이 식별 유지 |
+| 위치 | `elastic` 직후, `plastic` 전. phase·history `stage = friction_check` | — |
+| 재료 | identify 슬롯: E = elastic 단계 추정 E₁, 소성 변수 = plastic 단계 초기점(§13.10 직접 환산 힌트 → MaterialModel `initial_guess`). 탄소성 카드 전체(탄성 전용 카드 아님) | — |
+| 해석 | μ ∈ `testspec.compression.mu_check_values` = {μ_lo, μ_hi} 각 1회. μ_hi가 μ 변수 상한을 넘으면 상한으로 자른다. 그 시험(공유 묶음이면 묶음)의 케이스만 해석한다. 1회 = history 평가 1건 | `testspec.compression.mu_check_values`([0.0, 0.3]) |
+| 예산 | **`budget.max_evaluations`에 포함**, 잡 시작 시 2·(대상 시험 수)를 joint와 함께 예약(plastic 상한 = N − elastic 사용 수 − joint 예약 − friction_check 예약). 예약 후 plastic 몫 < 2이면 체크 생략 | — |
+| 지표 | d_t = mean_r [ ‖F_sim(μ_hi) − F_sim(μ_lo)‖₂,Ω2,r / ‖F_exp‖₂,Ω2,r ] (Ω2 = 시험측 소성 구간 격자, 해석 범위 밖 격자점 제외, 범위가 서로 다르면 공통 부분). 배럴링 스칼라 응답(§13.6)이 있으면 d_b = mean_r |D(μ_hi) − D(μ_lo)| / max(|D_exp − D₀|, `objective.scalar_baseline_floor_rel`·D₀)도 계산 | — |
+| 판정 | max(d_t, d_b) ≤ `mu_sensitivity_tol` → μ 고정(값 = 요청 `friction.initial`, 없으면 `testspec.compression.mu_initial`), 경고 `FRICTION_CHECK_FIXED`. 초과 → 식별 유지(plastic·joint 단계 변수) | `testspec.compression.mu_sensitivity_tol`(0.01) — **G3 확인 항목 G3-7** |
+| 생략 | Ω2 = ∅(탄성 전용·`split: none`), 체크 해석 중 하나라도 곡선 없음(실패), 예산 부족 → 체크 생략. Ω2 = ∅이면 μ 고정(값 규칙 같음 — 탄성 구간에서 μ와 E는 비식별), 그 밖에는 식별 유지. 경고 `FRICTION_CHECK_SKIPPED`(`context.reason`: `no_plastic_region` \| `run_failed` \| `budget`) | — |
+| 기록 | 결과 `metadata.tests[].friction.check`(result.md §4.1): `{mu_values, d_force, d_barrel, tol, decision: "identify"\|"fixed_insensitive"\|"skipped", reason}` | — |
+| 재현성 | 판정 입력이 모두 결정적이므로 같은 input_hash → 같은 판정 | — |
+
+### 8.5 다중 시험 동시 피팅 규칙 (1.4 확정)
+
+같은 재료의 굽힘 + 압축(또는 같은 시험 종류의 다른 구성)을 한 잡에서 피팅할 때의 규칙. 1차 결합식(§8 J = Σ W_t J_t / Σ W_t)을 그대로 쓰고 아래를 확정한다.
+
+| 항목 | 규칙 | 설정 키(기본) |
+| --- | --- | --- |
+| 슬롯 공유 | 같은 `slot` 이름 = 같은 재료 θ(`"{slot}.{param}"`). 요청 슬롯은 모든 시험 레시피 매니페스트에 있어야 한다(api.md §4.3 기존 규칙). 다른 재료는 다른 슬롯 이름 | — |
+| 결합 가중 | W_t = `tests[].weight`(기본 1.0). 각 J_t는 이미 시험 곡선 노름으로 정규화돼 있어 시험 종류 간 단위가 같다. 권장: 컴플라이언스 미교정(`COMPLIANCE_MISSING`) 압축 시험은 탄성 구간 가중을 낮춘다 — `tests[].region_weights: {elastic: 0, plastic: 1}`(E는 굽힘·처짐계·압축계 시험이 정함). 자동으로 바꾸지는 않는다 | — |
+| 잔차 결합(lsq) | 1.1 잔차 규약(plugins.md §4.1)의 scale(그 run·응답의 결합 가중: W_t, w_i, run 평균을 반영)을 시험 종류와 무관하게 그대로 쓴다. 스칼라 잔차도 같은 scale(§8 끝 문단) | — |
+| 단계 | elastic(모든 시험) → friction_check(μ 시험만, §8.4) → plastic(모든 시험, μ 포함) → joint(모든 시험, E + 소성 + μ). 평가 1회 = 모든 시험의 모든 케이스 해석 1회(friction_check만 예외) | — |
+| 비재료 변수 | μ는 시험별(`_test.{key}.mu`). 같은 압판·윤활 조건의 압축 시험끼리는 `friction.share_with`로 하나의 μ를 공유할 수 있다(종횡비가 다른 두 시험의 μ 공유는 μ–경화 분리에 유리) | — |
+| 유효 범위 | 슬롯별 εp_valid = 기여 시험별 최대값 중 최대(result.md §3.2 기존 규칙). 결과 `valid_range.test_keys`에 기여 시험 | — |
+| 식별성 | 사전 점검 n_cfg는 시험 종류가 다르면 다른 구성으로 센다(§9.2). 사후 진단은 결합 잔차 기준 | — |
+| 변형률속도 | 시험별 ε̇_ref 중앙값의 최대/최소 비 > `engine.multi_test.rate_ratio_warn`이면 경고 `REFERENCE_RATE_SPREAD`(속도 무관 가정 위배 가능 — 피팅은 진행) | `engine.multi_test.rate_ratio_warn`(10.0) |
+| 시험 온도 | run 조건 `temperature`의 시험 간 중앙값 차 > `engine.multi_test.temperature_tol_k`이면 경고 `TEST_CONDITION_MISMATCH` | `engine.multi_test.temperature_tol_k`(5.0) |
+| 하중 모드 | 결과 `equivalence.load_mode`는 시험별 목록(result.md §4.7 기존 규칙) | — |
+| 솔버 | 잡의 `solver` 하나가 모든 시험 케이스를 실행한다. 레시피 모델 차원(3d·axisym)을 솔버가 지원하지 않으면 400 `SOLVER_MODEL_UNSUPPORTED`. 대리모델 G2 결합 검증은 `surrogate_compression`(굽힘 케이스는 `surrogate_beam` 해석 모듈 재사용, plugins.md §4.2.1) | — |
+
+### 8.6 모드 B 탄소성 (1.4, 2차에서 해제)
+
+1.3까지 400 `MODE_B_PLASTIC_UNSUPPORTED`로 막던 「모드 B identify 슬롯의 plastic 변수」를 허용한다(api.md §4.3). 규칙:
+
+| 항목 | 규칙 | 설정 키(기본) |
+| --- | --- | --- |
+| 슬롯 수 | plastic 변수가 있는 identify 슬롯 수 k_p ≤ `material.mode_b.max_plastic_slots`. 초과 400 `MODE_B_PLASTIC_SLOTS_EXCEEDED` | `material.mode_b.max_plastic_slots`(2) |
+| 사전 점검 | 탄성 규칙(n_E > n_cfg)에 더해 k_p > n_cfg이면 같은 처리(`identifiability.precheck_mode`: reject → 400 `IDENTIFIABILITY_UNDERDETERMINED`, warn → 경고). 소성 데이터 점검(§9.2 둘째 줄)은 슬롯 합계 변수로 | — |
+| 단계 | R3·R8 그대로: plastic 단계 = 모든 identify 슬롯의 plastic 변수 + 비재료 변수 동시. joint는 슬롯마다 E 범위 ±`e_bound_rel` | — |
+| 정칙화 | `mat024_table` 슬롯마다 독립(§8.3) | — |
+| 결과 | 슬롯별 `valid_range`(추출기 `field_max per slot`), 슬롯별 테이블. 불확도 `E_scaled`는 모드 B에서 null(result.md §4.4 기존) | — |
+| 권장 구성 | 굽힘(stack z) + 굽힘(stack y) + 압축처럼 하중 경로가 다른 시험 2개 이상. 단일 시험 2슬롯 탄소성은 사전 점검에서 거절 | — |
+
 ## 9. 케이스·식별성
 
 ### 9.1 시뮬레이션 케이스
@@ -221,6 +308,8 @@ J_reg   = Σ_slots Σ_i r_reg,i²
 | --- | --- | --- |
 | 탄성 변수 대 시험 구성 수 | n_E = identify 슬롯 E 변수 수, n_cfg = 서로 다른 시험 구성 수(레시피·노출 파라미터·형상·`stack_axis` 해시가 다른 `tests[]` 원소 수). n_E > n_cfg | `identifiability.precheck_mode`=`reject`(기본) → 400 `IDENTIFIABILITY_UNDERDETERMINED`; `warn` → 경고 |
 | 소성 변수 대 데이터 | n_p > (Σ 모든 run의 Ω2 격자점) / `identifiability.min_points_per_param`(5) | 경고 `IDENTIFIABILITY_LOW_DATA` |
+| (1.4) 소성 슬롯 대 시험 구성 수 | 모드 B: k_p(plastic 변수가 있는 identify 슬롯 수) > n_cfg (§8.6). n_cfg 계산 시 `test_type`이 다르면 다른 구성 | 첫 줄과 같은 처리(`precheck_mode`) |
+| (1.4) μ 변수 | n_p에 μ(비재료 plastic 단계 변수)를 포함한다 | — |
 
 ### 9.3 사후 진단(`phase=diagnostics`)
 
@@ -232,6 +321,7 @@ J_reg   = Σ_slots Σ_i r_reg,i²
 | 상관 | cov = σ²(SᵀS)⁻¹, σ² = ‖r‖²/(n_res − n_p). 상관행렬 = cov_{ij}/√(cov_ii cov_jj). 상대 표준편차 = √cov_jj. **이 상대 표준편차는 하한 추정이다**: 격자점 잔차를 독립으로 가정하지만 같은 곡선의 이웃 격자점은 강하게 상관돼 실제 자유도가 n_res보다 훨씬 작다. 결과에 `relative_stdev_is_lower_bound: true`로 표기. 상관행렬·민감도·조건수(σ²와 무관)는 그대로 유효 | — |
 | (1.1) 계수 비유일 | 계수 모드(`mat024_coeff`)에서 경화식 계수 간 \|corr\|가 높아도 그 자체는 실패가 아니다. 결과 판정·불확도는 테이블 기준(result.md §2) | — |
 | 플래그 | \|corr\| > `corr_threshold` → `HIGH_CORRELATION`(민감도 낮은 쪽 고정 권고). ‖S_j‖ < `min_sensitivity` → `INSENSITIVE_PARAM`(고정 권고). cond(SᵀS) > `max_condition` → `ILL_CONDITIONED` | `corr_threshold`(0.95), `min_sensitivity`(1e-3), `max_condition`(1e8) |
+| (1.4) μ–경화 상관 | μ 변수와 같은 단계의 재료 소성 변수 중 하나라도 \|corr\| > `identifiability.friction_corr_threshold`이면 `FRICTION_HARDENING_CORRELATION`(`HIGH_CORRELATION`과 별도로 기록). 권고(`recommendations[].action`): `add_barrel_diameter`(배럴링 지름 입력), `add_aspect_ratio`(종횡비가 다른 압축 시험 추가 + `share_with`), `fix_friction`(윤활·문헌 μ로 고정). 사후 진단에서만 판정(사전 점검 없음) | `identifiability.friction_corr_threshold`(0.9) |
 
 결과 형식은 [result.md §4.5](result.md).
 
@@ -275,7 +365,7 @@ J_reg   = Σ_slots Σ_i r_reg,i²
 
 `reference_points()`: `midspan_bottom` = {x: 0, y: 0(대칭이면 대칭면), z: "min"} — 처짐계 대응 노드. 처짐계 기준점 `support_top`(지지 롤러 강체 노드)은 지그 생성기가 제공.
 
-`param_space()`(비재료 파라미터, [plugins.md §3 R9](plugins.md)): 1차 bending은 빈 공간. 2차 `compression`은 `mu`(→ 레시피 `fric`), n차 고속은 `time_shift`(→ 정렬 3단계)를 낸다.
+`param_space()`(비재료 파라미터, [plugins.md §3 R9](plugins.md)): 1차 bending은 빈 공간. 2차 `compression`은 `mu`(→ 레시피 `fric`, 1.4 §13.5), n차 고속은 `time_shift`(→ 정렬 3단계)를 낸다.
 
 ### 10.4 엔진 파라미터 `engine_params()` (예약 `mo_*`, SI → 덱 단위 변환은 어댑터)
 
@@ -311,7 +401,7 @@ J_reg   = Σ_slots Σ_i r_reg,i²
 
 | 단계 | TestSpec | 추가될 것 | 기존 계약에 미치는 영향 |
 | --- | --- | --- | --- |
-| 2차 | `compression` (MatNexus `compression`) | 치수 키 `height`, `diameter`, `width`, `thickness`(MatNexus 「압축」 칸); SW 정의 키 `top_diameter`, `bottom_diameter`(원뿔대); 형상 `cylinder`, `frustum`, `axisym`; 스칼라 응답 `barrel_diameter`(추출기 `nodout_radial_max`); 마찰 식별 단계 `friction`(시작 시 μ=0, 0.3 민감도 체크, `testspec.compression.mu_sensitivity_tol`); 변형 채널 `strain`(압축계) | enum 값·선택 필드 추가뿐(MINOR) |
+| 2차 | `compression` (MatNexus `compression`) | **(1.4) §13에서 구현 계약으로 승격.** 치수 키 `height`, `diameter`, `width`, `thickness`(MatNexus 「압축」 칸); SW 정의 키 `top_diameter`, `bottom_diameter`(원뿔대); 형상 `cylinder`, `frustum`(축대칭 2D — `axisym`은 메셔 이름이 아니라 토폴로지 `quad4_axisym`으로 흡수); 스칼라 응답 `barrel_diameter`(추출기 `nodout_radial_max`); 마찰 민감도 체크는 Stage 확장값 `friction`이 아니라 별도 phase `friction_check`(§8.4)로, μ 변수의 Stage 태그는 `plastic`; 변형 채널 `strain`(압축계·신율계) | enum 값·선택 필드 추가뿐(MINOR) |
 | 2차 | `bending` 4점 | `load_span` 허용, 레시피 jig 생성기 `jig.bending4p_rollers` | `TEST_VARIANT_UNSUPPORTED` 해제 |
 | n차 | `*_dynamic`(고속) | `axis=time`, 필터 `cfc`, `time_shift` 보조 변수, `analysis_mode=dynamic`(공칭 변형률속도 > `testspec.dynamic.rate_threshold_1_s`이면 explicit), 질량 스케일링 금지(`glstat_ratio` ≤ `solver.explicit.max_ke_ratio`), 경계조건 초기속도·질량(`mo_v0`, `mo_mass` 예약), 유사도 옵션 `objective.similarity: l2 | iso18571`, 재료 단계 `rate`(Cowper–Symonds `C`,`p` 또는 속도별 테이블) → `rate_table` 블록 | 모두 추가 |
 | n차 | `generic` | 사용자 지그 덱(레시피 고정형)과 응답 정의만으로 실행. 매핑은 레시피 매니페스트 `test_type` + `responses` | 없음 |
@@ -332,6 +422,185 @@ n차 고속 TestSpec은 같은 `reference_strain_rate()`로 시험별 ε̇를 �
 | T-8 | explicit 재현 검사 기본값(ELFORM 1, IHQ 6, QM 0.1, 0.5 m/s, KE/IE 0.05, 구간 오차·피크 5%)은 초기값. 낙하 모델 설정과 맞춰 조정 | 가정 |
 | T-9 | 기준 변형률속도 bending 식 6hV/L², V는 test_speed 우선 | 가정 |
 | U-1 | 성공 기준 오차 임계값 미정 — 결과의 `metadata.residuals`로 판정 가능하도록만 계약 | 미결 |
+| T-10 | (1.4) 압축 μ는 Coulomb 상수 마찰(정·동마찰 같음, 압판–시편 접촉 한 쌍당 1개)로 본다. 레시피 접촉 카드는 FS = FD = `&fric`, DC = 0 — **G3 확인 항목 G3-13** | 가정 |
+| T-11 | (1.4) μ 민감도 체크 판정 임계 1%(`mu_sensitivity_tol`)와 체크 값 {0, 0.3}은 plan 값·초기값. LS-DYNA 원기둥(h/D 0.5–2)에서 판정과 식별 결과(테이블 오차)를 대조해 조정 — G3-7 | 가정 |
+| T-12 | (1.4) 압축 토우 맞춤은 `max_slope`(가장 가파른 처음 직선 구간). 창 2%·대역 0.9는 초기값 — G3-8, 실시험 G4에서 재조정 | 가정 |
+| T-13 | (1.4) 비교 구간 상한을 공칭 압축 변형률 `max_nominal_strain`(0.6)으로 자른다 — 마찰이 큰 대변형에서 모서리 접힘·implicit 수렴 실패를 피하기 위함 — G3-9 | 가정 |
+| T-14 | (1.4) 배럴링 지름은 시험 후(제하 후) 측정값을 최종 변위 시점 해석값과 비교한다(반경 방향 탄성 회복 ν·σ/E·D는 무시) | 가정 |
+| T-15 | (1.4) 압축 ε̇_ref = V/h₀(공칭). 진변형률속도는 V/h로 시험 중 증가하나 기록은 공칭 하나로 한다 | 가정 |
+| T-16 | (1.4) 다중 시험 결합 가중 W_t 기본 1.0(자동 조정 없음), 배럴링 응답 가중 0.5 — G3-10 | 가정 |
+
+## 13. 압축 TestSpec `compression` (2차, 1.4)
+
+`name = "compression"`, `matnexus_test_type_keys = ("compression",)`, `load_mode = "uniaxial_compression"`, `analysis_mode() = "quasi_static"`(implicit 우선, 레시피 fallback explicit). 소유 Impl-Optim(`testspecs/compression.py`).
+
+### 13.1 데이터 매핑 (MatNexus v1.352.0 기준)
+
+| MatNexus | 내부 | 규칙 |
+| --- | --- | --- |
+| `test_type_key = compression`(CMP) | `test_type = compression` | |
+| 채널 `force` [N] (필수) | y | 부호 정규화 §13.3 |
+| 채널 `displacement` [m] (크로스헤드, 선택) | x 후보 | §13.3 |
+| 채널 `strain` [1] (압축계·신율계, 선택) | x 후보, x = ε·L_b | §13.3 |
+| 채널 `time` [s] (선택) | ε̇_ref 추정 | §13.11 |
+| 시편 분류 「압축」 치수 `height` | 형상 `height`(초기 높이 h₀, 하중 방향) | 모든 kind 필수(stp 제외) |
+| `diameter` | `cylinder.diameter` | cylinder 필수 |
+| `width`, `thickness`(하중면 가로·세로) | `box`·`layered_box`의 `width`, `thickness` | box·layered_box 필수 |
+| — (**MatNexus 키 없음**) | `frustum.top_diameter`, `frustum.bottom_diameter` | 요청 `geometry.top_diameter`·`bottom_diameter`로만 받는다(api.md §4.4). MatNexus 협의 R5([matnexus-integration.md](../matnexus-integration.md)) |
+| — (**MatNexus 키 없음**) | STP 형상 | 요청 `geometry.file_id`(api.md §4.1·§4.4). R5 |
+| `SpecimenSizesOut.cross_section`(rectangle·circle·tube·ring·manual) | 요청 `geometry.kind = auto` 판별 | circle → cylinder, rectangle → box. 그 밖·없음은 치수로 판별(diameter만 → cylinder, width+thickness만 → box), 둘 다·둘 다 없음 → 400 `GEOMETRY_KIND_AMBIGUOUS` |
+| `SpecimenSizesOut.area` | 면적 대조 | 형상 단면적(cylinder πD²/4, box W·T)과 상대차 > `testspec.compression.area_check_rel_tol`(0.02) → 경고 `DIMENSION_AREA_MISMATCH`(값은 형상 치수 사용) |
+| `TestRunDetailOut.curve_origin`(measured·digitized·deck_restored·synthetic) | `RunRecord.specimen_meta.curve_origin` | `measured`가 아니면 경고 `RUN_CURVE_NOT_MEASURED`(모든 TestSpec 공통, 엔진이 기록. MatNexus와 같이 막지 않음) |
+| 조건 `temperature`, `test_speed`, `testing_group` | 결과 메타 기록, `test_speed` → ε̇_ref | |
+| `instrument` | 컴플라이언스 장비 대조 | §7 |
+| 요청 `tests[].run_scalars` / InlineRun `scalars`의 `barrel_diameter` [m] | `RunRecord.scalars["barrel_diameter"]` | MatNexus에 없음(SW 정의). §13.6 |
+
+`required_channels() = (("force",), ("displacement", "strain"))`, `required_dimensions() = ("height",)`(kind별 추가 필수 치수는 `validate`가 검사, 누락 `SPECIMEN_DIMENSION_MISSING`).
+
+치수 결정 `geometry_dimensions(kind, run, geometry_input, params_si)`(plugins.md §4.5, 1.4): 요청 `geometry` 값 > `RunRecord.specimen_dimensions`(Backend 정규화, `matnexus.dimension_source`에 따름 — api.md §4.5.1). 반환 키: cylinder `{height, diameter}`, frustum `{height, top_diameter, bottom_diameter}`, box·layered_box `{height, width, thickness}`, stp `{}`. 케이스 묶음(§9.1)은 이 반환값 + 노출 파라미터로 비교한다.
+
+### 13.2 허용 형상과 모델 축소
+
+`allowed_geometries() = ("cylinder", "frustum", "box", "layered_box", "stp")`. 요청 `kind = auto`는 §13.1로 이 중 하나로 확정된 뒤 검증한다.
+
+| kind | 치수 | 모델 | 시편 요소 | 대칭(매니페스트 `symmetry.type`) | 근거 |
+| --- | --- | --- | --- | --- | --- |
+| `cylinder` | height, diameter | 축대칭 2D, 전 높이 | `quad4_axisym`(`*ELEMENT_SHELL`, `*SECTION_SHELL` ELFORM 15 기본·14 허용) | `axisym` | plan 「축대칭 2D 모델: 원기둥·원뿔대」. 3D 대비 요소 수 1–2자릿수 감소 |
+| `frustum` | height, top_diameter < bottom_diameter | 같음 | 같음 | `axisym` | 같음. 높이 중앙면 대칭이 없어 전 높이 |
+| `box` | height, width, thickness | 3D, 1/8 | `hex8` | `eighth`(x0·y0·z0, z0 = 높이 중앙면) — `quarter`·`none` 레시피도 허용 | 사용자 결정 1/8 대칭. 상·하 압판 마찰이 같으면 높이 중앙면이 대칭면(하판 고정·상판 이동은 강체 이동만 다름) — G3-11 |
+| `layered_box` | height, width, thickness + layers | 3D | `hex8` | `quarter` 또는 `none`. `eighth`는 대칭면에 수직인 적층이 대칭(층 목록이 회문: 슬롯·두께)일 때만, 아니면 400 `GEOMETRY_SYMMETRY_INCOMPATIBLE` | 모드 B 등가(IC PKG 적층) |
+| `stp` | 파일 | 3D | `tet10`(`specimen.element.stp_topology`) | `none`(기존 `SYMMETRY_IGNORED_STP` 규칙) | plan STP 사면체 |
+
+**축대칭 요소 정식화 선택(G3 확인 항목 G3-1)**: LS-DYNA 2D 고체 중 축대칭은 `*SECTION_SHELL` ELFORM 14(면적 가중)와 15(체적 가중)이며 둘 다 y축이 대칭축, x가 반경이다. 기본은 **ELFORM 15**로 한다. 근거: ① 체적 가중은 표준 Galerkin 축대칭 정식화로 일반 FE 코드와 같아 implicit 강성행렬이 대칭이고 압판 반력의 전역 평형이 정확하다(본 SW의 응답이 반력이다). ② 축(r=0)에 닿는 요소를 포함하는 원기둥 전 단면 메시에서 쓰는 것을 전제로 한다. ③ 1점 적분이라 소성 비압축 유동에서 체적 잠김이 없다(대신 hourglass 제어 필요 — G3-4). 14는 explicit 대변형에서 축 근처 안정성이 이유로 쓰이는 선택지로 허용만 한다. 확정 기준: 탄성 원기둥(h/D = 1)의 ELFORM 14·15 축대칭과 3D hex8(1/8) 기준 해의 초기 기울기 차 ≤1%, μ = 0.1·공칭 변형률 0.3에서 하중 차 ≤2%, implicit 정상 종료. 미달이면 기본값을 바꾸는 MINOR 개정.
+
+**형상 검증 수치**:
+
+| 검사 | 규칙 | 설정 키(기본) | 코드 |
+| --- | --- | --- | --- |
+| 종횡비 하한 | h/D(cylinder), h/D_bottom(frustum), h/min(W, T)(box·layered_box) < 하한 | `testspec.compression.min_aspect_ratio`(0.2) | `GEOMETRY_DIMENSION_INVALID` |
+| 좌굴 위험 | 같은 종횡비 > 상한 — implicit 정적 해는 좌굴 분기를 놓칠 수 있음 | `testspec.compression.buckling_aspect_ratio`(2.5) | 경고 `COMPRESSION_BUCKLING_RISK` |
+| 원뿔대 | top_diameter < bottom_diameter(같으면 cylinder를 쓸 것), 반각 atan((D_b − D_t)/(2h)) ≤ 상한 — G3-12 | `testspec.compression.frustum_max_half_angle_deg`(30) | `GEOMETRY_DIMENSION_INVALID` |
+| 치수 키 | box에 `total_length`(굽힘 키), cylinder·frustum에 `dimensions` 객체 | — | `GEOMETRY_DIMENSION_INVALID` / `SCHEMA_INVALID` |
+| 레시피 모델 차원 | 축대칭 레시피(`specimen.element.topology = quad4_axisym`)에 box·layered_box·stp, 3D 레시피에 cylinder·frustum | — | `GEOMETRY_KIND_NOT_ALLOWED`(매니페스트 `specimen.geometry_kinds` 밖과 같은 처리) |
+
+### 13.3 변위 채널 선택과 부호 정규화
+
+| `displacement_channel` | 규칙 |
+| --- | --- |
+| `auto` (기본) | **크로스헤드(`displacement`) 기본 + 컴플라이언스 보정**(굽힘과 같은 원칙, decisions 2026-11-08). `testspec.compression.prefer_strain`(기본 false)을 켜고 `strain` 채널이 있을 때만 `strain`. `displacement`가 없고 `strain`만 있으면 `strain`(경고 없음) |
+| `displacement` | 크로스헤드, §7 보정 적용 |
+| `strain` | (1.4) `strain` 채널. 보정 생략. x = ε·L_b. L_b = 요청 `tests[].extensometer.gauge_length`가 있으면 그 값(`displacement_source = "extensometer"`, 시편에 물린 신율계), 없으면 h₀(`"compressometer"`, 압판 간 변위 ÷ 초기 높이 — MatNexus `compression.engineering`의 「크로스헤드 변위 ÷ 초기 높이」와 같은 정의). 채널 없으면 400 `DISPLACEMENT_CHANNEL_UNAVAILABLE` |
+| `deflection` | 압축 채널에 없음 → 400 `DISPLACEMENT_CHANNEL_UNAVAILABLE` |
+
+해석측 x 추출기: 크로스헤드 → 매니페스트 `responses[].extractor.x`(상판 `platen_top_ref`), 압축계 → `alt_axes.strain_platen`(없으면 `extractor.x` — 압판이 강체라 같은 양), 신율계 → `alt_axes.strain_gauge`(없으면 400 `DISPLACEMENT_CHANNEL_UNAVAILABLE`). 응답 `axis`: 크로스헤드 `displacement`, 그 밖 `strain`.
+
+게이지 길이 검사: 0 < L_g < h₀ 아니면 400 `EXTENSOMETER_INVALID`. `extensometer`를 주면 `auto`는 `strain` 채널을 고른다(채널이 없으면 `DISPLACEMENT_CHANNEL_UNAVAILABLE`). `extensometer`와 `displacement_channel = displacement`를 함께 주면 400 `EXTENSOMETER_INVALID`(의도 불일치).
+
+**부호 정규화(map_run)**: MatNexus `/curve`는 원 채널을 주므로 압축이 음수로 기록돼 있을 수 있다(MatNexus `compression.engineering`도 부호를 자동으로 뒤집는다). ① 힘: |min F| > |max F|이면 F ← −F(MatNexus `_flip_needed`와 같은 판정). ② x 채널: ①의 F ≥ 0.5·max F인 점들에서 median(x − x₀) < 0이면 x ← −x. 결과 `TestData.meta.sign_flipped = {"force": bool, "x": bool}`. 컴플라이언스는 여전히 적용하지 않는다(계약 T6: x = s·채널 또는 s·ε·L_b, 비트 동일).
+
+### 13.4 레시피·지그
+
+- 파라미터형 레시피, 지그 생성기 `jig.compression_platens`([recipe.md §4.5.1](recipe.md)): 강체 압판 2장(`eighth`는 상판 1장 — 하판 대신 z0 대칭면). 축대칭은 2D 강체 띠.
+- 노출 파라미터 `fric`(dimensionless) **필수**(정적 검사 `RECIPE_FRICTION_PARAM_MISSING`). 압판–시편 접촉 카드가 `&fric`을 참조한다(T-10).
+- 매니페스트 `symmetry.disp_scale`(eighth = 2), 축대칭 `symmetry.force_scale`(G3-2) — [recipe.md §4.2](recipe.md).
+
+### 13.5 마찰 μ — 비재료 파라미터 `_test.{key}.mu`
+
+| 요청 `friction`(시험별 `tests[].friction` > 최상위 `friction` > TestSpec 기본) | `param_space()` | `param_targets()` |
+| --- | --- | --- |
+| 생략(압축 기본) 또는 `mode = identify` | `ParamSpec(name="mu", unit="1", lower, upper, initial, scale="linear", stage="plastic")`. lower·upper = 요청값, 없으면 `testspec.compression.mu_bounds`([0.0, 0.5]). initial = 요청 `initial`, 없으면 `testspec.compression.mu_initial`(0.1) | `{"mu": "recipe:fric"}` |
+| `mode = fixed, value` (값이 있으면 고정 — decisions 2026-10-24) | 빈 공간. `fric` ← value | `{}` |
+| `share_with: <test_key>` | 빈 공간. 평가 시 엔진이 `fric` ← θ[`_test.{share_with}.mu`] | `{}` (엔진이 별칭 처리) |
+
+- Stage 태그를 `plastic`으로 두므로 μ는 elastic 단계에서 initial로 고정되고 plastic·joint 단계에서 식별된다(R3·§8.2 「비재료 변수 포함」 그대로). Stage 확장값 `friction`은 예약으로만 남긴다.
+- `share_with` 규칙: 대상은 같은 잡의 `compression` 시험이고 자신은 `share_with`가 없어야 한다(사슬 금지), 대상의 μ가 `identify`여야 하며 자기 자신을 가리키면 안 된다. 위반 400 `FRICTION_SHARE_INVALID`.
+- 시작 시 민감도 체크와 고정 규칙은 §8.4. 사후 μ–경화 상관 진단은 §9.3 `FRICTION_HARDENING_CORRELATION`.
+- 결과: `metadata.tests[].identified_params.mu`(R9), `metadata.tests[].friction`(result.md §4.1).
+
+### 13.6 배럴링 최대 지름 스칼라 응답 (선택, MatNexus 외 입력)
+
+| 항목 | 규칙 |
+| --- | --- |
+| 입력 | run별 `barrel_diameter` [m] = 시험 후 시편 최대 지름. MatNexus run은 `tests[].run_scalars: {run_id: {barrel_diameter}}`, inline run은 `InlineRun.scalars`(api.md §4.2·§4.5). 값 ≤ D₀ 또는 비유한 → 400 `SCALAR_INPUT_INVALID` |
+| 활성 조건 | kind = `cylinder`이고 하나 이상의 run에 값이 있을 때. 다른 kind에 값이 있으면 400 `SCALAR_RESPONSE_UNSUPPORTED`(box의 「지름」 정의가 없음, frustum은 1.4 범위 밖) |
+| 응답 | `response_key = barrel_diameter`, `kind = scalar`, `test_channel = barrel_diameter`, `extractor = {value: nodout_radial_max(node_set: {ref: outer_surface}, axis: y), x: 힘 응답의 x와 같은 추출기}`, `evaluate_at = final_x`, `scalar_baseline = D₀`, `weight = testspec.compression.barrel_weight` |
+| J | §8 스칼라 식(기준값 s₀ = D₀): \|D_sim − D_exp\| / max(\|D_exp − D₀\|, `objective.scalar_baseline_floor_rel`·D₀) — 지름 자체가 아니라 **팽창량**에 대한 상대오차 |
+| 가중 | `testspec.compression.barrel_weight`(0.5) — G3-10 |
+| 목적 | μ와 경화 계수의 상관을 줄인다(plan 방법론). 마찰 민감도 체크 지표에도 쓴다(§8.4) |
+
+### 13.7 응답 정의와 참조점
+
+| response_key | kind | test_channel | axis | extractor.y / value | extractor.x | weight | window |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `force_disp` | curve | `force` | `displacement` 또는 `strain`(§13.3) | `rcforc_resultant`(매니페스트 `contact_id` = 상판–시편 접촉, `component: z`(3D) / `y`(축대칭), `sign: -1`, `scale: symmetry`) | 크로스헤드: `nodout_disp`(`node.ref: platen_top_ref`, 같은 성분, `sign: -1`, `scale: symmetry`) / 압축계: `alt_axes.strain_platen` / 신율계: `alt_axes.strain_gauge` | 1.0 | `split: auto`, `toe_method: testspec.compression.toe_method` |
+| `barrel_diameter` | scalar | `barrel_diameter` | — | `nodout_radial_max` | `force_disp`의 x | `barrel_weight` | — |
+
+`reference_points(manifest, test_input=None)`(1.4 선택 인자):
+
+| 이름 | 종류 | 축대칭(x = r, y = 축) | 3D eighth(z0 = 중앙면) | 3D quarter·none |
+| --- | --- | --- | --- | --- |
+| `top_center` | 노드 | {x: 0, y: "max"} | {x: 0, y: 0, z: "max"} | 같음 |
+| `outer_surface` | 노드 세트(`kind: node_set`) | {x: "max"} (초기 옆면 노드 전부) | 1.4 미사용 | 미사용 |
+| `gauge_top` | 노드(신율계 요청 시) | {x: "max", y: h₀/2 + L_g/2} | {x: W/2, y: 0, z: L_g/2} | {x: W/2, y: 0, z: h₀/2 + L_g/2} |
+| `gauge_bottom` | 노드(신율계, eighth 제외) | {x: "max", y: h₀/2 − L_g/2} | — (중앙면 고정, `nodout_disp` + `scale: symmetry`) | {x: W/2, y: 0, z: h₀/2 − L_g/2} |
+
+`alt_axes` 기준 예(매니페스트가 정의): 압축계 — 축대칭·quarter·none `nodout_rel_disp`(`platen_top_ref` − `platen_bottom_ref`), eighth `nodout_disp`(`platen_top_ref`, `scale: symmetry`). 신율계 — `nodout_rel_disp`(`gauge_top` − `gauge_bottom`), eighth `nodout_disp`(`gauge_top`, `scale: symmetry`).
+
+### 13.8 압축 특유 정렬 규칙 (기존 8단계 재사용)
+
+| 단계 | 압축 규칙 | 설정 키(기본) |
+| --- | --- | --- |
+| 1 정규화 | 부호 정규화(§13.3)는 map_run에서 이미 끝남. 다회 하중(사이클) 곡선은 1(d) 규칙으로 **첫 단조 하중 구간**만 쓴다(MatNexus `compression.engineering` 기본은 마지막 사이클 — J2 처녀 재료 식별에는 첫 하중이 맞으므로 다르게 둔다) | — |
+| 3 초기 접촉 정렬 | 압판 안착·평행도 때문에 토우가 길고, F_peak가 항복 하중의 수 배라 `force_window`가 소성 구간에 걸린다 → 응답 `window.toe_method = testspec.compression.toe_method`(기본 `max_slope`, §5.2). 해석측도 같은 방법 | `testspec.compression.toe_method`(`max_slope`) |
+| 4 하중 끝 판정 | ① 파손 절단(`failure_cut`, 취성 재료의 하중 급락) 그대로. ② (1.4) 공칭 변형률 상한: X_u ← min(X_u, `max_nominal_strain`·L_b)(L_b: 크로스헤드·압축계 = h₀, 신율계 = L_g). 잘렸으면 경고 `COMPRESSION_STRAIN_LIMITED`. ③ 연성 재료는 피크가 곡선 끝이므로 파손 절단이 동작하지 않는 것이 정상 | `testspec.compression.max_nominal_strain`(0.6) — G3-9 |
+| 5 격자 | 그대로. 탄성 구간 점 수 보장(`elastic_min_points`)이 압축의 짧은 탄성 구간에서 특히 필요 | — |
+| 7 출력 간격 | 그대로(엔진 소관) | — |
+
+### 13.9 엔진 파라미터 `engine_params()`
+
+| 이름 | 값 | 단위(SI) |
+| --- | --- | --- |
+| `mo_dend` | X_d · (1 + `testspec.compression.overtravel_ratio`(0.05)) · g / `symmetry.disp_scale`. X_d = max(X_u, 배럴링 응답이 활성이면 max_r x_final,r). g = 1(크로스헤드·압축계), h₀/L_g(신율계: 균일 변형 가정의 압판 변위 환산, 부족분은 8단계 페널티) | m |
+| `mo_tend` | bending과 같은 규칙(`solver.implicit.t_end_s` / explicit은 mo_dend / `solver.explicit.loading_velocity_m_s`) | s |
+| `mo_htop` | `MeshResult.top_z_at_load_m`(상판 접촉면의 하중축 좌표. 축대칭은 y 좌표, eighth는 h₀/2) | m |
+| `mo_hbot` | `MeshResult.bottom_z_m`(하판 접촉면 또는 eighth의 중앙면 = 0) | m |
+
+### 13.10 초기값 `initial_hints()` (파라메트릭 형상만, STP는 빈 매핑)
+
+k₀ = 3단계 기울기(보정 후), F_e = F(x_e), A₀ = 초기 단면적(cylinder πD²/4, box W·T, layered_box W·T), L_b는 §13.3.
+
+| 키 | 식 | 비고 |
+| --- | --- | --- |
+| `E0` | k₀·L_b/A₀ (크로스헤드·압축계는 L_b = h₀). frustum: 4·h₀·k₀/(π·D_t·D_b)(원뿔대 직렬 강성 해석해) | 균일 압축·무마찰 |
+| `sigma_y0` | F_e/A₀(frustum은 작은 단면 π·D_t²/4 — 소성이 먼저 시작) | |
+| `eps_p_max0` | max(ln(h₀/(h₀ − X_u)) − sigma_y0/E0, `testspec.compression.min_eps_p0`(0.01)) (신율계는 ln(1 + X_u/L_g)) | frustum은 작은 단면 기준으로 (D_b/D_t)² 배 |
+| (1.4) `flow_eps_{k:02d}`, `flow_sig_{k:02d}` (k = 0..K−1) | **직접 환산 유동곡선**(plan 「원기둥 압축은 직접 환산값을 BO 초기점으로」): Ω2의 K = `testspec.compression.flow_hint_points`(16) 균일 점에서 체적 보존 σ = F·(h₀ − x)/(A₀·h₀), εp = ln(h₀/(h₀ − x)) − σ/E0. εp<0 점 제외, εp 엄격 증가·σ 비감소로 정리(누적 최대) | cylinder·box만(frustum·layered_box·stp는 생략). 마찰을 무시하므로 응력을 과대평가하는 초기값이다. 힌트 키를 모르는 MaterialModel은 무시(plugins.md §4.3 기존 규칙) |
+| (1.4) `mu0` | §13.5 initial | 비재료 변수 초기값 기록용 |
+
+### 13.11 기준 변형률속도 `reference_strain_rate()`
+
+| 항목 | compression 규칙 |
+| --- | --- |
+| 식 | ε̇_ref = V / h₀ [1/s] (`formula = "V/h"`, 공칭) — T-15 |
+| h₀ | `height`(stp는 하중축 바운딩 박스 높이 `top_z_at_load_m − bottom_z_m`, eighth는 그 2배) |
+| V | `test_speed` 우선(`condition.test_speed`), 없고 `time` 채널이 있고 `testspec.compression.rate_from_time_channel`(true)이면 하중 구간 dδ/dt 중앙값(`time_channel`, 크로스헤드 x 기준; strain 축이면 d(ε·h₀)/dt), 둘 다 없으면 None + 경고 `REFERENCE_RATE_UNKNOWN` |
+
+### 13.12 검증 규칙
+
+| 검사 | 코드 |
+| --- | --- |
+| 채널·치수 누락(force, displacement\|strain, kind별 치수) | `CHANNEL_MISSING`, `SPECIMEN_DIMENSION_MISSING` |
+| `deflection` 지정, 지정 채널 없음, 신율계 alt_axes 없음 | `DISPLACEMENT_CHANNEL_UNAVAILABLE` |
+| 형상 kind ∉ allowed, 레시피 모델 차원 불일치 | `GEOMETRY_KIND_NOT_ALLOWED` |
+| `kind = auto` 판별 불가 | `GEOMETRY_KIND_AMBIGUOUS` |
+| 치수 ≤ 0, 종횡비 하한, 원뿔대 규칙, 굽힘 키 혼입 | `GEOMETRY_DIMENSION_INVALID` |
+| 적층·대칭 비호환 | `GEOMETRY_SYMMETRY_INCOMPATIBLE` |
+| 게이지 길이 | `EXTENSOMETER_INVALID` |
+| μ 공유 | `FRICTION_SHARE_INVALID` |
+| 스칼라 입력 | `SCALAR_INPUT_INVALID`, `SCALAR_RESPONSE_UNSUPPORTED` |
+| 종횡비 상한 | 경고 `COMPRESSION_BUCKLING_RISK` |
+| 면적 대조 | 경고 `DIMENSION_AREA_MISMATCH` |
+| 곡선 검사 | 5단계 규칙 실패 코드(`CURVE_*`) |
 
 ## 변경 이력
 
@@ -343,3 +612,8 @@ n차 고속 TestSpec은 같은 `reference_strain_rate()`로 시험별 ε̇를 �
 | 1.1 → 1.2 | 2026-11-09 | §8 정칙화는 최적화 목적에만(J 정의 불변), §8.2 공동 재정밀화 단계, §8.3 인접 기울기 정칙화 |
 | 1.1 → 1.2 | 2026-11-09 | §9.3 사후 진단은 최종 채택 단계(joint) 기준 |
 | 1.2 → 1.3 | 2026-11-09 | T-1의 탄성 이탈 표기를 현재 기본값 1%(`elastic_dev_tol`=0.01)와 일치시킴(값 변경 없음) |
+| 1.3 → 1.4 | 2026-11-30 | §3 `axis: strain`, `ResponseWindow.toe_method`, `ResponseDef.evaluate_at`·`scalar_baseline`(선택 필드, 기본값은 1.3 동작) |
+| 1.3 → 1.4 | 2026-11-30 | §4 `nodout_disp`·`nodout_rel_disp`의 `scale: symmetry`(→ `symmetry.disp_scale`), `nodout_radial_max` 활성(시간 이력 + 최종 변위 보간), 압축 참조점 이름 |
+| 1.3 → 1.4 | 2026-11-30 | §5.2 `toe_method`(`force_window` 기본 = 1.3 규칙, `max_slope` 추가), §7 압축계·신율계 보정 생략 사유 |
+| 1.3 → 1.4 | 2026-11-30 | §8 스칼라 기준값·최종 변위 평가·스칼라 잔차, §8.4 μ 민감도 체크, §8.5 다중 시험 동시 피팅 확정, §8.6 모드 B 탄소성 해제 |
+| 1.3 → 1.4 | 2026-11-30 | §9.2 소성 슬롯 사전 점검, §9.3 `FRICTION_HARDENING_CORRELATION`, §11 compression 행 승격, §12 T-10–T-16, §13 압축 TestSpec 신설 |

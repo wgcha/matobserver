@@ -1,6 +1,7 @@
 # matobserver ↔ MatNexus 연동: 공유·요청·협의 사항
 
 작성 2026-11-09 · matobserver 계약 schema 1.2 기준 · MatNexus 참조 v1.302.0
+갱신 2026-11-30 · 계약 schema 1.4(2차 압축) · MatNexus 참조 v1.352.0 재조사(§8)
 
 ## 1. 요약
 
@@ -12,7 +13,7 @@ matobserver는 MatNexus의 직접 환산(F-δ → σ-ε)을 보완하는 재료 
 
 | 구분 | 항목 수 | 우선순위 |
 | --- | --- | --- |
-| 요청(MatNexus 측 제공·확인) | 5 | R1·R2는 1차 실시험(G4) 전 필요 |
+| 요청(MatNexus 측 제공·확인) | 6 | R1·R2는 1차 실시험(G4) 전 필요, R5·R6은 2차 |
 | 협의(양측 결정) | 7 | D1·D3은 결과 반입 설계 전 필요 |
 
 ## 2. 현재 연동 상태 (MatNexus 무수정)
@@ -88,7 +89,8 @@ matobserver가 그대로 쓰는 MatNexus 어휘:
 | R2 | **원본 해상도 곡선 접근**: `/source` 파일 제공 형식 확인 또는 다운샘플 없는 곡선 API | `/curve`는 5000점 상한이고 채널별 축약 결과가 달라, 채널을 맞추지 못하면 버려짐 | G4 전 |
 | R3 | **장비·지그 식별 정보**를 시험 조건에 기록(장비 ID, 지그 ID 또는 레시피 참조) | 크로스헤드 변위 보정용 컴플라이언스 C를 장비+지그 조합별로 연결하기 위해 | G4 전 |
 | R4 | **test_speed 필수 기록** | 기준 변형률속도 ε̇_ref 계산. 없으면 시간 채널로 추정 | G4 전 |
-| R5 | **압축 시편 치수 키 추가**: 원뿔대(윗면·밑면 지름), STP 형상 참조 | 2차(압축) 형상 지원 | 2차 착수 전 |
+| R5 | **압축 시편 치수 키 추가**: 원뿔대(윗면·밑면 지름), STP 형상 참조 | 2차(압축) 형상 지원. v1.352.0에도 키 없음 — matobserver 1.4는 요청 `geometry.top_diameter`·`bottom_diameter`·`file_id`로 받는다(계약 api.md §4.4, testspec.md §13.1). 키가 생기면 매핑만 추가(MINOR) | 2차 실시험(G4) 전 |
+| R6 | (1.4) **배럴링 최대 지름 기록 자리**: 압축 시험 후 측정값(시험 요약값 또는 조건) | μ와 경화 상관 감소(testspec.md §13.6). 지금은 요청 `run_scalars`로만 받음 | 2차 G4 전(선택) |
 
 ## 5. 협의 사항
 
@@ -114,3 +116,22 @@ matobserver가 그대로 쓰는 MatNexus 어휘:
 
 - matobserver: `docs/plan.md`, `docs/decisions.md`, `docs/contracts/`(api, result, testspec, recipe, plugins, module-boundaries)
 - MatNexus: `backend/openapi.json`, `backend/app/modules/tests/definitions.py`, `backend/app/modules/vocabulary/definitions.py`, `backend/matcore/export/dyna.py`, `docs/adr/0026-복합-물성-구성체와-시험법을-둔다.md`, ADR 0006·0007·0008·0020·0023·0038, `docs/[계획] MCP 서버.md`
+
+## 8. MatNexus v1.352.0 재조사 (2026-11-30, 2차 압축)
+
+v1.302.0 소스 기준선이 저장소에 없어(현재 사본은 v1.352.0 단일 커밋) **이전 조사 기록(이 문서 §2, 계약 1.3)과 대조**했다. 「변경 확인」은 소스의 날짜 주석으로 2026-11-09 이후 변경임이 확인된 것.
+
+| 항목 | v1.302 조사 기록 | v1.352.0 확인 | 판정 | matobserver 1.4 반영 |
+| --- | --- | --- | --- | --- |
+| `compression`(CMP) 채널 | force, displacement, deflection, strain, time(굽힘과 합친 목록) | force(필수), displacement(크로스헤드), strain(압축계), time — deflection 없음 | 같음(기록 명확화) | `required_channels`, `displacement_channel: strain`(testspec.md §13.3) |
+| `compression` 조건 | temperature, test_speed | temperature, test_speed, testing_group | 같음(testing_group 기록 누락) | 기록용 |
+| 압축 치수 키 | height, diameter, width, thickness | 같음(width·thickness = 하중면 가로·세로). 원뿔대·STP 키 없음 | 변경 없음 | R5 유지, 요청 입력 경로 |
+| 시편 단면 모양·단면적 | 기록 없음 | `SpecimenSizesOut.cross_section`(rectangle·circle·tube·ring·manual), `area`, `standard` | 기록 없음(도입 시점 미확인) | `kind: auto` 판별, 면적 대조 경고(api.md §4.5.1) |
+| 시험별 실측 치수 | 시편 `measured ?? nominal` | 실효 치수 우선순위 ① 그 시험 파일 값(`run.dimensions`) ② 시편 ③ 규격 공칭 ④ 재료 두께; `GET /api/test-runs/{id}/instrument-dimensions`의 `run_m`. 2026-11-15: 파일에 치수가 없으면 run 치수를 비움 | 일부 변경 확인 | `matnexus.dimension_source`(`specimen` 기본, `run_effective` 선택) — 기본값 사용자 결정 대기 |
+| `compression.engineering` | 처리 단계 존재만 기록 | 열 `compressive_strain`·`compressive_stress`(양수), 변형 `source` auto(strain 있으면 strain, 없으면 변위 ÷ h₀), 부호 자동 뒤집기, 접촉점 = 최대 하중 0.5% 문턱 직전 무하중점, 사이클 선택(기본 마지막) | 기록 없음 | matobserver는 원 채널(`/curve`)을 쓰고 같은 원칙으로 부호 정규화, 첫 하중 구간 사용(testspec.md §13.3·§13.8) |
+| `compression.toe_compensation`·`modulus` | 기록 없음 | 토우 순서 22·버전 2, 탄성률 버전 4(2026-11-14·15, ADR 0088) | 변경 확인 | 참고(압축 토우 `max_slope`의 근거) |
+| 곡선 출처 `curve_origin` | 없음 | measured·digitized·deck_restored·synthetic(2026-11-17, ADR 0096, 경고만) | 변경 확인 | 경고 `RUN_CURVE_NOT_MEASURED` |
+| `/api/test-runs/{id}/curve` | `x`, `y`, `max_points` ≤5000 | 같음 + `curve`(곡선 키, 없으면 첫 곡선), 기본 `max_points` 1200 | 추가(도입 시점 미확인) | 1.3 그대로(`max_points` 명시 5000, 첫 곡선) |
+| `TestRunDetailOut` | `channels`, `conditions`, `instrument`, `specimen_id`, `material_id`, `source_sha256` 사용 | 위 + `curves[]`, `curve_origin`, `summary`, `warnings` 등 | 추가 | `curve_origin`만 사용 |
+| 카드 블록(비-J2) | 기록 없음 | `hyperelastic`(압축 모드 초탄성 식 포함), `foam_curve`(MAT_057 공칭 표), `cohesive_zone`(G_c, T_max) | 기록 없음 | 비-J2 예약 블록 키(plugins.md §4.3.1) |
+| `openapi.json` `info.version` | — | `baseline`(릴리스 번호 없음 — 버전은 릴리스 커밋 v1.352.0으로 식별) | — | — |
