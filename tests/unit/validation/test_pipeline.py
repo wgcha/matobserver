@@ -316,13 +316,22 @@ def test_identify_slot_without_E_gets_placeholder_and_fixed_requires_E(active_en
     assert "FIXED_SLOT_REFERENCE_MISSING" in failed_codes(e, b)
 
 
-def test_mode_b_requires_fixed_plastic_params(active_env):
+def test_mode_b_plastic_identification_is_allowed_up_to_the_slot_limit(active_env):
+    """(1.4) 모드 B 탄소성 해제: MODE_B_PLASTIC_UNSUPPORTED 는 더 이상 나오지 않는다. 소성 변수 슬롯 수 > 상한이면 MODE_B_PLASTIC_SLOTS_EXCEEDED."""
     e = active_env
     base = {"slot": "body", "role": "identify", "material_model": "mat024", "reference": {"elastic": {"poisson_ratio": 0.3, "density": 2700.0}}}
-    assert "MODE_B_PLASTIC_UNSUPPORTED" in failed_codes(e, calibration_body(materials={"mode": "B", "slots": [base]}))
-    fixed_all = {**base, "params": {n: {"fixed_value": v} for n, v in (("K", 5.0e8), ("eps0", 0.002), ("n", 0.2))}}
-    v = validate(e, calibration_body(materials={"mode": "B", "slots": [fixed_all]}))  # 소성 변수를 모두 고정하면 통과
+    v = validate(e, calibration_body(materials={"mode": "B", "slots": [base]}))  # 소성 변수 1개 슬롯 <= 상한(2)
     assert v.snapshot["materials"]["mode"] == "B"
+    fixed_all = {**base, "params": {n: {"fixed_value": v_} for n, v_ in (("K", 5.0e8), ("eps0", 0.002), ("n", 0.2))}}
+    assert validate(e, calibration_body(materials={"mode": "B", "slots": [fixed_all]})).snapshot["materials"]["mode"] == "B"
+    limit = e.config.get("material.mode_b.max_plastic_slots")
+    many = [{**base, "slot": f"s{i}"} for i in range(limit + 1)]
+    codes = failed_codes(e, calibration_body(materials={"mode": "B", "slots": many}))
+    assert "MODE_B_PLASTIC_SLOTS_EXCEEDED" in codes and "MODE_B_PLASTIC_UNSUPPORTED" not in codes
+    # 소성 변수를 고정한 슬롯은 세지 않는다
+    ok = [{**fixed_all, "slot": "a"}, {**base, "slot": "b"}, {**base, "slot": "c"}]
+    assert "MODE_B_PLASTIC_SLOTS_EXCEEDED" not in failed_codes(e, calibration_body(materials={"mode": "B", "slots": ok}))
+    assert limit == 2
 
 
 def test_param_override_forms_and_fixed_value(active_env):

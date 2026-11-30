@@ -2,7 +2,9 @@
 rem matobserver developer clone update (docs/contracts/deploy.md section 1.13).
 rem For a git clone on a developer PC only. Installed PCs use update.bat in the install folder.
 rem ASCII only: the console code page may be cp949. activate.bat is not used.
-rem Exit codes: 0 ok, 31 git pull, 32 venv, 33 pip, 34 config missing or doctor FAIL.
+rem Exit codes: 0 ok, 31 git pull, 32 venv, 33 pip, 34 config missing, token creation failed or doctor FAIL.
+rem Auth tokens: if config\matobserver.yaml has no service or admin token, step 4 first creates them with
+rem "matobserver token new" in %USERPROFILE%\.matobserver\ and appends their sha256 to the config (existing content kept).
 setlocal EnableExtensions
 if /i not "%~1"=="--from-temp" (
   rem git pull may rewrite this file while it runs, so continue from a temporary copy.
@@ -41,19 +43,30 @@ if errorlevel 1 goto :pipfail
 ".venv\Scripts\python.exe" -m pip install -q -e ".[dev]"
 if errorlevel 1 goto :pipfail
 
-echo [4/4] matobserver doctor
 set "MATOBSERVER_CONFIG=%CD%\config\matobserver.yaml"
 if not exist "%MATOBSERVER_CONFIG%" (
   set "MO_RC=34"
   echo FAILED: config\matobserver.yaml not found. Copy config\matobserver.example.yaml to config\matobserver.yaml and edit it.
   goto :end
 )
+
+echo [4/4] matobserver doctor (auth tokens are created first if missing)
+".venv\Scripts\matobserver.exe" token new --if-missing --force --name dev-service --out "%USERPROFILE%\.matobserver\service.token" --config "%MATOBSERVER_CONFIG%"
+if errorlevel 1 goto :tokenfail
+".venv\Scripts\matobserver.exe" token new --if-missing --force --admin --name dev-admin --out "%USERPROFILE%\.matobserver\admin.token" --config "%MATOBSERVER_CONFIG%"
+if errorlevel 1 goto :tokenfail
+
 ".venv\Scripts\matobserver.exe" doctor --config "%MATOBSERVER_CONFIG%"
 set "MO_DOC=%ERRORLEVEL%"
 if %MO_DOC% GEQ 2 (
   set "MO_RC=34"
   echo FAILED: matobserver doctor reported FAIL, exit code %MO_DOC%. See the table above.
 )
+goto :end
+
+:tokenfail
+set "MO_RC=34"
+echo FAILED: could not create auth tokens. Check config\matobserver.yaml (auth section) and write access to %USERPROFILE%\.matobserver\
 goto :end
 
 :pipfail

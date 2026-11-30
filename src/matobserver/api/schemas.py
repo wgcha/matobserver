@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal, Union
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, field_validator, model_validator
 
 from .. import CONTRACT_SCHEMA_VERSION
 
@@ -41,6 +41,13 @@ class InlineRun(_Req):
     conditions: dict[StrictStr, Any] | None = None
     instrument: StrictStr | None = None
     specimen_ref: StrictStr | None = None
+    scalars: dict[StrictStr, Number] | None = None  # (1.4) run 스칼라 측정값(SI), 예: barrel_diameter
+    specimen_meta: "SpecimenMeta | None" = None  # (1.4) MatNexus 어휘 시편·곡선 메타
+
+
+class SpecimenMeta(_Req):
+    cross_section: StrictStr | None = None  # circle | rectangle | … (MatNexus 어휘, 열린 값)
+    curve_origin: Literal["measured", "digitized", "deck_restored", "synthetic"] | None = None
 
 
 class Layer(_Req):
@@ -67,7 +74,7 @@ class GeometryInput(_Req):
     file_id: StrictStr | None = None
     placement: Placement | None = None
     body_slots: list[BodySlot] | None = None
-    diameter: Number | None = None  # 2차 예약
+    diameter: Number | None = None  # (1.4) cylinder
     top_diameter: Number | None = None
     bottom_diameter: Number | None = None
     height: Number | None = None
@@ -76,6 +83,39 @@ class GeometryInput(_Req):
 class UserWindow(_Req):
     x_min: Number
     x_max: Number
+
+
+class Extensometer(_Req):
+    gauge_length: Number
+
+
+class ComplianceInput(_Req):
+    mode: Literal["recipe", "identify"]
+    lower: Number | None = None
+    upper: Number | None = None
+    initial: Number | None = None
+
+
+class RegionWeights(_Req):
+    elastic: Number = Field(ge=0)
+    plastic: Number = Field(ge=0)
+
+
+class FrictionInput(_Req):
+    """(1.4) `share_with` 이면 mode·값 필드는 쓰지 않는다(위반은 검증 단계의 400 FRICTION_SHARE_INVALID)."""
+
+    mode: Literal["fixed", "identify"] | None = None
+    value: Number | None = Field(default=None, ge=0)
+    lower: Number | None = None
+    upper: Number | None = None
+    initial: Number | None = None
+    share_with: StrictStr | None = Field(default=None, pattern=TEST_KEY_RE)
+
+    @model_validator(mode="after")
+    def _mode_required(self) -> "FrictionInput":
+        if self.mode is None and self.share_with is None:
+            raise ValueError("mode 가 필요합니다 (share_with 를 쓰지 않는 경우).")
+        return self
 
 
 class TestInput(_Req):
@@ -87,15 +127,27 @@ class TestInput(_Req):
     geometry: GeometryInput
     test_run_ids: list[StrictStr] | None = None
     inline_runs: list[InlineRun] | None = None
-    displacement_channel: Literal["auto", "displacement", "deflection"] = "auto"
+    displacement_channel: Literal["auto", "displacement", "deflection", "strain"] = "auto"
     recipe_params: dict[StrictStr, Number] | None = None
     user_window: UserWindow | None = None
     weight: Number = Field(default=1.0, gt=0)
+    friction: FrictionInput | None = None  # (1.4) 시험별 마찰(최상위보다 우선)
+    run_scalars: dict[StrictStr, dict[StrictStr, Number]] | None = None  # (1.4) {run_id: {key: SI 값}}
+    extensometer: Extensometer | None = None  # (1.4) 압축 strain 채널의 신율계
+    compliance: ComplianceInput | None = None  # (1.4)
+    region_weights: RegionWeights | None = None  # (1.4)
+
+    @field_validator("region_weights")
+    @classmethod
+    def _region_weights_not_both_zero(cls, rw: "RegionWeights | None") -> "RegionWeights | None":
+        if rw is not None and rw.elastic == 0 and rw.plastic == 0:
+            raise ValueError("region_weights 의 elastic 과 plastic 이 모두 0 일 수 없습니다.")
+        return rw
 
 
 #: 단일 시험 약식으로 최상위에 둘 수 있는 TestInput 필드 (test_key 제외: 약식은 자동 t1)
 SHORTHAND_FIELDS = ("test_type", "recipe", "geometry", "test_run_ids", "inline_runs", "displacement_channel",
-                    "recipe_params", "user_window", "weight")
+                    "recipe_params", "user_window", "weight", "run_scalars", "extensometer", "compliance", "region_weights")
 
 
 # ---------------------------------------------------------------------- 요청: 재료
@@ -145,13 +197,6 @@ class NamedOptions(_Req):
 
 
 PluginRef = Union[StrictStr, NamedOptions]
-
-
-class FrictionInput(_Req):
-    mode: Literal["fixed", "identify"]
-    value: Number | None = Field(default=None, ge=0)
-    lower: Number | None = None
-    upper: Number | None = None
 
 
 class BudgetInput(_Req):

@@ -1,0 +1,50 @@
+{
+ "standard": "ISO 604",
+ "cross_section": "circle",
+ "cross_section_label": "원형",
+ "area": 0.00011309733552923255,
+ "area_problem": null,
+ "fields": [
+  {
+   "key": "height",
+   "dimension": "length",
+   "label": "높이",
+   "measured": null,
+   "nominal": 0.018,
+   "from_material": null,
+   "inherited": false,
+   "is_required": true
+  },
+  {
+   "key": "diameter",
+   "dimension": "length",
+   "label": "직경",
+   "measured": 0.012,
+   "nominal": 0.012,
+   "from_material": null,
+   "inherited": false,
+   "is_required": true
+  },
+  {
+   "key": "width",
+   "dimension": "length",
+   "label": "폭",
+   "measured": null,
+   "nominal": null,
+   "from_material": null,
+   "inherited": true,
+   "is_required": false
+  },
+  {
+   "key": "thickness",
+   "dimension": "length",
+   "label": "두께",
+   "measured": null,
+   "nominal": null,
+   "from_material": 0.002,
+   "inherited": true,
+   "is_required": false
+  }
+ ],
+ "warnings": []
+}

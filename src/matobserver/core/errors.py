@@ -359,5 +359,9 @@ class IncompatibleMaterial(MatObserverError):
     """SolverAdapter.prepare: 지원하지 않는 NeutralMaterial.extensions 키 (plugins.md §4.2)."""
 
 
+class IncompatibleCase(IncompatibleMaterial):
+    """SolverAdapter.prepare/대리모델: 처리할 수 없는 케이스(모델 차원·형상) (plugins.md §4.2, 1.4). 엔진은 실패 페널티로 처리."""
+
+
 class IncompatibleOverride(MatObserverError):
     """SolverAdapter.prepare: RunOverrides.forbid_mass_scaling 인데 제어 파일에 DT2MS≠0 (plugins.md §4.2)."""

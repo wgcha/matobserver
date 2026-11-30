@@ -11,6 +11,10 @@ from ..core import errors as E
 from ..core.hashing import sha256_json
 from ..core.types import RunRecord
 
+#: (1.4) run 스칼라 측정값 키 -> 설명 (testspec.md §13.6). 새 키는 MINOR
+SCALAR_KEYS: dict[str, str] = {"barrel_diameter": "m"}
+CURVE_ORIGINS = frozenset({"measured", "digitized", "deck_restored", "synthetic"})
+
 #: 채널 키 -> SI 정본 단위 (MatNexus BUILTIN_TEST_TYPES flexural/compression 채널 정의와 같다)
 CHANNEL_UNITS: dict[str, str] = {"force": "N", "displacement": "m", "deflection": "m", "time": "s", "strain": "1"}
 
@@ -51,6 +55,24 @@ def normalize_inline_run(run: Mapping[str, Any]) -> RunRecord:
         if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
             raise InlineRunError(E.INLINE_RUN_INVALID, f"치수 {k} 가 유한한 수가 아닙니다.", f"specimen_dimensions.{k}")
         dims[str(k)] = float(v)
+    scalars: dict[str, float] = {}
+    for k, v in (run.get("scalars") or {}).items():
+        if k not in SCALAR_KEYS:
+            raise InlineRunError(E.SCALAR_INPUT_INVALID, f"알 수 없는 스칼라 키: {k!r} (허용: {sorted(SCALAR_KEYS)})", f"scalars.{k}")
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not v > 0:
+            raise InlineRunError(E.SCALAR_INPUT_INVALID, f"스칼라 {k} 는 0 보다 큰 유한한 수여야 합니다: {v!r}", f"scalars.{k}")
+        scalars[str(k)] = float(v)
+    in_meta = run.get("specimen_meta") or {}
+    meta: dict[str, Any] = {
+        "cross_section": in_meta.get("cross_section"),
+        "area_m2": None,
+        "standard": None,
+        "curve_origin": in_meta.get("curve_origin") or "measured",
+        "dimension_sources": {k: "request" for k in dims},
+    }
+    hash_body: dict[str, Any] = {"test_type_key": run["test_type_key"], "channels": channels, "specimen_dimensions": dims}
+    if scalars:  # 스칼라가 없으면 1.3 해시와 같다
+        hash_body["scalars"] = scalars
     return RunRecord(
         run_id=f"inline:{key}",
         test_type_key=run["test_type_key"],
@@ -61,5 +83,7 @@ def normalize_inline_run(run: Mapping[str, Any]) -> RunRecord:
         specimen_id=run.get("specimen_ref"),
         material_id=None,
         source_sha256=None,
-        fetched_hash=sha256_json({"test_type_key": run["test_type_key"], "channels": channels, "specimen_dimensions": dims}),
+        fetched_hash=sha256_json(hash_body),
+        scalars=scalars,
+        specimen_meta=meta,
     )

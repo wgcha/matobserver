@@ -6,6 +6,9 @@
 해석한 계약 모호점:
 * `ResolvedTest.recipe_params_si` = 요청 `recipe_params` 덮어쓰기만 (SI). 시편 치수·기본값과의 우선순위 결정은 엔진 몫(api.md §4.2).
 * `ResolvedTest.geometry["dimensions"]` = 대표 run(첫 run)의 치수 위에 요청 `geometry.dimensions` 를 얹은 값, `dimension_overrides` = 요청 값만.
+* (1.4) `ResolvedTest.friction` = 시험별 > 최상위 > TestSpec 기본(압축 identify, 그 밖 fixed)으로 해석한 값(share_with 포함),
+  `extensometer`·`region_weights`·`compliance` = 요청 값 그대로(없으면 None), `geometry["kind"]` = 확정값, `geometry["kind_requested"]` = 요청 kind.
+  `run_scalars` 는 `RunRecord.scalars` 로 들어가 있다.
 * `ResolvedTest.user_window` = `{"x_min", "x_max"}` 또는 빈 매핑.
 * `ResolvedMaterials.slots[i]` = `{slot, role, material_model(별칭 해석 후 레지스트리 이름), options(defaults 병합), params, member_position,
   reference(NeutralMaterial | None)}`.
@@ -44,6 +47,7 @@ def run_to_json(rec: RunRecord) -> dict[str, Any]:
         "source_sha256": rec.source_sha256,
         "fetched_hash": rec.fetched_hash,
         "scalars": dict(rec.scalars),
+        "specimen_meta": dict(rec.specimen_meta),
     }
 
 
@@ -60,6 +64,7 @@ def run_from_json(d: Mapping[str, Any]) -> RunRecord:
         source_sha256=d.get("source_sha256"),
         fetched_hash=d["fetched_hash"],
         scalars=dict(d.get("scalars") or {}),
+        specimen_meta=dict(d.get("specimen_meta") or {}),
     )
 
 
@@ -98,6 +103,10 @@ def build_spec(
             runs=tuple(runs[rid] for rid in t["run_ids"]), displacement_channel=t["displacement_channel"],
             recipe_params_si=dict(t.get("recipe_params_si") or {}), user_window=dict(t.get("user_window") or {}),
             weight=float(t.get("weight", 1.0)),
+            friction=dict(t.get("friction") or {}),
+            extensometer=None if t.get("extensometer") is None else dict(t["extensometer"]),
+            region_weights=None if t.get("region_weights") is None else dict(t["region_weights"]),
+            compliance=None if t.get("compliance") is None else dict(t["compliance"]),
         ))
     slots: list[Mapping[str, Any]] = []
     for s in snapshot["materials"]["slots"]:

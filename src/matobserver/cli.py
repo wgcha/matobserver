@@ -1,4 +1,4 @@
-"""명령행: `matobserver serve | worker | recipe add|list|retire` (module-boundaries.md §1, recipe.md §6).
+"""명령행: `matobserver serve | worker | recipe add|list|retire | token new` (module-boundaries.md §1, recipe.md §6).
 
 레시피 명령은 서버 API(관리자 토큰)를 호출한다. 토큰은 환경변수 `MATOBSERVER_ADMIN_TOKEN` 또는 `--token-file` 로만 받는다(명령행 평문 토큰 없음).
 
@@ -9,6 +9,9 @@
     4 409 충돌 (`RECIPE_VERSION_CONFLICT`, `RECIPE_NOT_RETIRABLE`)
     5 통신·인증 오류 (연결 실패, 401/403, 5xx, `--wait` 시간 초과, 토큰 없음)
 그 외 사용법·설정 오류는 1.
+
+`token new` (deploy.md §2 추가 항목): 무작위 토큰을 파일에만 평문으로 저장하고, 설정 `auth.*` 에 넣을 sha256 항목을 만든다.
+설정 파일 쓰기는 `--config` 를 명시한 때만이다. 종료 코드 0 성공, 1 사용법·파일·설정 오류.
 """
 
 from __future__ import annotations
@@ -36,6 +39,7 @@ from .recipes.bundle import content_hash
 from .recipes.static_check import check_folder
 from .ops import service as ops_service
 from .ops.doctor import run_doctor
+from .ops import tokens as ops_tokens
 from .ops.runtime import RUN_MODE_ENV, ServiceLifecycle, setup_file_logging
 from .ops.service import OpsEnv
 from .validation.hooks import EngineHooks
@@ -439,6 +443,72 @@ def _cmd_db_migrate(args: argparse.Namespace, ctx: _Ctx) -> int:
     return EXIT_OK
 
 
+# ---------------------------------------------------------------------- token new
+def _cmd_token_new(args: argparse.Namespace, ctx: _Ctx) -> int:
+    """토큰 발급. 평문은 `--out` 파일에만 쓰고 어떤 출력에도 내지 않는다."""
+    name = args.name or ("admin" if args.admin else "service")
+    if not ops_tokens.NAME_RE.match(name):
+        ctx.err.write("--name 은 영문·숫자·`_.-` 만, 1-64자여야 합니다.\n")
+        return EXIT_USAGE
+    kind = "admin" if args.admin else "service"
+    list_key = ops_tokens.ADMIN_KEY if args.admin else ops_tokens.SERVICE_KEY
+    out = Path(args.out) if args.out else ops_tokens.default_token_path(name)
+    new_text: str | None = None
+    cfg_path: Path | None = None
+    if args.if_missing and args.config is None:
+        ctx.err.write("--if-missing 은 --config 와 함께 써야 합니다.\n")
+        return EXIT_USAGE
+    if args.config is not None:  # 설정 파일에 쓰는 것은 --config 를 명시했을 때만
+        cfg_path = Path(args.config).expanduser()
+        if not cfg_path.is_file():
+            ctx.err.write(f"설정 파일이 없습니다: {cfg_path}\n")
+            return EXIT_USAGE
+        try:
+            text = cfg_path.read_bytes().decode("utf-8")
+            data = ops_tokens.safe_load_yaml(text)
+        except (OSError, UnicodeDecodeError, ops_tokens.yaml.YAMLError) as e:
+            ctx.err.write(f"설정 파일을 읽을 수 없습니다: {type(e).__name__}\n")
+            return EXIT_USAGE
+        if args.if_missing and ops_tokens.existing_names(data, list_key):  # 멱등 (dev_update.bat)
+            ctx.out.write(f"auth.{list_key} 에 이미 토큰이 있어 건너뜁니다.\n")
+            return EXIT_OK
+        if name in ops_tokens.existing_names(data, list_key):
+            ctx.err.write(f"auth.{list_key} 에 같은 이름 {name!r} 이 이미 있습니다. 다른 --name 을 쓰세요.\n")
+            return EXIT_USAGE
+    token = ops_tokens.new_token()
+    digest = ops_tokens.token_sha256(token)
+    if cfg_path is not None:
+        new_text = ops_tokens.add_entry_to_config_text(text, list_key, name, digest)
+    try:
+        ops_tokens.write_token_file(out, token, force=args.force)
+    except FileExistsError:
+        ctx.err.write(f"토큰 파일이 이미 있습니다: {out} (덮어쓰려면 --force)\n")
+        return EXIT_USAGE
+    except OSError as e:
+        ctx.err.write(f"토큰 파일을 쓸 수 없습니다: {out} ({type(e).__name__})\n")
+        return EXIT_USAGE
+    config_updated = False
+    if cfg_path is not None and new_text is not None:
+        try:
+            ops_tokens.write_config_atomic(cfg_path, new_text)
+            config_updated = True
+        except OSError as e:
+            ctx.err.write(f"설정 파일을 쓸 수 없습니다: {cfg_path} ({type(e).__name__})\n")
+    entry = ops_tokens.entry_line(name, digest)
+    if args.json:
+        _print_json(ctx, {"name": name, "kind": kind, "token_file": str(out), "sha256": digest, "config_updated": config_updated,
+                          "config_entry": None if config_updated else {"key": f"auth.{list_key}", "name": name, "sha256": digest}})
+    else:
+        ctx.out.write(f"토큰 파일: {out}\n이름: {name} ({kind})\nsha256: {digest}\n")
+        if config_updated:
+            ctx.out.write(f"설정에 추가했습니다: {cfg_path} (auth.{list_key}). 서버를 다시 시작하세요.\n")
+        else:
+            if cfg_path is not None:
+                ctx.err.write("설정 파일을 자동으로 고칠 수 없어 파일은 그대로 두었습니다.\n")
+            ctx.out.write(f"설정 파일의 auth.{list_key} 에 다음 항목을 추가하세요:\n  {entry}\n")
+    return EXIT_OK if (cfg_path is None or config_updated) else EXIT_USAGE
+
+
 # ---------------------------------------------------------------------- 진입점
 class _Parser(argparse.ArgumentParser):
     """사용법 오류는 argparse 기본 종료 코드 2 가 아니라 1 로 낸다 (2 는 `recipe add` 의 정적 검사 실패와 겹친다)."""
@@ -485,6 +555,16 @@ def build_parser() -> argparse.ArgumentParser:
     mg = dbs.add_parser("migrate", help="DB 스키마를 코드 버전까지 전진", allow_abbrev=False, parents=[cp])
     mg.add_argument("--no-backup", action="store_true")
     mg.add_argument("--json", action="store_true")
+
+    tk = sub.add_parser("token", help="토큰 발급", allow_abbrev=False)
+    tks = tk.add_subparsers(dest="token_command", required=True, parser_class=_Parser)
+    tn = tks.add_parser("new", help="무작위 토큰 생성: 평문은 파일에만, sha256 항목은 --config 로 설정에 추가", allow_abbrev=False, parents=[cp])
+    tn.add_argument("--name", help="토큰 이름(created_by 로 기록됨). 기본: service 또는 --admin 이면 admin")
+    tn.add_argument("--admin", action="store_true", help="관리자 토큰(auth.admin_tokens). 기본은 서비스 토큰(auth.service_tokens)")
+    tn.add_argument("--out", help="평문 토큰을 쓸 파일. 기본: ~/.matobserver/<name>.token")
+    tn.add_argument("--force", action="store_true", help="--out 파일이 있어도 덮어쓴다")
+    tn.add_argument("--if-missing", action="store_true", help="설정(--config)의 해당 auth 목록이 비었을 때만 만든다")
+    tn.add_argument("--json", action="store_true")
 
     r = sub.add_parser("recipe", help="레시피 관리 (관리자 토큰)", allow_abbrev=False)
     rs = r.add_subparsers(dest="recipe_command", required=True, parser_class=_Parser)
@@ -561,6 +641,8 @@ def main(
             return _cmd_doctor(args, ctx, oenv)
         if args.command == "db":
             return _cmd_db_migrate(args, ctx)
+        if args.command == "token":
+            return _cmd_token_new(args, ctx)
         if args.recipe_command == "add":
             return _cmd_recipe_add(args, ctx)
         if args.recipe_command == "list":

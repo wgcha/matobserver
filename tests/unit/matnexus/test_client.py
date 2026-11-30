@@ -227,3 +227,105 @@ def test_api_missing_span_from_matnexus_is_specimen_dimension_missing(active_env
     assert r.status_code == 400 and "SPECIMEN_DIMENSION_MISSING" in [d["code"] for d in r.json()["error"]["details"]]
     # 요청의 recipe_params 로 span 을 주면 통과한다 (우선순위: recipe_params > 시편 치수 > 기본값)
     assert e.post_job(mn_body(recipe_params={"span": 0.064})).status_code == 201
+
+
+# ---------------------------------------------------------------- (1.4) B-25·B-32: v1.352 보강, 시험 종류별 치수 출처
+from be_support import COMP_RUN_ID, COMP_SPECIMEN_ID  # noqa: E402
+
+COMP_SOURCES = {"flexural": "specimen", "compression": "run_effective"}
+
+
+def comp_client(mn: FakeMatNexus, sources=None, seen=None) -> MatNexusClient:
+    def handler(request: httpx.Request):
+        if seen is not None:
+            seen.append(request.url.path)
+        return mn.handler(request)
+
+    return MatNexusClient(MN_BASE, "tok", 2.0, 5000, transport=httpx.MockTransport(handler),
+                          dimension_sources=COMP_SOURCES if sources is None else sources)
+
+
+def test_compression_run_maps_strain_channel_and_run_effective_dimensions():
+    rec = comp_client(FakeMatNexus()).fetch_run_record(COMP_RUN_ID)
+    assert rec.test_type_key == "compression" and {"force", "displacement", "strain", "time"} <= set(rec.channels)
+    # instrument-dimensions 의 run_m 만: 높이(source=run), 지름(measured). 두께는 source=material 이라 제외, 폭은 값 없음
+    assert rec.specimen_dimensions == {"height": 0.0181, "diameter": 0.012}
+    m = rec.specimen_meta
+    assert m["dimension_sources"] == {"height": "run", "diameter": "measured"}
+    assert m["cross_section"] == "circle" and m["standard"] == "ISO 604" and m["curve_origin"] == "measured"
+    assert m["area_m2"] == pytest.approx(3.141592653589793 * 0.006 ** 2)
+
+
+def test_compression_run_effective_wins_over_specimen_value():
+    # 시편(`dimensions`)의 높이는 공칭 0.018 이지만 이 시험 파일이 잰 0.0181 을 쓴다
+    sizes = FakeMatNexus().dimensions[COMP_SPECIMEN_ID]
+    assert {f["key"]: f["nominal"] for f in sizes["fields"]}["height"] == 0.018
+    assert comp_client(FakeMatNexus()).fetch_run_record(COMP_RUN_ID).specimen_dimensions["height"] == 0.0181
+
+
+def test_compression_material_source_dimension_is_omitted_not_defaulted():
+    mn = FakeMatNexus()
+    mn.instrument_dims[COMP_RUN_ID]["items"][0] = {"field": "height", "label": "높이", "symbol": None, "value_m": None, "current_m": None,
+                                                   "run_m": 0.0182, "source": "material"}
+    rec = comp_client(mn).fetch_run_record(COMP_RUN_ID)
+    assert "height" not in rec.specimen_dimensions and "height" not in rec.specimen_meta["dimension_sources"]
+
+
+def test_compression_without_instrument_dimensions_endpoint_has_no_dimensions():
+    mn = FakeMatNexus()
+    mn.instrument_dims.clear()  # 404
+    rec = comp_client(mn).fetch_run_record(COMP_RUN_ID)
+    assert rec.specimen_dimensions == {} and rec.specimen_meta["dimension_sources"] == {}
+
+
+def test_bending_uses_specimen_source_and_never_calls_instrument_dimensions():
+    seen: list[str] = []
+    rec = comp_client(FakeMatNexus(), seen=seen).fetch_run_record(RUN_ID)
+    assert rec.specimen_dimensions == {"width": 0.0101, "thickness": 0.004, "span": 0.064, "total_length": 0.080}
+    assert not any(p.endswith("/instrument-dimensions") for p in seen)
+    assert rec.specimen_meta["dimension_sources"] == {"width": "measured", "thickness": "nominal", "span": "nominal", "total_length": "measured"}
+    assert rec.specimen_meta["curve_origin"] == "measured" and rec.specimen_meta["standard"] == "ISO 178"
+
+
+def test_bending_fetched_hash_is_unchanged_by_specimen_meta():
+    """1.3 굽힘 픽스처의 fetched_hash 불변 (specimen_meta 는 해시에 넣지 않는다)."""
+    from matobserver.core.hashing import sha256_json
+
+    rec = comp_client(FakeMatNexus()).fetch_run_record(RUN_ID)
+    legacy = sha256_json({"test_type_key": "flexural", "channels": rec.channels, "specimen_dimensions": dict(rec.specimen_dimensions)})
+    assert rec.fetched_hash == legacy
+    mn = FakeMatNexus()
+    mn.runs[RUN_ID]["curve_origin"] = "digitized"
+    other = comp_client(mn).fetch_run_record(RUN_ID)
+    assert other.fetched_hash == rec.fetched_hash and other.specimen_meta["curve_origin"] == "digitized"
+
+
+def test_dimension_source_is_configurable_per_test_type():
+    # 압축도 `specimen` 으로 바꿀 수 있다(시편 값: height 공칭, diameter 실측, 두께는 from_material 이라 값 칸 없음)
+    rec = comp_client(FakeMatNexus(), sources={"compression": "specimen"}).fetch_run_record(COMP_RUN_ID)
+    assert rec.specimen_dimensions == {"height": 0.018, "diameter": 0.012}
+    assert rec.specimen_meta["dimension_sources"] == {"height": "nominal", "diameter": "measured"}
+    # 모르는 값·설정 없음은 1.3 동작(specimen)
+    assert comp_client(FakeMatNexus(), sources={"compression": "bogus"}).dimension_source_for("compression") == "specimen"
+    assert comp_client(FakeMatNexus(), sources={}).dimension_source_for("flexural") == "specimen"
+
+
+def test_from_config_reads_dimension_source_keys(tmp_path):
+    c = MatNexusClient.from_config(make_config(tmp_path))
+    assert c.dimension_sources == {"flexural": "specimen", "compression": "run_effective"}
+    c2 = MatNexusClient.from_config(make_config(tmp_path, **{"testspec.compression.dimension_source": "specimen"}))
+    assert c2.dimension_source_for("compression") == "specimen"
+
+
+def test_compression_requests_use_v1352_endpoints():
+    seen: list[str] = []
+    comp_client(FakeMatNexus(), seen=seen).fetch_run_record(COMP_RUN_ID)
+    assert f"/api/test-runs/{COMP_RUN_ID}/instrument-dimensions" in seen and f"/api/specimens/{COMP_SPECIMEN_ID}/dimensions" in seen
+
+
+def test_compression_curve_origin_non_measured_is_recorded():
+    mn = FakeMatNexus()
+    mn.runs[COMP_RUN_ID]["curve_origin"] = "digitized"
+    assert comp_client(mn).fetch_run_record(COMP_RUN_ID).specimen_meta["curve_origin"] == "digitized"
+    del mn.runs[COMP_RUN_ID]["curve_origin"]
+    assert comp_client(mn).fetch_run_record(COMP_RUN_ID).specimen_meta["curve_origin"] == "measured"

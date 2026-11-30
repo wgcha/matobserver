@@ -13,8 +13,9 @@ import pytest
 
 from matobserver.core.types import Issue
 
-from be_support import (FIX, STP_RECIPE_REF, stp_recipe_zip, RECIPE_REF, RUN_ID_BAD, RUN_ID_MISSING, build_env, calibration_body, error_codes,
-                        inline_run, mn_body, recipe_zip)
+from be_support import (FIX, STP_RECIPE_REF, stp_recipe_zip, RECIPE_REF, RUN_ID_BAD, RUN_ID_MISSING, build_env, calibration_body, compression_inline_run,
+                        compression_manifest, error_codes, inline_run, mn_body, patch_recipe_manifest, recipe_zip,
+                        SLOT_ANY, cmp_post)
 
 REPO = FIX.parents[2]
 
@@ -88,7 +89,7 @@ def c_test_type_unmapped(e):
 
 
 def c_run_test_type_mismatch(e):
-    return post(e, inline_runs=[run_with(test_type_key="compressive")])
+    return post(e, inline_runs=[run_with(test_type_key="compression")])
 
 
 def c_test_variant_unsupported(e):
@@ -114,7 +115,7 @@ def c_recipe_retired(e):
 
 
 def c_recipe_test_type_mismatch(e):
-    return post(e, test_type="compression", inline_runs=[run_with(test_type_key="compressive")])
+    return post(e, test_type="compression", inline_runs=[run_with(test_type_key="compression")])
 
 
 def c_recipe_param_unknown(e):
@@ -141,10 +142,6 @@ def c_slot_no_identify(e):
 
 def c_mode_a_multi_slot(e):
     return post(e, materials=mats(slot(), slot(slot="other")))
-
-
-def c_mode_b_plastic_unsupported(e):
-    return post(e, materials=mats(slot(), mode="B"))
 
 
 def c_fixed_slot_reference_missing(e):
@@ -314,7 +311,6 @@ CASES = {
     "SLOT_UNASSIGNED": c_slot_unassigned,
     "SLOT_NO_IDENTIFY": c_slot_no_identify,
     "MODE_A_MULTI_SLOT": c_mode_a_multi_slot,
-    "MODE_B_PLASTIC_UNSUPPORTED": c_mode_b_plastic_unsupported,
     "FIXED_SLOT_REFERENCE_MISSING": c_fixed_slot_reference_missing,
     "POISSON_RATIO_REQUIRED": c_poisson_required,
     "RUN_NOT_FOUND": c_run_not_found,
@@ -353,32 +349,110 @@ EXTRA = [
 ]
 
 
-#: (1.4) 압축 기능(TestSpec compression·스칼라·마찰 공유·솔버 능력 검사 등)이 구현되기 전까지 발생하지 않는 코드.
-#: 코드 상수는 core.errors 에 정의돼 있고, 압축 요청은 아래 test_compression_is_explicitly_rejected_until_implemented 로
-#: TEST_TYPE_UNKNOWN 으로 명시 거절된다. 구현되면 이 집합에서 빼고 CASES 에 요청을 추가한다.
-PENDING_1_4 = frozenset({
-    "COMPLIANCE_IDENTIFY_UNSUPPORTED", "EXTENSOMETER_INVALID", "FRICTION_SHARE_INVALID", "GEOMETRY_KIND_AMBIGUOUS",
-    "GEOMETRY_SYMMETRY_INCOMPATIBLE", "MATERIAL_FAMILY_UNSUPPORTED", "MODE_B_PLASTIC_SLOTS_EXCEEDED",
-    "SCALAR_INPUT_INVALID", "SCALAR_RESPONSE_UNSUPPORTED", "SOLVER_MODEL_UNSUPPORTED",
-})
+# ---------------------------------------------------------------- (1.4) 신규 코드 10종 + 더 이상 나오지 않는 코드 (B-23)
+#: 1.4 에서 발생하지 않게 된 코드(계약 호환 목록에만 남김): 모드 B 소성 변수 식별 해제
+NOT_PRODUCED_1_4 = frozenset({"MODE_B_PLASTIC_UNSUPPORTED"})
+
+def c_scalar_input_invalid(e):
+    return cmp_post(e, inline_runs=[compression_inline_run(scalars={"barrel_diameter": 0.011})])  # 초기 지름 0.012 이하
 
 
-def test_pending_1_4_codes_are_defined_and_not_yet_produced():
+def c_scalar_response_unsupported(e):
+    return cmp_post(e, geometry={"kind": "frustum", "height": 0.018, "top_diameter": 0.010, "bottom_diameter": 0.014},
+                    inline_runs=[compression_inline_run(scalars={"barrel_diameter": 0.02})])
+
+
+def c_extensometer_invalid(e):
+    return cmp_post(e, displacement_channel="strain", extensometer={"gauge_length": 0.02})  # 높이 0.018 이상
+
+
+def c_geometry_kind_ambiguous(e):
+    r = compression_inline_run(specimen_meta={})
+    r["specimen_dimensions"] = {"height": 0.018}
+    return cmp_post(e, geometry={"kind": "auto"}, inline_runs=[r])
+
+
+def c_friction_share_invalid(e):
+    t = {"test_key": "k1", "test_type": "compression", "recipe": RECIPE_REF, "geometry": {"kind": "cylinder", "height": 0.018, "diameter": 0.012},
+         "inline_runs": [compression_inline_run()], "friction": {"share_with": "k1"}}  # 자기 참조
+    return e.post_job({"schema_version": "1.5", "tests": [t], "materials": mats(SLOT_ANY), "solver": "axisym_solver"})
+
+
+def c_compliance_identify_unsupported(e):
+    return cmp_post(e, compliance={"mode": "identify"})  # E 가 고정되지 않음
+
+
+def c_solver_model_unsupported(e):
+    return cmp_post(e, solver="surrogate_beam")  # 3D 만 지원하는 솔버에 축대칭 레시피
+
+
+def c_material_family_unsupported(e):
+    return cmp_post(e, materials=mats({**SLOT_ANY, "material_model": "family_mat"}))  # family=hyperelastic, 솔버는 j2_plasticity 만
+
+
+def c_mode_b_plastic_slots_exceeded(e):
+    return cmp_post(e, materials=mats(*[{**SLOT_ANY, "slot": f"s{i}", "material_model": "mat024"} for i in range(3)], mode="B"))
+
+
+def c_geometry_symmetry_incompatible(e):
+    dims = {"height": 0.006, "width": 0.01, "thickness": 0.01}
+    patch_recipe_manifest(e, RECIPE_REF, lambda m: compression_manifest(m, axisym=False))
+    return cmp_post(e, geometry={"kind": "layered_box", "dimensions": dims,
+                                 "layers": [{"slot": "body", "thickness": 0.002}, {"slot": "body", "thickness": 0.004}]},
+                    solver="surrogate_beam", inline_runs=[compression_inline_run(specimen_dimensions=dims)])
+
+
+CASES_1_4 = {
+    "SCALAR_INPUT_INVALID": c_scalar_input_invalid,
+    "SCALAR_RESPONSE_UNSUPPORTED": c_scalar_response_unsupported,
+    "EXTENSOMETER_INVALID": c_extensometer_invalid,
+    "GEOMETRY_KIND_AMBIGUOUS": c_geometry_kind_ambiguous,
+    "FRICTION_SHARE_INVALID": c_friction_share_invalid,
+    "COMPLIANCE_IDENTIFY_UNSUPPORTED": c_compliance_identify_unsupported,
+    "SOLVER_MODEL_UNSUPPORTED": c_solver_model_unsupported,
+    "MATERIAL_FAMILY_UNSUPPORTED": c_material_family_unsupported,
+    "MODE_B_PLASTIC_SLOTS_EXCEEDED": c_mode_b_plastic_slots_exceeded,
+    "GEOMETRY_SYMMETRY_INCOMPATIBLE": c_geometry_symmetry_incompatible,
+}
+
+
+def test_1_4_codes_are_defined():
     from matobserver.core import errors as E
 
-    assert PENDING_1_4 <= E.VALIDATION_CODES
-    assert not (PENDING_1_4 & set(CASES))
+    assert set(CASES_1_4) | NOT_PRODUCED_1_4 <= E.VALIDATION_CODES
+    assert not (set(CASES_1_4) & set(CASES))
 
 
-def test_compression_is_explicitly_rejected_until_implemented(tmp_path):
-    """압축 TestSpec 은 기본 레지스트리에 없다 -> 400 TEST_TYPE_UNKNOWN (조용히 통과하지 않는다)."""
-    e = build_env(tmp_path)
+def test_compression_is_a_registered_test_type(tmp_path):
+    """(1.4) 압축은 TestSpec 레지스트리 항목이다: 더 이상 TEST_TYPE_UNKNOWN 으로 거절하지 않는다 (잘못된 레시피는 레시피 사유로)."""
+    e = build_env(tmp_path, extra_plugins=True)
     try:
         e.activate_recipe()
         r = post(e, test_type="compression")
-        assert r.status_code == 400 and "TEST_TYPE_UNKNOWN" in error_codes(r), r.text
+        assert r.status_code == 400 and "TEST_TYPE_UNKNOWN" not in error_codes(r) and "RECIPE_TEST_TYPE_MISMATCH" in error_codes(r), r.text
+        assert "compression" in {x["name"] for x in e.get("/v1/registry").json()["plugins"]["test_spec"]}
     finally:
         e.client.close()
+
+
+def test_compression_baseline_request_is_accepted(ecmp):
+    r = cmp_post(ecmp)
+    assert r.status_code == 201, r.text
+
+
+@pytest.mark.parametrize("code", sorted(CASES_1_4))
+def test_validation_code_1_4(code, ecmp):
+    r = CASES_1_4[code](ecmp)
+    assert r.status_code == 400, f"{code}: {r.status_code} {r.text}"
+    assert r.json()["error"]["code"] == "VALIDATION_FAILED" and code in error_codes(r), f"{code} 기대, 실제 {error_codes(r)}: {r.text}"
+    for d in r.json()["error"]["details"]:
+        assert d["code"] and d["message"]
+
+
+def test_mode_b_plastic_unsupported_is_no_longer_produced(e2):
+    """api.md §4.3 (1.4): 모드 B 에서 소성 변수 식별을 더 이상 거절하지 않는다(코드는 호환 목록에만)."""
+    r = post(e2, materials=mats(slot(), mode="B"))
+    assert r.status_code == 201, r.text
 
 
 @pytest.fixture
@@ -417,9 +491,9 @@ def test_all_codes_from_api_md_are_covered():
     sec = text.split("### 7.4", 1)[1].split("\n## 8.", 1)[0]
     codes = set(re.findall(r"`([A-Z][A-Z0-9_]{3,})`", sec))
     codes -= {"VALIDATION_FAILED", "MAJOR", "MINOR"}
-    missing = sorted(codes - set(CASES) - PENDING_1_4)
+    missing = sorted(codes - set(CASES) - set(CASES_1_4) - NOT_PRODUCED_1_4)
     assert not missing, f"api.md §7.4 의 코드 중 시험이 없는 것: {missing}"
-    assert not (set(CASES) - codes), f"표에 없는 코드: {sorted(set(CASES) - codes)}"
+    assert not ((set(CASES) | set(CASES_1_4)) - codes), f"표에 없는 코드: {sorted((set(CASES) | set(CASES_1_4)) - codes)}"
 
 
 def test_details_are_collected_together(e2):

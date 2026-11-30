@@ -1,0 +1,41 @@
+{
+ "specimen_id": "5a5a5a5a-0000-4000-8000-0000000000c1",
+ "items": [
+  {
+   "field": "height",
+   "label": "높이",
+   "symbol": "h0",
+   "value_m": 0.0181,
+   "current_m": null,
+   "run_m": 0.0181,
+   "source": "run"
+  },
+  {
+   "field": "diameter",
+   "label": "직경",
+   "symbol": "d0",
+   "value_m": null,
+   "current_m": 0.012,
+   "run_m": 0.012,
+   "source": "measured"
+  },
+  {
+   "field": "width",
+   "label": "폭",
+   "symbol": "b0",
+   "value_m": null,
+   "current_m": null,
+   "run_m": null,
+   "source": null
+  },
+  {
+   "field": "thickness",
+   "label": "두께",
+   "symbol": "a0",
+   "value_m": null,
+   "current_m": null,
+   "run_m": 0.002,
+   "source": "material"
+  }
+ ]
+}

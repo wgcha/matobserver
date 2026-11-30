@@ -127,6 +127,8 @@ class NeutralMaterial:
     rate_table: RateTableBlock | None = None  # n차
     extensions: Mapping[str, Mapping[str, Any]] = dc_field(default_factory=dict)
     # extensions 키 = "<solver>.<keyword>" (예: "lsdyna.mat187"). 솔버 전용 필드만.
+    family: str = "j2_plasticity"  # (1.4) plugins.md §4.3.1 재료군. j2_plasticity 이면 blocks == {}
+    blocks: Mapping[str, Mapping[str, Any]] = dc_field(default_factory=dict)  # (1.4) 비-J2 예약(MatNexus 카드 블록 키)
 
     def to_card_blocks(self) -> dict[str, Any]:
         """result.md §3 card_blocks JSON. 키 집합 = {elastic, table, rate_table} (계약 테스트 M4)."""
@@ -212,6 +214,7 @@ class ResponseWindow:
     x_max: float | None
     split: Literal["auto", "none"]
     region_weights: Mapping[str, float] | None
+    toe_method: Literal["force_window", "max_slope"] | None = None  # (1.4) testspec.md §5.2
 
 
 @dataclass(frozen=True)
@@ -219,10 +222,12 @@ class ResponseDef:
     response_key: str
     kind: Literal["curve", "scalar"]
     test_channel: str
-    axis: Literal["displacement", "deflection", "time"] | None
+    axis: Literal["displacement", "deflection", "time", "strain"] | None
     extractor: Mapping[str, ExtractorRef]  # curve: {"x","y"} / scalar: {"value"}
     weight: float
     window: ResponseWindow
+    evaluate_at: Literal["final_x"] | None = None  # (1.4) scalar 전용
+    scalar_baseline: float | None = None  # (1.4) scalar 전용, SI
 
 
 # ======================================================================================
@@ -264,6 +269,7 @@ class Optimizer(Protocol):
 class ReferencePointRequest:
     name: str  # "midspan_bottom" 등, 메시 결과 reference_nodes 키
     locate: Mapping[str, Any]  # {"x": 0.0, "y": 0.0, "z": "min"} (SI, 또는 "min"/"max")
+    kind: Literal["node", "node_set"] = "node"  # (1.4) node_set: locate 를 만족하는 초기 표면 노드 전부 → MeshResult.node_sets[name]
 
 
 @dataclass(frozen=True)
@@ -280,12 +286,12 @@ class GeometrySpec:
 
 @dataclass(frozen=True)
 class MeshOptions:
-    topology: Literal["hex8", "tet4", "tet10"]  # 확장: "quad4_axisym", "shell4"
+    topology: Literal["hex8", "tet4", "tet10", "quad4_axisym"]  # (1.4) quad4_axisym 활성. 확장: "shell4"
     target_size_m: float
     min_elems_through_thickness: int
     max_elements: int  # mesh.max_elements; 초과 시 target_size를 키워 재시도
     size_factor: float = 1.0  # 메시 수렴 검사용 배율
-    symmetry: Literal["none", "half", "quarter"] = "none"
+    symmetry: Literal["none", "half", "quarter", "eighth", "axisym"] = "none"  # (1.4) eighth, axisym
     node_id_range: tuple[int, int] = (1, 4_999_999)
     element_id_range: tuple[int, int] = (1, 4_999_999)
     part_set_id: int = 0  # 매니페스트 specimen.part_set_id
@@ -316,6 +322,8 @@ class MeshResult:
     quality: MeshQuality
     target_size_used_m: float
     warnings: tuple[Issue, ...]
+    model_dimension: Literal["3d", "axisym"] = "3d"  # (1.4)
+    load_axis: Literal["z", "y"] = "z"  # (1.4) 하중축 좌표. axisym = "y". top_z_at_load_m·bottom_z_m 은 이 축의 좌표
 
 
 @dataclass(frozen=True)
@@ -379,6 +387,7 @@ class OutputRequest:  # 엔진이 정렬 7단계로 계산(TestSpec 소관 아�
     dt_plot_s: float  # d3plot 간격 → mo_dtplt
     dt_max_s: float  # implicit 최대 시간 증분 ≤ dt_out_s → mo_dtmax
     history_nodes: tuple[int, ...]
+    field_percentile: float | None = None  # (1.4) 추출기 field_percentile 의 p. 압축 시험 케이스에만 엔진이 채움
 
 
 @dataclass(frozen=True)
@@ -433,6 +442,7 @@ class Extracted:
     scalars: Mapping[str, float]  # response_key → 스칼라(SI)
     field_max: Mapping[str, Mapping[str, float]]  # slot → {"eff_plastic_strain": 최대값}
     energy: Mapping[str, float]  # {"ke_ie_ratio_max": ...} (explicit일 때)
+    field_percentile: Mapping[str, Mapping[str, float]] = dc_field(default_factory=dict)  # (1.4) slot → {"p", "value"}
 
 
 @dataclass(frozen=True)
@@ -444,6 +454,8 @@ class SolverCapabilities:
     unit_system: str  # 파일 단위계 "mm-N-s-tonne"
     supports_overrides: bool  # RunOverrides(요소 정식화·hourglass·질량 스케일링 금지) 지원 — explicit 재현 검사 필요조건
     card_format: str | None = None  # (1.1) render_card 출력 형식. lsdyna: "lsdyna_k", surrogate_beam: None
+    model_dimensions: frozenset[str] = frozenset({"3d"})  # (1.4) "3d" | "axisym"
+    material_families: frozenset[str] = frozenset({"j2_plasticity"})  # (1.4) 해석 가능한 NeutralMaterial.family
 
 
 @dataclass(frozen=True)
@@ -491,6 +503,7 @@ class MaterialCapabilities:
     stages: frozenset[Stage]  # mat001 → {"elastic"}
     produces_table: bool
     rate_dependent: bool  # 1차 모두 False
+    family: str = "j2_plasticity"  # (1.4) plugins.md §4.3.1
 
 
 @runtime_checkable
@@ -523,6 +536,9 @@ class RunRecord:  # MatNexus run 또는 inline run을 Backend가 정규화한 �
     source_sha256: str | None
     fetched_hash: str  # 정규화 데이터 sha256
     scalars: Mapping[str, float] = dc_field(default_factory=dict)  # 스칼라 측정값(SI) 예약. 2차 "barrel_diameter" 등. 1차 빈 매핑
+    specimen_meta: Mapping[str, Any] = dc_field(default_factory=dict)
+    # (1.4) MatNexus 시편·곡선 메타(api.md §4.5.1): "cross_section", "area_m2", "standard", "curve_origin"(기본 "measured"),
+    # "dimension_sources"({key: source}). fetched_hash 에는 넣지 않는다(1.3 해시 불변).
 
 
 @dataclass(frozen=True, eq=False)
@@ -609,6 +625,12 @@ class ResolvedTest:
     recipe_params_si: Mapping[str, float]
     user_window: Mapping[str, Any]
     weight: float
+    # (1.4) module-boundaries.md §4.1: 마찰 해석값(시험별 > 최상위 > TestSpec 기본, share_with 포함), 신율계, 구간 가중, 컴플라이언스 식별 옵션.
+    # 형상 kind 확정값·kind_requested 는 geometry dict 안에 있다. run_scalars 는 RunRecord.scalars 로 들어간다.
+    friction: Mapping[str, Any] = dc_field(default_factory=dict)
+    extensometer: Mapping[str, Any] | None = None
+    region_weights: Mapping[str, float] | None = None
+    compliance: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True)

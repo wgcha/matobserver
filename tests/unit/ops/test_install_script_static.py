@@ -184,3 +184,19 @@ def test_bat_crlf_and_root_update_bat_ignored():
 def test_package_functions_unit_pwsh():
     r = subprocess.run(["pwsh", "-NoProfile", "-File", str(UNIT)], capture_output=True, text=True, timeout=300)
     assert r.returncode == 0 and "UNIT PACKAGE OK" in r.stdout, r.stdout[-3000:] + r.stderr[-2000:]
+
+
+def test_dev_update_bat_creates_auth_tokens_before_doctor():
+    """사내 실측 D01 FAIL(auth.* 누락) 대응: doctor 전에 `token new --if-missing` 으로 서비스·관리자 토큰을 만든다."""
+    raw = DEV_UPDATE.read_bytes()
+    text = raw.decode("ascii")  # ASCII 만
+    assert b"\r\n" in raw and b"\n" not in raw.replace(b"\r\n", b"")
+    lines = text.splitlines()
+    svc = next(i for i, ln in enumerate(lines) if "token new" in ln and "service.token" in ln)
+    adm = next(i for i, ln in enumerate(lines) if "token new" in ln and "--admin" in ln and "admin.token" in ln)
+    doc = next(i for i, ln in enumerate(lines) if "matobserver.exe\" doctor" in ln)
+    assert svc < adm < doc
+    for i in (svc, adm):
+        assert "--if-missing" in lines[i] and '--config "%MATOBSERVER_CONFIG%"' in lines[i] and "%USERPROFILE%\\.matobserver\\" in lines[i]
+    assert ":tokenfail" in text and text.count("goto :tokenfail") == 2
+    assert all(f"[{i}/4]" in text for i in range(1, 5)) and "[5/" not in text

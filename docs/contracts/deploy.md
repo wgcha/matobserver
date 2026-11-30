@@ -213,7 +213,7 @@ schema_version: 1.5 · 상태: 초안(MINOR 1.5 — 배포 개정) · 2026-11-30
 | 1 | `[1/4]` `git pull --ff-only` | 31 |
 | 2 | `[2/4]` `.venv\Scripts\python.exe`가 없으면 `py -3.12` → `py -3.13` → `py -3.11` 순으로 `-m venv .venv`. 모두 실패하면 `py -0p` 목록을 출력하고 실패 | 32 |
 | 3 | `[3/4]` `".venv\Scripts\python.exe" -m pip install -q --upgrade pip` → `-m pip install -q -e .[dev]`. 실패 시 「PyPI 접근 차단 가능 — `matobserver_package.zip` 오프라인 설치 사용」 안내 | 33 |
-| 4 | `[4/4]` `MATOBSERVER_CONFIG=<저장소>\config\matobserver.yaml`(이 창에서만, 파일이 없으면 `config\matobserver.example.yaml` 복사 안내) → `".venv\Scripts\matobserver.exe" doctor --config <위 파일>`: 종료 코드 0·1(WARN)은 성공 | 34(설정 없음·doctor 2·3) |
+| 4 | `[4/4]` `MATOBSERVER_CONFIG=<저장소>\config\matobserver.yaml`(이 창에서만, 파일이 없으면 `config\matobserver.example.yaml` 복사 안내) → `auth.service_tokens`·`admin_tokens`가 비어 있으면 `matobserver token new --if-missing`으로 `%USERPROFILE%\.matobserver\`에 서비스·관리자 토큰을 만들고 해시를 위 설정 파일에 추가(1.5 보완, 사내 실측 D01 FAIL 대응) → `".venv\Scripts\matobserver.exe" doctor --config <위 파일>`: 종료 코드 0·1(WARN)은 성공 | 34(설정 없음·토큰 생성 실패·doctor 2·3) |
 
 - `activate.bat`을 쓰지 않는다 — `.venv\Scripts\python.exe`·`matobserver.exe`를 직접 호출한다.
 - 콘솔 코드 페이지(cp949) 문제를 피하려고 **파일은 ASCII, 출력 문구는 영어 ASCII만**(운영용 `.bat`도 같은 원칙, §1.9).
@@ -282,6 +282,13 @@ JobStore 스키마 버전은 SQLite `PRAGMA user_version`(정수). 마이그레�
 
 설정 값에 `env:VAR`(1.0) 외에 `file:<경로>`(1.3)를 허용한다: 파일 첫 줄(앞뒤 공백 제거)을 값으로 쓴다. 파일이 없으면 설정 로드 실패(D01 FAIL).
 
+### 2.5 `matobserver token new` (1.5 보완)
+
+API 토큰을 만든다. `--name <이름>`(기본 service, `--admin`이면 admin), `--admin`(관리자 토큰), `--out <파일>`(기본 `%USERPROFILE%\.matobserver\<이름>.token`), `--force`(기존 파일 덮어쓰기), `--if-missing`(설정에 해당 등급 토큰이 이미 있으면 아무것도 하지 않고 0), `--config <파일>`(지정 시에만 `auth.service_tokens`/`admin_tokens`에 `{name, sha256}` 항목을 줄 단위로 삽입 — 주석·순서·줄끝 보존, 삽입할 수 없으면 원문을 그대로 두고 항목을 출력), `--json`.
+
+- 평문 토큰은 토큰 파일에만 쓴다. 표준 출력·로그에 평문을 내지 않는다. 해시는 `sha256(token.strip())` 소문자 hex(api.md §2와 같음).
+- 종료 코드 0 성공(`--if-missing`으로 건너뜀 포함), 1 실패(파일 존재·쓰기 실패·설정 삽입 실패).
+
 ## 3. 버전·릴리스
 
 ### 3.1 패키지 버전과 계약 버전
@@ -344,4 +351,4 @@ JobStore 스키마 버전은 SQLite `PRAGMA user_version`(정수). 마이그레�
 | --- | --- | --- |
 | 1.3 | 2026-11-09 | 신규: Windows PowerShell 설치 스크립트, 운영 CLI(start/stop/status/doctor/db migrate), `file:` 비밀값 참조, 버전·릴리스 규칙 |
 | 1.3 → 1.4 | 2026-11-30 | 계약 버전 값 1.4(§3.1, doctor 예시), 배포 절차 변경 없음. 업데이트 시 새 설정 키(module-boundaries.md §6 「(1.4)」)는 기본값으로 채워진다(설정 파일 수정 불필요) |
-| 1.4 → 1.5 | 2026-11-30 | 배포 개정(사용자 결정: 배치 파일 더블클릭 업데이트). 릴리스 패키지 `matobserver_package.zip`(본체 + Windows x64 의존성 wheel 번들 cp311–cp313 + 스크립트 + `SHA256SUMS`, §1.9), 번들에서 `--no-index` 설치(§1.3), 폴더 구조 `app`·`app_prev`·의존성 해시 기반 venv 재사용·백업(§1.10), `-Update` 재정의(같은 버전 「이미 최신」, 백업, 자동 롤백, §1.4), 매개변수 `-Package`·`-Reinstall`·`-Rollback`(§1.2), `update.bat`(§1.11)·`rollback.bat`(§1.12)·`dev_update.bat`(§1.13, 사내 실측 반영: `.venv` 자동 생성·`activate.bat` 미사용·ASCII 출력), 종료 코드 24·25(§1.7), 릴리스 자산(§3.2), 완료 기준 B-19 확장·B-34·B-35(§4). 설정 키 변경 없음. 계약 버전 값 1.5 |
+| 1.4 → 1.5 | 2026-11-30 | 배포 개정(사용자 결정: 배치 파일 더블클릭 업데이트). 릴리스 패키지 `matobserver_package.zip`(본체 + Windows x64 의존성 wheel 번들 cp311–cp313 + 스크립트 + `SHA256SUMS`, §1.9), 번들에서 `--no-index` 설치(§1.3), 폴더 구조 `app`·`app_prev`·의존성 해시 기반 venv 재사용·백업(§1.10), `-Update` 재정의(같은 버전 「이미 최신」, 백업, 자동 롤백, §1.4), 매개변수 `-Package`·`-Reinstall`·`-Rollback`(§1.2), `update.bat`(§1.11)·`rollback.bat`(§1.12)·`dev_update.bat`(§1.13, 사내 실측 반영: `.venv` 자동 생성·`activate.bat` 미사용·ASCII 출력), 종료 코드 24·25(§1.7), 릴리스 자산(§3.2), 완료 기준 B-19 확장·B-34·B-35(§4). 설정 키 변경 없음. 계약 버전 값 1.5. 보완(같은 날): `matobserver token new`(§2.5), `dev_update.bat` 4단계에서 토큰이 없으면 자동 생성(§1.13, 사내 실측 doctor D01 FAIL 대응) |

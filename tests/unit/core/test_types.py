@@ -34,14 +34,14 @@ FIELDS = {
     "TableRow": ["plastic_strain", "true_stress"],
     "RateTableRow": ["strain_rate", "plastic_strain", "true_stress"],
     "RateTableBlock": ["values", "rows"],
-    "NeutralMaterial": ["elastic", "table", "rate_table", "extensions"],
+    "NeutralMaterial": ["elastic", "table", "rate_table", "extensions", "family", "blocks"],
     "ExtractorRef": ["name", "args"],
-    "ResponseWindow": ["x_min", "x_max", "split", "region_weights"],
-    "ResponseDef": ["response_key", "kind", "test_channel", "axis", "extractor", "weight", "window"],
+    "ResponseWindow": ["x_min", "x_max", "split", "region_weights", "toe_method"],
+    "ResponseDef": ["response_key", "kind", "test_channel", "axis", "extractor", "weight", "window", "evaluate_at", "scalar_baseline"],
     "EvalOutcome": ["J", "penalized", "components"],
     "StopSignal": ["stop", "reason"],
     "SlotBinding": ["slot", "part_ids", "mid", "secid", "section", "lcid"],
-    "OutputRequest": ["dt_out_s", "dt_plot_s", "dt_max_s", "history_nodes"],
+    "OutputRequest": ["dt_out_s", "dt_plot_s", "dt_max_s", "history_nodes", "field_percentile"],
     "SimulationCase": ["case_id", "test_key", "recipe_ref", "recipe_dir", "manifest", "params_si",
                        "engine_params_si", "specimen_mesh", "jig_mesh", "slots", "responses",
                        "analysis_primary", "analysis_fallback", "output"],
@@ -49,12 +49,12 @@ FIELDS = {
     "RunStatus": ["state", "mode_used", "fallback_used", "elapsed_s", "termination_message",
                   "solver_version", "license_waits", "warnings"],
     "CurveData": ["x", "y", "x_quantity", "y_quantity"],
-    "Extracted": ["curves", "scalars", "field_max", "energy"],
+    "Extracted": ["curves", "scalars", "field_max", "energy", "field_percentile"],
     "SolverCapabilities": ["analysis_modes", "extractors", "material_keywords", "extension_keys",
-                           "unit_system", "supports_overrides", "card_format"],
+                           "unit_system", "supports_overrides", "card_format", "model_dimensions", "material_families"],
     "RunOverrides": ["section_by_slot", "forbid_mass_scaling", "engine_params_si"],
-    "MaterialCapabilities": ["solvers", "solver_keyword", "stages", "produces_table", "rate_dependent"],
-    "ReferencePointRequest": ["name", "locate"],
+    "MaterialCapabilities": ["solvers", "solver_keyword", "stages", "produces_table", "rate_dependent", "family"],
+    "ReferencePointRequest": ["name", "locate", "kind"],
     "GeometrySpec": ["kind", "dimensions", "layers", "stack_axis", "stp_path", "placement",
                      "region_part_ids", "reference_points"],
     "MeshOptions": ["topology", "target_size_m", "min_elems_through_thickness", "max_elements", "size_factor",
@@ -62,18 +62,19 @@ FIELDS = {
     "MeshQuality": ["min_scaled_jacobian", "max_aspect_ratio", "elems_through_thickness"],
     "MeshResult": ["mesh_path", "node_count", "element_count", "regions", "volume_m3", "reference_volume_m3",
                    "bbox_m", "reference_nodes", "node_sets", "top_z_at_load_m", "bottom_z_m", "symmetry",
-                   "quality", "target_size_used_m", "warnings"],
+                   "quality", "target_size_used_m", "warnings", "model_dimension", "load_axis"],
     "JigSpec": ["generator", "params_si", "part_ids", "mids", "rigid", "specimen", "symmetry",
                 "node_id_range", "element_id_range"],
     "JigResult": ["mesh_path", "reference_nodes", "part_ids"],
     "RunRecord": ["run_id", "test_type_key", "channels", "specimen_dimensions", "conditions", "instrument",
-                  "specimen_id", "material_id", "source_sha256", "fetched_hash", "scalars"],
+                  "specimen_id", "material_id", "source_sha256", "fetched_hash", "scalars", "specimen_meta"],
     "TestData": ["run_id", "x_quantity", "x", "y", "displacement_source", "compliance_m_per_n", "scalars",
                  "dimensions", "meta"],
     "RateInfo": ["value_1_s", "formula", "inputs", "velocity_source"],
     "ResolvedRecipe": ["recipe_ref", "content_hash", "store_dir", "manifest"],
     "ResolvedTest": ["test_key", "test_type", "recipe", "geometry", "runs", "displacement_channel",
-                     "recipe_params_si", "user_window", "weight"],
+                     "recipe_params_si", "user_window", "weight", "friction", "extensometer", "region_weights",
+                     "compliance"],
     "ResolvedMaterials": ["mode", "slots"],
     "CalibrationSpec": ["job_id", "schema_version", "tests", "materials", "optimizer", "elastic_optimizer",
                         "solver", "friction", "budget", "seed", "request_hash", "plasticity_mode", "explicit_check"],
@@ -103,6 +104,15 @@ def test_dataclass_fields_match_contract(name, expected):
     # 계약: frozen
     params = cls.__dataclass_params__
     assert params.frozen
+
+
+def test_core_14_defaults_keep_13_semantics():
+    assert T.ReferencePointRequest("a", {"x": 0.0}).kind == "node"
+    assert T.OutputRequest(1.0, 1.0, 1.0, ()).field_percentile is None
+    nm = _mat()
+    assert nm.family == "j2_plasticity" and nm.blocks == {}
+    assert set(nm.to_card_blocks()) == {"elastic", "table", "rate_table"}  # M4 불변
+    assert T.ResponseWindow(None, None, "auto", None).toe_method is None
 
 
 def test_defaults_match_contract():

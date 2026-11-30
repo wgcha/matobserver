@@ -26,8 +26,8 @@ ALL_STATUSES = frozenset({QUEUED, RUNNING, SUCCEEDED, FAILED, CANCELLED})
 KIND_JOB = "job"
 KIND_VERIFICATION = "recipe_verification"
 
-#: iter(완료된 해석 평가 수)에 세는 history 단계. diagnostics·roundtrip·explicit_check 는 예산 밖이라 세지 않는다(api.md §4.9·§4.11).
-BUDGET_STAGES = frozenset({"elastic", "plastic", "joint"})
+#: iter(완료된 해석 평가 수)에 세는 history 단계((1.4) friction_check 는 예산 포함, testspec.md §8.4). diagnostics·roundtrip·explicit_check 는 예산 밖이라 세지 않는다(api.md §4.9·§4.11).
+BUDGET_STAGES = frozenset({"elastic", "friction_check", "plastic", "joint"})
 
 
 class JobNotFound(MatObserverError):

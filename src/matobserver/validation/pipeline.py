@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import math
 import re
@@ -45,13 +46,27 @@ from ..core.types import (
 )
 from ..jobs.files import FileService
 from ..matnexus.client import MatNexusClient, RunNotFound, RunUnreadable, UpstreamUnavailable
-from ..matnexus.normalize import InlineRunError, normalize_inline_run
+from ..matnexus.normalize import SCALAR_KEYS, InlineRunError, normalize_inline_run
 from ..recipes.cards import CardBlocksError, neutral_from_card_blocks
 from ..recipes.repository import ACTIVE, RETIRED, RecipeRepository
 from ..recipes.static_check import ELFORMS
 from .errors import ValidationFailed, make_detail, sort_details
 from .hooks import EngineHooks
 from .spec import build_spec, geometry_spec_from_dict, run_to_json
+
+#: (1.4) 형상 kind 별 직접 치수 필드 (api.md §4.4). cylinder·frustum 은 `dimensions` 객체를 쓰지 않는다.
+_DIRECT_DIMS = ("height", "diameter", "top_diameter", "bottom_diameter")
+_KIND_DIRECT: dict[str, frozenset[str]] = {
+    "cylinder": frozenset({"height", "diameter"}),
+    "frustum": frozenset({"height", "top_diameter", "bottom_diameter"}),
+}
+#: (1.4) 압축 box·layered_box `dimensions` 에 허용하는 키 (굽힘 키 혼입 -> GEOMETRY_DIMENSION_INVALID)
+_COMPRESSION_BOX_KEYS = frozenset({"width", "thickness", "height"})
+#: μ 를 식별하는 것이 TestSpec 기본인 시험 (testspec.md §13.5). TestSpec 클래스 속성 `default_friction_mode` 가 있으면 그것이 우선.
+_DEFAULT_FRICTION_MODE = {"compression": "identify"}
+#: 같은 코드는 field 가 달라도 한 건만 남기는 코드 (Backend 와 TestSpec.validate 가 같은 사유를 각자 낼 수 있다)
+_LOOSE_DEDUPE_CODES = frozenset({E.EXTENSOMETER_INVALID, E.SCALAR_INPUT_INVALID, E.SCALAR_RESPONSE_UNSUPPORTED,
+                                 E.FRICTION_SHARE_INVALID, E.COMPLIANCE_IDENTIFY_UNSUPPORTED, E.GEOMETRY_KIND_AMBIGUOUS})
 
 _UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
@@ -282,16 +297,79 @@ class _Validator:
                 self.err(E.SCHEMA_INVALID, "layered_box 는 layers 가 필요합니다.", f"{base}geometry.layers", test_key=key)
             if g.kind == "stp" and not g.file_id:
                 self.err(E.SCHEMA_INVALID, "stp 는 file_id 가 필요합니다.", f"{base}geometry.file_id", test_key=key)
+            self._step1_test_v14(self.req["tests"][i], base, key)
         names = [s.slot for s in model.materials.slots]
         if len(set(names)) != len(names):
             self.err(E.SCHEMA_INVALID, "materials.slots 의 slot 이름이 중복됩니다.", "materials.slots")
-        if model.friction is not None and model.friction.mode == "fixed" and model.friction.value is None:
-            pass  # value 생략 = 레시피 fric 기본값
+        if model.friction is not None and model.friction.share_with is not None:
+            self.err(E.FRICTION_SHARE_INVALID, "최상위 friction 에는 share_with 를 쓸 수 없습니다 (시험별 tests[].friction 에서만).",
+                     "friction.share_with")
         if model.explicit_check is not None and model.explicit_check.tests is not None:
             for k in model.explicit_check.tests:
                 if k not in seen_keys:
                     self.err(E.SCHEMA_INVALID, f"explicit_check.tests 의 {k!r} 는 tests 에 없습니다.", "explicit_check.tests")
         return not self.has_error_in([1])
+
+    def _step1_test_v14(self, t: Mapping[str, Any], base: str, key: str) -> None:
+        """(1.4) 시험 단위 요청 필드의 구조 검사: 기하 필드 조합, run_scalars, extensometer, compliance."""
+        g = t["geometry"]
+        kind = g["kind"]
+        if kind != "auto":
+            self._check_geometry_fields(t, base, key, kind)
+        # run_scalars: run_id 는 test_run_ids 원소, 키는 알려진 스칼라, 값은 0 보다 큰 유한값
+        rs = t.get("run_scalars") or {}
+        ids = set(t.get("test_run_ids") or [])
+        inline = {f"inline:{r['run_key']}": r for r in (t.get("inline_runs") or [])}
+        for rid, vals in rs.items():
+            f = f"{base}run_scalars.{rid}"
+            if rid not in ids:
+                if rid in inline or f"inline:{rid}" in inline:
+                    r = inline.get(rid) or inline[f"inline:{rid}"]
+                    msg = (f"inline run {rid!r} 의 스칼라는 InlineRun.scalars 로 주세요 (run_scalars 와 중복 지정 불가)."
+                           if r.get("scalars") else f"run_scalars 는 MatNexus 시험 run 용입니다. inline run {rid!r} 는 InlineRun.scalars 를 쓰세요.")
+                else:
+                    msg = f"run_scalars 의 run_id {rid!r} 가 이 시험의 test_run_ids 에 없습니다."
+                self.err(E.SCALAR_INPUT_INVALID, msg, f, test_key=key, run_id=rid)
+                continue
+            for k, v in vals.items():
+                if k not in SCALAR_KEYS:
+                    self.err(E.SCALAR_INPUT_INVALID, f"알 수 없는 스칼라 키 {k!r} (허용: {sorted(SCALAR_KEYS)})", f"{f}.{k}", test_key=key, run_id=rid)
+                elif not (math.isfinite(v) and v > 0):
+                    self.err(E.SCALAR_INPUT_INVALID, f"스칼라 {k} 는 0 보다 큰 유한한 수여야 합니다: {v!r}", f"{f}.{k}", test_key=key, run_id=rid)
+        # extensometer
+        ext = t.get("extensometer")
+        if ext is not None:
+            f = f"{base}extensometer"
+            if t["test_type"] != "compression":
+                self.err(E.EXTENSOMETER_INVALID, "extensometer 는 압축 시험에서만 쓸 수 있습니다.", f, test_key=key)
+            if t.get("displacement_channel") == "displacement":
+                self.err(E.EXTENSOMETER_INVALID, "extensometer 와 displacement_channel=displacement 는 함께 쓸 수 없습니다 (의도 불일치).",
+                         f, test_key=key)
+            if not ext["gauge_length"] > 0:
+                self.err(E.EXTENSOMETER_INVALID, f"게이지 길이는 0 보다 커야 합니다: {ext['gauge_length']:g}", f"{f}.gauge_length", test_key=key)
+        # compliance 경계
+        comp = t.get("compliance")
+        if comp is not None and comp["mode"] == "identify":
+            f = f"{base}compliance"
+            lo, hi, init = comp.get("lower"), comp.get("upper"), comp.get("initial")
+            for label, v in (("lower", lo), ("upper", hi), ("initial", init)):
+                if v is not None and not v > 0:
+                    self.err(E.SCHEMA_INVALID, f"compliance.{label} 는 0 보다 커야 합니다(m/N): {v:g}", f"{f}.{label}", test_key=key)
+            if lo is not None and hi is not None and not lo < hi:
+                self.err(E.SCHEMA_INVALID, f"compliance.lower({lo:g}) 는 upper({hi:g}) 보다 작아야 합니다.", f, test_key=key)
+            if init is not None and ((lo is not None and init < lo) or (hi is not None and init > hi)):
+                self.err(E.SCHEMA_INVALID, "compliance.initial 이 [lower, upper] 밖입니다.", f"{f}.initial", test_key=key)
+
+    def _check_geometry_fields(self, t: Mapping[str, Any], base: str, key: str, kind: str) -> None:
+        """(1.4) kind 와 맞지 않는 기하 필드 조합 -> SCHEMA_INVALID (api.md §4.4)."""
+        g = t["geometry"]
+        gf = f"{base}geometry"
+        allowed = _KIND_DIRECT.get(kind, frozenset())
+        if kind in _KIND_DIRECT and g.get("dimensions") is not None:
+            self.err(E.SCHEMA_INVALID, f"{kind} 는 dimensions 객체를 쓰지 않습니다 (height·diameter 등 직접 필드).", f"{gf}.dimensions", test_key=key)
+        for d in _DIRECT_DIMS:
+            if d in g and d not in allowed:
+                self.err(E.SCHEMA_INVALID, f"형상 {kind} 에서 쓰지 않는 필드입니다: {d}", f"{gf}.{d}", test_key=key)
 
     def field_prefix(self, i: int) -> str:
         return "" if (getattr(self, "shorthand", False) and i == 0) else f"tests[{i}]."
@@ -447,18 +525,21 @@ class _Validator:
                 self.err(E.SCHEMA_INVALID, f"재료 모델 {name!r} 옵션/초기화 오류: {e}", f"materials.slots[{j}].options", slot=s["slot"])
                 continue
             self.models[s["slot"]] = model
-        # 모드 B: identify 슬롯의 소성 변수는 1차 미지원
+        # 모드 B (1.4): plastic 변수를 가진 identify 슬롯 수 상한 (MODE_B_PLASTIC_UNSUPPORTED 는 더 이상 내지 않는다)
         if mat["mode"] == "B":
+            plastic_slots: list[str] = []
             for j, s in enumerate(slots):
                 model = self.models.get(s["slot"])
                 if s["role"] != "identify" or model is None:
                     continue
                 fixed = {k for k, p in (s.get("params") or {}).items() if p.get("fixed_value") is not None}
-                free_plastic = [p.name for p in model.param_space().params if p.stage == "plastic" and p.name not in fixed]
-                if free_plastic:
-                    self.err(E.MODE_B_PLASTIC_UNSUPPORTED,
-                             f"모드 B 의 소성 변수 식별은 1차 미지원입니다: {free_plastic} (fixed_value 로 고정하세요).",
-                             f"materials.slots[{j}]", slot=s["slot"])
+                if any(p.stage == "plastic" and p.name not in fixed for p in model.param_space().params):
+                    plastic_slots.append(s["slot"])
+            limit = int(cfg.get("material.mode_b.max_plastic_slots"))
+            if len(plastic_slots) > limit:
+                self.err(E.MODE_B_PLASTIC_SLOTS_EXCEEDED,
+                         f"모드 B 에서 소성 변수를 식별하는 슬롯이 {len(plastic_slots)}개입니다 (상한 {limit}): {plastic_slots}",
+                         "materials.slots")
 
     # ================================================================ ⑤ 시험 데이터
     def _test_spec_keys(self, matnexus_key: str) -> list[str]:
@@ -529,6 +610,9 @@ class _Validator:
             runs = self._load_runs(i, t)
             if runs is None:
                 continue
+            rs = t.get("run_scalars") or {}
+            if rs:  # (1.4) MatNexus run 스칼라 측정값을 RunRecord.scalars 로 (이 시험 안에서만)
+                runs = [_with_scalars(r, rs.get(r.run_id)) for r in runs]
             self.tests_runs[tk] = runs
             my_keys = tuple(getattr(self.reg.plugin_class("test_spec", spec.name), "matnexus_test_type_keys", ()))
             for r in runs:
@@ -543,7 +627,8 @@ class _Validator:
                              pre + "test_run_ids", test_key=tk, run_id=r.run_id)
             dim_to_param = {p["matnexus_key"]: p for p in man["parameters"] if p.get("matnexus_key")}
             overrides = t.get("recipe_params") or {}
-            geo_dims = t["geometry"].get("dimensions") or {}
+            geo_dims = {**(t["geometry"].get("dimensions") or {}),
+                        **{d: t["geometry"][d] for d in _DIRECT_DIMS if d in t["geometry"]}}
             req_channels = spec.required_channels()
             req_dims = spec.required_dimensions()
             dc = t.get("displacement_channel", "auto")
@@ -552,10 +637,18 @@ class _Validator:
                     if not any(c in r.channels for c in group):
                         self.err(E.CHANNEL_MISSING, f"필수 채널 없음: {' 또는 '.join(group)}", pre + "test_run_ids",
                                  test_key=tk, run_id=r.run_id)
-                if dc in ("displacement", "deflection") and dc not in r.channels:
+                if dc in ("displacement", "deflection", "strain") and dc not in r.channels:
                     self.err(E.DISPLACEMENT_CHANNEL_UNAVAILABLE, f"지정한 변위 채널 {dc!r} 이 run 에 없습니다.",
                              pre + "displacement_channel", test_key=tk, run_id=r.run_id)
                 eff = {**r.specimen_dimensions, **geo_dims}
+                ext = t.get("extensometer")
+                if ext is not None and eff.get("height") is not None and ext["gauge_length"] > 0 and ext["gauge_length"] >= eff["height"]:
+                    self.err(E.EXTENSOMETER_INVALID, f"게이지 길이 {ext['gauge_length']:g} 가 초기 높이 {eff['height']:g} 이상입니다.",
+                             pre + "extensometer.gauge_length", test_key=tk)
+                bd, d0 = r.scalars.get("barrel_diameter"), eff.get("diameter")
+                if bd is not None and d0 is not None and bd <= d0:
+                    self.err(E.SCALAR_INPUT_INVALID, f"barrel_diameter {bd:g} 가 초기 지름 {d0:g} 이하입니다.",
+                             pre + "run_scalars", test_key=tk, run_id=r.run_id)
                 for dim in req_dims:
                     p = dim_to_param.get(dim)
                     has = dim in eff or (p is not None and p["name"] in overrides)
@@ -585,23 +678,100 @@ class _Validator:
             if row["warnings_count"]:
                 self.warn(E.RECIPE_WARNINGS, f"레시피 {t['recipe']} 는 등록 시 경고 {row['warnings_count']}건이 있습니다.", test_key=tk)
             # 플러그인 검증 (TestSpec.validate)
+            if not self._resolve_kind(i, t, spec, runs):
+                continue
             test_input = {k: v for k, v in t.items()}
+            fr, fr_src = self._friction_for(t)
+            if fr_src != "default":  # 시험별 > 최상위. 둘 다 없으면 TestSpec 기본이 적용되므로 넣지 않는다
+                test_input["friction"] = fr
             try:
                 self.add_issues(spec.validate(test_input, runs, man), tk)
             except Exception as e:  # noqa: BLE001
                 self.err(E.SCHEMA_INVALID, f"TestSpec 검증 중 오류: {e}", pre.rstrip(".") or None, test_key=tk)
+        # 같은 run 을 쓰는 시험들이 서로 다른 스칼라를 주면 잡 입력(run 단위 저장)이 모호하다
+        by_id: dict[str, tuple[str, RunRecord]] = {}
+        for tk, rs_ in self.tests_runs.items():
+            for r in rs_:
+                prev = by_id.get(r.run_id)
+                if prev is not None and prev[1].fetched_hash != r.fetched_hash:
+                    self.err(E.SCALAR_INPUT_INVALID, f"run {r.run_id} 가 시험 {prev[0]!r}·{tk!r} 에서 서로 다른 스칼라와 함께 쓰였습니다.",
+                             None, test_key=tk, run_id=r.run_id)
+                by_id.setdefault(r.run_id, (tk, r))
         self._dedupe_details()
 
     def _dedupe_details(self) -> None:
         seen: set[tuple[Any, ...]] = set()
         out = []
         for d in self.details:
-            k = (d["code"], d.get("field"), d.get("test_key"), d.get("run_id"), d.get("slot"), d.get("param"))
+            k = (d["code"], None if d["code"] in _LOOSE_DEDUPE_CODES else d.get("field"), d.get("test_key"), d.get("run_id"),
+                 d.get("slot"), d.get("param"))
             if k in seen:
                 continue
             seen.add(k)
             out.append(d)
         self.details = out
+
+    # ---------------------------------------------------------------- (1.4) 마찰 해석
+    def _friction_for(self, t: Mapping[str, Any]) -> tuple[dict[str, Any], str]:
+        """(해석된 friction, 출처 "test"|"top"|"default"). 우선순위: 시험별 > 최상위 > TestSpec 기본 (api.md §4.2·A-9)."""
+        if t.get("friction") is not None:
+            return dict(t["friction"]), "test"
+        top = self.req.get("friction")
+        if top is not None:
+            return {k: v for k, v in top.items() if k != "share_with"}, "top"
+        spec = self.specs.get(t["test_key"])
+        mode = getattr(spec, "default_friction_mode", None) or _DEFAULT_FRICTION_MODE.get(t["test_type"], "fixed")
+        return {"mode": mode}, "default"
+
+    def _emits_mu(self, spec: Any, t: Mapping[str, Any], manifest: Mapping[str, Any]) -> bool:
+        """TestSpec 이 마찰 변수 μ 를 식별 변수로 내는가 (굽힘은 아님). param_space 로 확인하고 실패하면 이름 규칙."""
+        probe = {**t, "friction": {"mode": "identify"}}
+        try:
+            return any(p.name == "mu" for p in spec.param_space(probe, manifest).params)
+        except Exception:  # noqa: BLE001
+            return t["test_type"] in _DEFAULT_FRICTION_MODE
+
+    # ================================================================ ⑤-b (1.4) kind 확정
+    def _resolve_kind(self, i: int, t: dict[str, Any], spec: Any, runs: Sequence[RunRecord]) -> bool:
+        """`geometry.kind = auto` 를 TestSpec 이 확정한다(testspec.md §13.1). 확정 kind 로 요청을 갱신한다. 실패 시 False."""
+        g = t["geometry"]
+        if g["kind"] != "auto":
+            return True
+        tk, pre = t["test_key"], self.field_prefix(i)
+        fn = getattr(spec, "resolve_geometry_kind", None)
+        resolved: Any = None
+        if fn is None:
+            self.err(E.GEOMETRY_KIND_AMBIGUOUS, f"TestSpec {t['test_type']!r} 는 geometry.kind=auto 를 지원하지 않습니다.",
+                     pre + "geometry.kind", test_key=tk)
+            return False
+        try:
+            resolved = fn(dict(g), runs)
+        except Exception as e:  # noqa: BLE001
+            code = getattr(e, "code", None)
+            self.err(code if code in E.VALIDATION_CODES else E.GEOMETRY_KIND_AMBIGUOUS, f"형상 kind 를 확정할 수 없습니다: {e}",
+                     pre + "geometry.kind", test_key=tk)
+            return False
+        if not isinstance(resolved, str) or resolved in ("", "auto"):
+            self.err(E.GEOMETRY_KIND_AMBIGUOUS, "MatNexus 단면 모양·치수로 형상 kind 를 정할 수 없습니다.", pre + "geometry.kind", test_key=tk)
+            return False
+        g["kind_requested"] = "auto"
+        g["kind"] = resolved
+        self._check_geometry_fields(t, pre, tk, resolved)
+        return True
+
+    def step5b(self) -> None:
+        """확정된 kind 에 대한 스칼라 응답 규칙: 압축 cylinder 만 (testspec.md §13.6)."""
+        for i, t in enumerate(self.req["tests"]):
+            tk = t["test_key"]
+            kind = t["geometry"]["kind"]
+            if t["test_type"] == "compression" and kind == "cylinder":
+                continue
+            for r in self.tests_runs.get(tk, []):
+                if r.scalars:
+                    self.err(E.SCALAR_RESPONSE_UNSUPPORTED,
+                             f"스칼라 측정값 {sorted(r.scalars)} 는 압축 cylinder 에서만 응답으로 쓸 수 있습니다 (현재 {t['test_type']}·{kind}).",
+                             self.field_prefix(i) + "run_scalars", test_key=tk, run_id=r.run_id)
+        self._dedupe_details()
 
     # ================================================================ ⑥ 곡선 품질 (점 수)
     def step6(self) -> None:
@@ -634,8 +804,25 @@ class _Validator:
             for k, v in (g.get("dimensions") or {}).items():
                 if not v > 0:
                     self.err(E.GEOMETRY_DIMENSION_INVALID, f"치수 {k}={v} 는 0 보다 커야 합니다.", f"{f}.dimensions.{k}", test_key=tk)
+            for d in _DIRECT_DIMS:
+                if d in g and not g[d] > 0:
+                    self.err(E.GEOMETRY_DIMENSION_INVALID, f"치수 {d}={g[d]} 는 0 보다 커야 합니다.", f"{f}.{d}", test_key=tk)
+            if kind == "frustum":
+                for d in ("top_diameter", "bottom_diameter"):
+                    if d not in g:
+                        self.err(E.GEOMETRY_DIMENSION_MISSING, f"frustum 은 {d} 가 필수입니다 (MatNexus 에 해당 치수 키가 없음).",
+                                 f"{f}.{d}", test_key=tk)
+            if t["test_type"] == "compression" and kind in ("box", "layered_box"):
+                for k in sorted(set(g.get("dimensions") or {}) - _COMPRESSION_BOX_KEYS):
+                    self.err(E.GEOMETRY_DIMENSION_INVALID, f"압축 {kind} 의 치수 키 {k!r} 는 쓸 수 없습니다 (허용 {sorted(_COMPRESSION_BOX_KEYS)}).",
+                             f"{f}.dimensions.{k}", test_key=tk)
             slot_names = {s["slot"] for s in man["material_slots"]}
             layers = g.get("layers") or []
+            if kind == "layered_box" and (man.get("symmetry") or {}).get("type") == "eighth":
+                seq = [(la["slot"], la["thickness"]) for la in layers]
+                if not _is_palindrome(seq, tol):
+                    self.err(E.GEOMETRY_SYMMETRY_INCOMPATIBLE,
+                             "레시피 대칭이 eighth 인데 layers 가 대칭(슬롯·두께 회문)이 아닙니다.", f"{f}.layers", test_key=tk)
             if kind == "layered_box":
                 for k, la in enumerate(layers):
                     if not la["thickness"] > 0:
@@ -643,14 +830,16 @@ class _Validator:
                     if la["slot"] not in slot_names:
                         self.err(E.SLOT_UNKNOWN, f"layers[{k}].slot {la['slot']!r} 가 레시피에 없습니다.", f"{f}.layers[{k}].slot",
                                  test_key=tk, slot=la["slot"])
-                total_t = (g.get("dimensions") or {}).get("thickness")
+                # 적층 합이 맞춰야 하는 치수: 굽힘 thickness, (1.4) 압축은 하중축 z 적층이면 height, y 적층이면 thickness (메셔와 같은 규칙)
+                sum_key = "height" if t["test_type"] == "compression" and (g.get("stack_axis") or "z") == "z" else "thickness"
+                total_t = (g.get("dimensions") or {}).get(sum_key)
                 if total_t is None:
-                    vals = [r.specimen_dimensions.get("thickness") for r in self.tests_runs.get(tk, [])]
+                    vals = [r.specimen_dimensions.get(sum_key) for r in self.tests_runs.get(tk, [])]
                     total_t = next((v for v in vals if v is not None), None)
                 s_sum = sum(la["thickness"] for la in layers)
                 if total_t is not None and abs(s_sum - total_t) > tol * max(abs(total_t), 1e-30):
                     self.err(E.GEOMETRY_DIMENSION_INVALID,
-                             f"layers 두께 합 {s_sum:g} 가 thickness {total_t:g} 와 상대오차 {tol:g} 를 넘게 다릅니다.", f"{f}.layers", test_key=tk)
+                             f"layers 두께 합 {s_sum:g} 가 {sum_key} {total_t:g} 와 상대오차 {tol:g} 를 넘게 다릅니다.", f"{f}.layers", test_key=tk)
             if kind == "stp":
                 rec = self.ctx.files.get(g["file_id"]) if g.get("file_id") else None
                 if rec is None:
@@ -754,16 +943,140 @@ class _Validator:
                     if have and _version_lt(have, min_v):
                         self.err(E.SOLVER_ANALYSIS_UNSUPPORTED, f"솔버 버전 {have!r} 이 레시피 최소 버전 {min_v!r} 보다 낮습니다.",
                                  self.field_prefix(i) + "recipe", test_key=tk)
-        fr = self.req.get("friction")
-        if fr is not None:
-            if fr["mode"] == "identify":
-                self.err(E.FRICTION_IDENTIFY_UNSUPPORTED, "1차(굽힘)에서는 friction.mode=identify 를 지원하지 않습니다.", "friction.mode")
-            elif fr.get("value") is not None:
-                for i, t in enumerate(self.req["tests"]):
-                    if "fric" not in {p["name"] for p in self.recipe_rows[t["test_key"]]["manifest"]["parameters"]}:
-                        self.err(E.RECIPE_PARAM_UNKNOWN, "friction.value 를 받을 레시피 파라미터 fric 이 없습니다.", "friction.value",
-                                 test_key=t["test_key"], param="fric")
+        self._step9_friction()
+        self._step9_compliance()
+        self._step9_family_and_model(caps, solver_name)
         self.step9_explicit(caps)
+
+    # ---------------------------------------------------------------- (1.4) 마찰·컴플라이언스·재료군·모델 차원
+    def _step9_friction(self) -> None:
+        tests = self.req["tests"]
+        by_key = {t["test_key"]: t for t in tests}
+        top = self.req.get("friction")
+        top_reported = False
+        for i, t in enumerate(tests):
+            tk = t["test_key"]
+            pre = self.field_prefix(i)
+            spec = self.specs[tk]
+            man = self.recipe_rows[tk]["manifest"]
+            fr, src = self._friction_for(t)
+            ffield = pre + "friction" if src == "test" else "friction"
+            if src == "test" and fr.get("share_with") is not None:
+                self._check_share(i, t, fr, by_key)
+                continue
+            mode = fr.get("mode")
+            if mode == "identify":
+                if not self._emits_mu(spec, t, man):
+                    if src == "top":
+                        if not top_reported:
+                            self.err(E.FRICTION_IDENTIFY_UNSUPPORTED,
+                                     f"friction.mode=identify 를 지원하지 않는 시험 종류가 있습니다 ({t['test_type']} 는 μ 를 식별하지 않음).",
+                                     "friction.mode")
+                            top_reported = True
+                    else:
+                        self.err(E.FRICTION_IDENTIFY_UNSUPPORTED, f"{t['test_type']} 시험은 friction.mode=identify 를 지원하지 않습니다.",
+                                 ffield + ".mode", test_key=tk)
+                    continue
+                lo, hi, init = fr.get("lower"), fr.get("upper"), fr.get("initial")
+                if lo is not None and hi is not None and not lo < hi:
+                    self.err(E.PARAM_RANGE_INVALID, f"friction lower({lo:g}) 는 upper({hi:g}) 보다 작아야 합니다.", ffield, test_key=tk, param="mu")
+                if init is not None and ((lo is not None and init < lo) or (hi is not None and init > hi)):
+                    self.err(E.PARAM_RANGE_INVALID, f"friction initial({init:g}) 가 [lower, upper] 밖입니다.", ffield + ".initial", test_key=tk, param="mu")
+            elif mode == "fixed" and fr.get("value") is not None:
+                if "fric" not in {p["name"] for p in man["parameters"]}:
+                    self.err(E.RECIPE_PARAM_UNKNOWN, "friction.value 를 받을 레시피 파라미터 fric 이 없습니다.", ffield + ".value",
+                             test_key=tk, param="fric")
+
+    def _check_share(self, i: int, t: Mapping[str, Any], fr: Mapping[str, Any], by_key: Mapping[str, Mapping[str, Any]]) -> None:
+        """`friction.share_with` 규칙 (testspec.md §13.5): 위반은 FRICTION_SHARE_INVALID."""
+        tk = t["test_key"]
+        f = self.field_prefix(i) + "friction"
+        target = fr["share_with"]
+
+        def bad(msg: str) -> None:
+            self.err(E.FRICTION_SHARE_INVALID, msg, f + ".share_with", test_key=tk)
+
+        extra = sorted(k for k in ("mode", "value", "lower", "upper", "initial") if fr.get(k) is not None)
+        if extra:
+            bad(f"share_with 와 {extra} 는 함께 쓸 수 없습니다.")
+        if t["test_type"] != "compression":
+            bad("share_with 는 압축 시험에서만 쓸 수 있습니다.")
+        if target == tk:
+            bad("자기 자신을 가리킬 수 없습니다.")
+            return
+        tgt = by_key.get(target)
+        if tgt is None:
+            bad(f"share_with 대상 시험 {target!r} 이 tests 에 없습니다.")
+            return
+        if tgt["test_type"] != "compression":
+            bad(f"대상 시험 {target!r} 이 압축이 아닙니다.")
+            return
+        tfr, _ = self._friction_for(tgt)
+        if tfr.get("share_with") is not None:
+            bad(f"대상 시험 {target!r} 도 share_with 를 쓰고 있습니다 (사슬 금지).")
+        elif tfr.get("mode") != "identify":
+            bad(f"대상 시험 {target!r} 의 μ 가 identify 가 아닙니다 (fixed 대상은 공유할 변수가 없음).")
+
+    def _resolved_channel(self, t: Mapping[str, Any], runs: Sequence[RunRecord]) -> str:
+        """`displacement_channel=auto` 의 압축 선택 (testspec.md §13.3): extensometer -> strain, prefer_strain 설정, displacement 없고 strain 만 있으면 strain."""
+        dc = t.get("displacement_channel", "auto")
+        if dc != "auto":
+            return dc
+        has_strain = all("strain" in r.channels for r in runs)
+        has_disp = all("displacement" in r.channels for r in runs)
+        if t.get("extensometer") is not None:
+            return "strain"
+        if has_strain and (self.cfg.get("testspec.compression.prefer_strain") or not has_disp):
+            return "strain"
+        return "displacement"
+
+    def _step9_compliance(self) -> None:
+        """`tests[].compliance.mode=identify` 조건 (testspec.md §13.5.1): 압축·크로스헤드 채널·모든 identify 슬롯 E 고정."""
+        slots = self.req["materials"]["slots"]
+        e_free = [s["slot"] for s in slots
+                  if s["role"] == "identify" and (s.get("params") or {}).get("E", {}).get("fixed_value") is None]
+        for i, t in enumerate(self.req["tests"]):
+            comp = t.get("compliance")
+            if comp is None or comp["mode"] != "identify":
+                continue
+            tk = t["test_key"]
+            f = self.field_prefix(i) + "compliance"
+            why: list[str] = []
+            if t["test_type"] != "compression":
+                why.append("압축 시험이 아닙니다")
+            elif self._resolved_channel(t, self.tests_runs.get(tk, [])) != "displacement":
+                why.append("선택된 변위 채널이 크로스헤드(displacement)가 아닙니다")
+            if e_free:
+                why.append(f"identify 슬롯 {e_free} 의 E 가 fixed_value 로 고정되지 않았습니다")
+            if why:
+                self.err(E.COMPLIANCE_IDENTIFY_UNSUPPORTED, "컴플라이언스 C 식별을 쓸 수 없습니다: " + "; ".join(why) + ".", f + ".mode", test_key=tk)
+
+    def _is_axisym(self, tk: str, man: Mapping[str, Any]) -> bool:
+        t = next(x for x in self.req["tests"] if x["test_key"] == tk)
+        return (t["geometry"]["kind"] in ("cylinder", "frustum") or man["specimen"]["element"]["topology"] == "quad4_axisym"
+                or (man.get("symmetry") or {}).get("type") == "axisym")
+
+    def _step9_family_and_model(self, caps: Any, solver_name: str) -> None:
+        if caps is None:
+            return
+        families = frozenset(getattr(caps, "material_families", frozenset({"j2_plasticity"})))
+        for j, s in enumerate(self.req["materials"]["slots"]):
+            model = self.models.get(s["slot"])
+            if model is None:
+                continue
+            fam = getattr(model.capabilities(), "family", "j2_plasticity")
+            if fam not in families:
+                self.err(E.MATERIAL_FAMILY_UNSUPPORTED, f"재료 모델 {self.model_names[s['slot']]!r} 의 재료군 {fam!r} 을 솔버 {solver_name!r} 가 지원하지 않습니다.",
+                         f"materials.slots[{j}].material_model", slot=s["slot"])
+        dims = frozenset(getattr(caps, "model_dimensions", frozenset({"3d"})))
+        for i, t in enumerate(self.req["tests"]):
+            tk = t["test_key"]
+            man = self.recipe_rows[tk]["manifest"]
+            axisym = man["specimen"]["element"]["topology"] == "quad4_axisym" or (man.get("symmetry") or {}).get("type") == "axisym"
+            need = "axisym" if axisym else "3d"
+            if need not in dims:
+                self.err(E.SOLVER_MODEL_UNSUPPORTED, f"솔버 {solver_name!r} 가 레시피 {t['recipe']} 의 모델 차원 {need!r} 을 지원하지 않습니다 (지원 {sorted(dims)}).",
+                         self.field_prefix(i) + "recipe", test_key=tk)
 
     def step9_explicit(self, caps: Any) -> None:
         cfg = self.cfg
@@ -780,6 +1093,11 @@ class _Validator:
         for tk in targets:
             row = self.recipe_rows[tk]
             man = row["manifest"]
+            if self._is_axisym(tk, man):
+                # (1.4) 축대칭 케이스는 낙하 모델 요소 정식화와 비교할 수 없다: 거절하지 않고 엔진이 skipped(axisymmetric_model)로 기록한다
+                self.warn(E.EXPLICIT_CHECK_SKIPPED, f"테스트 {tk}: 축대칭 모델은 explicit 재현 검사를 하지 않습니다 (axisymmetric_model).", test_key=tk)
+                active.append(tk)
+                continue
             reason = None
             if not man["deck"]["controls"].get("explicit"):
                 reason = "레시피에 explicit 제어 파일이 없습니다."
@@ -832,6 +1150,8 @@ class _Validator:
         first = (self.tests_runs.get(tk) or [None])[0]
         dims = dict(first.specimen_dimensions) if first is not None else {}
         dims.update(g.get("dimensions") or {})
+        direct = {d: g[d] for d in _DIRECT_DIMS if d in g}
+        dims.update(direct)
         layers = [[f"layer:{k}", la["thickness"]] for k, la in enumerate(g.get("layers") or [])]
         region_slot: dict[str, str] = {}
         if kind == "layered_box":
@@ -851,7 +1171,8 @@ class _Validator:
             for r in spec.reference_points(man):
                 refs.append({"name": r.name, "locate": dict(r.locate)})
         return {
-            "kind": kind, "dimensions": dims, "dimension_overrides": dict(g.get("dimensions") or {}),
+            "kind": kind, "kind_requested": g.get("kind_requested", kind), "dimensions": dims,
+            "dimension_overrides": {**(g.get("dimensions") or {}), **direct},
             "layers": layers, "stack_axis": g.get("stack_axis") or "z", "file_id": g.get("file_id"),
             "placement": g.get("placement") or {}, "body_slots": g.get("body_slots") or [],
             "region_slots": region_slot,
@@ -882,6 +1203,8 @@ class _Validator:
                 "recipe_params_si": dict(t.get("recipe_params") or {}),
                 "user_window": dict(t.get("user_window") or {}),
                 "weight": float(t.get("weight", 1.0)),
+                "friction": self._friction_for(t)[0] if "share_with" not in (t.get("friction") or {}) else dict(t["friction"]),
+                "extensometer": t.get("extensometer"), "region_weights": t.get("region_weights"), "compliance": t.get("compliance"),
             })
         slots = []
         for s in self.req["materials"]["slots"]:
@@ -899,6 +1222,24 @@ class _Validator:
             "friction": friction, "budget": budget, "seed": seed, "explicit_check": self.explicit,
             "request_hash": "",  # 호출자가 채운다
         }
+
+
+def _is_palindrome(seq: Sequence[tuple[str, float]], tol: float) -> bool:
+    n = len(seq)
+    for k in range(n // 2):
+        (sa, ta), (sb, tb) = seq[k], seq[n - 1 - k]
+        if sa != sb or abs(ta - tb) > tol * max(abs(ta), abs(tb), 1e-30):
+            return False
+    return True
+
+
+def _with_scalars(r: RunRecord, vals: Mapping[str, float] | None) -> RunRecord:
+    if not vals:
+        return r
+    scalars = {**r.scalars, **{str(k): float(v) for k, v in vals.items()}}
+    h = sha256_json({"test_type_key": r.test_type_key, "channels": r.channels, "specimen_dimensions": dict(r.specimen_dimensions),
+                     "scalars": scalars})
+    return dataclasses.replace(r, scalars=scalars, fetched_hash=h)
 
 
 def _version_lt(have: str, need: str) -> bool:
@@ -924,6 +1265,8 @@ def validate_request(body: Any, ctx: ValidationContext, job_id: str) -> Validate
     v.step3()
     v.step4()
     v.step5()
+    if not v.has_error_in([5]):
+        v.step5b()
     if not v.has_error_in([5]):
         if not v.has_error_in([1, 2, 3, 4]):
             v.step6()

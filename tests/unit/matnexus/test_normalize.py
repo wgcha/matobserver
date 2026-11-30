@@ -57,3 +57,34 @@ def test_api_duplicate_run_key_with_different_data_across_tests(active_env):
     t2["inline_runs"] = [inline_run()]  # 같은 데이터면 허용
     b["tests"][1] = {**t2, "test_key": "b"}
     assert e.post_job(b).status_code == 201
+
+
+# ---------------------------------------------------------------- (1.4) scalars · specimen_meta (B-25·B-26)
+from be_support import compression_inline_run  # noqa: E402
+
+
+def test_compression_inline_run_maps_strain_and_meta():
+    r = normalize_inline_run(compression_inline_run())
+    assert r.test_type_key == "compression" and {"force", "displacement", "strain", "time"} <= set(r.channels)
+    assert r.specimen_meta == {"cross_section": "circle", "area_m2": None, "standard": None, "curve_origin": "measured",
+                               "dimension_sources": {"height": "request", "diameter": "request"}}
+    assert r.scalars == {}
+
+
+def test_inline_scalars_fill_record_and_change_hash_only_when_present():
+    base = normalize_inline_run(compression_inline_run())
+    with_s = normalize_inline_run(compression_inline_run(scalars={"barrel_diameter": 0.0135}))
+    assert with_s.scalars == {"barrel_diameter": 0.0135} and with_s.fetched_hash != base.fetched_hash
+    assert normalize_inline_run(compression_inline_run(scalars={})).fetched_hash == base.fetched_hash
+
+
+@pytest.mark.parametrize("scalars", [{"bogus": 1.0}, {"barrel_diameter": 0.0}, {"barrel_diameter": -1.0}, {"barrel_diameter": float("nan")}])
+def test_invalid_inline_scalars(scalars):
+    with pytest.raises(InlineRunError) as ei:
+        normalize_inline_run(compression_inline_run(scalars=scalars))
+    assert ei.value.code == "SCALAR_INPUT_INVALID" and ei.value.field.startswith("scalars.")
+
+
+def test_flexural_hash_and_meta_defaults_unchanged():
+    r = normalize_inline_run(inline_run())
+    assert r.specimen_meta["curve_origin"] == "measured" and r.scalars == {}

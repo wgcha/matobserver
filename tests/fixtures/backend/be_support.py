@@ -47,6 +47,9 @@ RUN_ID_MISSING = "6f1c2a3b-0000-4000-8000-0000000000aa"
 SPECIMEN_ID = "5a5a5a5a-0000-4000-8000-000000000001"
 MATERIAL_ID = "3c3c3c3c-0000-4000-8000-000000000001"
 RECIPE_REF = "bending3p-param@1"
+COMP_RUN_ID = "6f1c2a3b-0000-4000-8000-0000000000c1"
+COMP_RUN_ID_2 = "6f1c2a3b-0000-4000-8000-0000000000c2"
+COMP_SPECIMEN_ID = "5a5a5a5a-0000-4000-8000-0000000000c1"
 
 
 def sha256_hex(text: str) -> str:
@@ -60,6 +63,13 @@ def load_json(*parts: str) -> Any:
 def inline_run(run_key: str = "spec01") -> dict[str, Any]:
     r = json.loads((SHARED / "flexural_inline_run.json").read_text(encoding="utf-8"))
     r["run_key"] = run_key
+    return r
+
+
+def compression_inline_run(run_key: str = "cmp01", **over: Any) -> dict[str, Any]:
+    r = json.loads((SHARED / "compression_inline_run.json").read_text(encoding="utf-8"))
+    r["run_key"] = run_key
+    r.update(over)
     return r
 
 
@@ -96,7 +106,14 @@ class FakeMatNexus:
             ("displacement", "force"): load_json("matnexus", "curve_displacement_force.json"),
             ("time", "force"): load_json("matnexus", "curve_time_force.json"),
         }
-        self.dimensions: dict[str, dict[str, Any]] = {SPECIMEN_ID: load_json("matnexus", "dimensions_flexural.json")}
+        self.dimensions: dict[str, dict[str, Any]] = {SPECIMEN_ID: load_json("matnexus", "dimensions_flexural.json"),
+                                                      COMP_SPECIMEN_ID: load_json("matnexus", "dimensions_compression_circle.json")}
+        # (1.4) 압축 run·곡선·시험 실효 치수 (MatNexus v1.352 응답 기록)
+        self.runs[COMP_RUN_ID] = load_json("matnexus", "run_compression.json")
+        self.curves[("displacement", "force", COMP_RUN_ID)] = load_json("matnexus", "curve_compression_displacement_force.json")
+        self.curves[("strain", "force", COMP_RUN_ID)] = load_json("matnexus", "curve_compression_strain_force.json")
+        self.curves[("time", "force", COMP_RUN_ID)] = load_json("matnexus", "curve_compression_time_force.json")
+        self.instrument_dims: dict[str, dict[str, Any]] = {COMP_RUN_ID: load_json("matnexus", "instrument_dimensions_compression.json")}
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -115,8 +132,11 @@ class FakeMatNexus:
             if parts[2] not in self.runs:
                 return httpx.Response(404, json={"detail": "not found"})
             key = (request.url.params.get("x"), request.url.params.get("y"))
-            body = self.curves.get(key)
+            body = self.curves.get(key + (parts[2],)) or self.curves.get(key)
             return httpx.Response(200, json=body) if body else httpx.Response(422, json={"detail": "unknown channel"})
+        if parts[:2] == ["api", "test-runs"] and len(parts) == 4 and parts[3] == "instrument-dimensions":
+            body = self.instrument_dims.get(parts[2])
+            return httpx.Response(200, json=body) if body else httpx.Response(404, json={"detail": "not found"})
         if parts[:2] == ["api", "specimens"] and len(parts) == 4 and parts[3] == "dimensions":
             body = self.dimensions.get(parts[2])
             return httpx.Response(200, json=body) if body else httpx.Response(404, json={"detail": "not found"})
@@ -233,20 +253,124 @@ class LsdynaOnlyMat(Mat001):
         return dataclasses.replace(super().capabilities(), solvers=frozenset({"lsdyna"}))
 
 
+class AnySolverMat001(Mat001):
+    """축대칭 대역 솔버를 포함해 모든 대역 솔버를 지원하는 재료 모델 대역 (압축 검증 시험용)."""
+
+    name = "mat001_any"
+
+    def capabilities(self):
+        return dataclasses.replace(super().capabilities(), solvers=frozenset({"surrogate_beam", "lsdyna", "axisym_solver"}))
+
+
+class FamilyMat001(Mat001):
+    """비-J2 재료군을 선언하는 재료 모델 대역 (MATERIAL_FAMILY_UNSUPPORTED 시험용)."""
+
+    name = "family_mat"
+
+    def capabilities(self):
+        return dataclasses.replace(super().capabilities(), family="hyperelastic")
+
+
+class AxisymSolver(SurrogateBeamAdapter):
+    """축대칭(`axisym`)까지 지원하는 솔버 대역. 기본 `surrogate_beam` 은 3D 만 지원한다."""
+
+    name = "axisym_solver"
+
+    def capabilities(self):
+        return dataclasses.replace(super().capabilities(), model_dimensions=frozenset({"3d", "axisym"}))
+
+
 class FakeCompressionSpec(BendingTestSpec):
-    """MatNexus `compressive` 를 맡는 두 번째 TestSpec 대역 (RUN_TEST_TYPE_MISMATCH·RECIPE_TEST_TYPE_MISMATCH 시험용)."""
+    """압축 TestSpec 대역(Backend 검증 시험용; 실제 TestSpec 은 Impl-Optim 소유). MatNexus `compression` 을 맡고, 허용 형상·필수 채널·치수·
+    μ 변수(`param_space`)·`resolve_geometry_kind` 만 계약대로 흉내 낸다. `validate` 는 아무것도 보고하지 않는다."""
 
     name = "compression"
-    matnexus_test_type_keys = ("compressive",)
+    matnexus_test_type_keys = ("compression",)
+    load_mode = "uniaxial_compression"
 
+    def allowed_geometries(self):
+        return ("cylinder", "frustum", "box", "layered_box", "stp")
+
+    def required_channels(self):
+        return (("force",), ("displacement", "strain"))
+
+    def required_dimensions(self):
+        return ("height",)
+
+    def validate(self, test_input, runs, manifest):
+        return []
+
+    def param_space(self, test_input, manifest):
+        from matobserver.core.types import ParamSpace, ParamSpec
+
+        fr = test_input.get("friction") or {"mode": "identify"}
+        if fr.get("share_with") is None and fr.get("mode", "identify") == "identify":
+            return ParamSpace(params=(ParamSpec("mu", "1", 0.0, 0.5, 0.1, "linear", "plastic"),))
+        return ParamSpace(params=())
+
+    def param_targets(self):
+        return {"mu": "recipe:fric"}
+
+    def resolve_geometry_kind(self, geometry_input, runs):
+        kind = geometry_input.get("kind", "auto")
+        if kind != "auto":
+            return kind
+        cs = {(r.specimen_meta or {}).get("cross_section") for r in runs} - {None}
+        if len(cs) == 1:
+            return {"circle": "cylinder", "rectangle": "box"}.get(next(iter(cs)), "auto")
+        return "auto"
+
+
+class FakeAxisymMesher:
+    """cylinder·frustum 메셔 대역 (실제는 Impl-Mesh 소유). 검증만 한다."""
+
+    role = "specimen"
+    version = "1.0.0"
+    name = "cylinder"
+
+    def __init__(self, options=None) -> None:
+        self.options = dict(options or {})
+
+    def validate(self, spec):
+        return []
+
+    def mesh(self, spec, options, out_dir):  # pragma: no cover - 검증 단계에서는 부르지 않는다
+        raise NotImplementedError
+
+
+class FakeFrustumMesher(FakeAxisymMesher):
+    name = "frustum"
+
+
+_REPLACED_BY_FAKES = {("test_spec", "compression"), ("geometry_mesher", "cylinder"), ("geometry_mesher", "frustum")}
 
 EXTRA_PLUGINS_YAML = """\
 schema_version: "1.0"
 plugins:
   - {type: solver, name: implicit_only, class: "be_support:ImplicitOnlySolver", version: "1.0.0", enabled: true}
+  - {type: solver, name: axisym_solver, class: "be_support:AxisymSolver", version: "1.0.0", enabled: true}
   - {type: material_model, name: lsdyna_only_mat, class: "be_support:LsdynaOnlyMat", version: "1.0.0", enabled: true}
+  - {type: material_model, name: mat001_any, class: "be_support:AnySolverMat001", version: "1.0.0", enabled: true}
+  - {type: material_model, name: family_mat, class: "be_support:FamilyMat001", version: "1.0.0", enabled: true}
   - {type: test_spec, name: compression, class: "be_support:FakeCompressionSpec", version: "1.0.0", enabled: true}
+  - {type: geometry_mesher, name: cylinder, class: "be_support:FakeAxisymMesher", version: "1.0.0", enabled: true}
+  - {type: geometry_mesher, name: frustum, class: "be_support:FakeFrustumMesher", version: "1.0.0", enabled: true}
 """
+
+
+def base_plugins_dir(root: Path) -> Path:
+    """`config/plugins.d` 의 복사본에서 대역이 대신할 항목(압축 TestSpec·축대칭 메셔)을 뺀다.
+
+    다른 소유자가 같은 이름의 실제 플러그인을 등록해도(레지스트리는 중복을 거부한다) 이 시험은 대역으로만 돈다."""
+    import yaml
+
+    d = root / "base_plugins.d"
+    d.mkdir(parents=True, exist_ok=True)
+    for f in sorted(PLUGINS_DIR.glob("*.yaml")):
+        doc = yaml.safe_load(f.read_text(encoding="utf-8")) or {}
+        doc["plugins"] = [e for e in doc.get("plugins") or [] if (e.get("type"), e.get("name")) not in _REPLACED_BY_FAKES]
+        (d / f.name).write_text(yaml.safe_dump(doc, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    return d
 
 
 def extra_plugins_dir(root: Path) -> Path:
@@ -254,6 +378,38 @@ def extra_plugins_dir(root: Path) -> Path:
     d.mkdir(parents=True, exist_ok=True)
     (d / "extra.yaml").write_text(EXTRA_PLUGINS_YAML, encoding="utf-8")
     return d
+
+
+def compression_manifest(m: dict[str, Any], *, axisym: bool = True, symmetry: str | None = None) -> dict[str, Any]:
+    """굽힘 레시피 매니페스트를 압축 레시피 모양으로 바꾼다(검증 단계 시험용; 정적 검사를 거치지 않는다)."""
+    m = copy.deepcopy(m)
+    m["test_type"] = "compression"
+    if axisym:
+        m["symmetry"] = {"type": "axisym", "planes": [], "force_scale": 1.0}
+        m["specimen"]["geometry_kinds"] = ["cylinder", "frustum"]
+        m["specimen"]["element"]["topology"] = "quad4_axisym"
+        for sl in m["material_slots"]:
+            sl["section"] = {"keyword": "SECTION_SHELL", "elform": 15}
+    else:
+        m["symmetry"] = {"type": symmetry or "eighth", "planes": [], "force_scale": 1.0}
+        m["specimen"]["geometry_kinds"] = ["box", "layered_box"]
+    return m
+
+
+def patch_recipe_manifest(env: "Env", recipe_ref: str, mutate: Callable[[dict[str, Any]], dict[str, Any]]) -> None:
+    """레시피 저장소 조회를 가로채 `recipe_ref` 의 매니페스트를 `mutate` 로 바꿔 돌려준다 (레시피 내용·해시는 그대로)."""
+    repo = env.ctx.recipes
+    orig = repo.get_best
+    rid, _, ver = recipe_ref.partition("@")
+
+    def get_best(recipe_id: str, version: int):
+        row = orig(recipe_id, version)
+        if row is not None and recipe_id == rid and version == int(ver):
+            row = dict(row)
+            row["manifest"] = mutate(row["manifest"])
+        return row
+
+    repo.get_best = get_best  # type: ignore[method-assign]
 
 
 # ---------------------------------------------------------------------- 환경
@@ -333,7 +489,7 @@ def build_env(tmp_path: Path, *, hooks: EngineHooks | None = None, config_over: 
               mn: FakeMatNexus | None = None, clock: Any = None, extra_plugins: bool = False) -> Env:
     over = dict(config_over or {})
     if extra_plugins:
-        over["registry.paths"] = [str(PLUGINS_DIR), str(extra_plugins_dir(tmp_path))]
+        over["registry.paths"] = [str(base_plugins_dir(tmp_path)), str(extra_plugins_dir(tmp_path))]
     config = make_config(tmp_path, **over)
     registry = Registry.from_config(config)
     mn = mn or FakeMatNexus()
@@ -348,6 +504,36 @@ def build_env(tmp_path: Path, *, hooks: EngineHooks | None = None, config_over: 
 @pytest.fixture
 def env(tmp_path: Path):
     e = build_env(tmp_path)
+    yield e
+    e.client.close()
+    store = tmp_path / "data" / "recipes"
+    if store.exists():
+        unlock_tree(store)
+
+
+# ---------------------------------------------------------------------- (1.4) 압축 요청·환경
+SLOT_ANY = {"slot": "body", "role": "identify", "material_model": "mat001_any",
+            "reference": {"elastic": {"poisson_ratio": 0.3, "density": 7800.0}}}
+
+
+def mats(*slots: Mapping[str, Any], mode: str = "A") -> dict[str, Any]:
+    return {"mode": mode, "slots": list(slots)}
+
+
+def cmp_post(e: "Env", **over: Any) -> httpx.Response:
+    """압축 cylinder 요청 (축대칭 레시피·축대칭 솔버 대역; 레시피 매니페스트는 `ecmp` 픽스처가 압축 모양으로 바꿔 둔다)."""
+    b = calibration_body(test_type="compression", geometry={"kind": "cylinder", "height": 0.018, "diameter": 0.012},
+                         inline_runs=[compression_inline_run()], solver="axisym_solver", materials=mats(SLOT_ANY))
+    b.update(over)
+    return e.post_job(b)
+
+
+@pytest.fixture
+def ecmp(tmp_path: Path):
+    """압축(축대칭) 레시피로 바꿔 끼운 환경: 대역 TestSpec·메셔·솔버 포함."""
+    e = build_env(tmp_path, extra_plugins=True)
+    e.activate_recipe()
+    patch_recipe_manifest(e, RECIPE_REF, compression_manifest)
     yield e
     e.client.close()
     store = tmp_path / "data" / "recipes"
