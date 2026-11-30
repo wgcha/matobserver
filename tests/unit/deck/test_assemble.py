@@ -141,3 +141,98 @@ def test_deck_scanners(tmp_path):
     assert find_hardcoded_materials({"x.k": "*MAT_ELASTIC\n1 2 3\n"}) == ["x.k: *MAT_ELASTIC"]
     assert find_mass_scaling({"c.k": "*CONTROL_TIMESTEP\n       0.0       0.9         0       0.0   &dtms\n"}, {"dtms": 0.0}) == []
     assert find_mass_scaling({"c.k": "*CONTROL_TIMESTEP\n       0.0       0.9         0       0.0   &dtms\n"})
+
+
+# ======================================================================================
+# (1.4) 압축 덱 — S-14, S-19, S-20, 모델 차원 검사
+# ======================================================================================
+from matobserver.deck.assemble import incompatible_case_error, resolve_node_set  # noqa: E402
+
+COMPRESSION = ["compression-axisym", "compression-eighth"]
+
+
+@pytest.mark.parametrize("recipe", COMPRESSION)
+def test_s14_compression_reserved_includes_match_expected_text(recipe, tmp_path):
+    """S-14: 압축 픽스처(축대칭 cylinder, 3D eighth box) — mo_mat(SECTION_SHELL ELFORM 15·두께 1.0 / SECTION_SOLID),
+    mo_params(fric·mo_*, eighth mo_dend = 전체/2), mo_output(outer_surface 노드 이력)이 기대 텍스트와 일치."""
+    case = ss.make_case(recipe, tmp_path, params={"fric": 0.15})
+    d = assemble(case, {"body": ss.compression_material()}, tmp_path / "run", "implicit")
+    assert RESERVED6 <= set(d.files)
+    for name in ("mo_params.k", "mo_output.k", "mo_mat_body.k"):
+        assert (tmp_path / "run" / name).read_text() == (_FIX / "expected" / recipe / name).read_text(), name
+    p = kfile.read_parameters(kfile.read_k(d.workdir / "mo_params.k"))
+    assert p["fric"] == 0.15
+    if recipe == "compression-axisym":
+        blocks = kfile.read_k(d.workdir / "mo_mat_body.k")
+        sec = next(b for b in blocks if b.name == "SECTION_SHELL")
+        assert kfile.split_fields(sec.lines[0])[:2] == ["101", "15"]
+        assert [float(v) for v in kfile.split_fields(sec.lines[1])[:4]] == [1.0] * 4
+        hist = [int(v) for b in kfile.read_k(d.workdir / "mo_output.k") if b.name == "DATABASE_HISTORY_NODE"
+                for ln in b.lines for v in kfile.split_fields(ln) if v]
+        outer = resolve_node_set({"ref": "outer_surface"}, case)
+        assert set(outer) <= set(hist) and case.jig_mesh.reference_nodes["platen_top_ref"] in hist
+        assert p["mo_dend"] == pytest.approx(2.1)  # X_u 2 mm × 1.05, disp_scale 1
+    else:
+        assert p["mo_dend"] == pytest.approx(1.05)  # eighth: 상판 모델 변위 = 전체 2.1 mm / disp_scale 2
+        assert p["mo_htop"] == pytest.approx(5.0)  # 높이 중앙면 원점
+
+
+def test_s14_axisym_hourglass_and_elform14(tmp_path):
+    case = ss.make_case("compression-axisym", tmp_path)
+    b = case.slots[0]
+    b14 = dataclasses.replace(b, section={"keyword": "SECTION_SHELL", "elform": 14, "hourglass": {"ihq": 6, "qm": 0.1}})
+    d = assemble(dataclasses.replace(case, slots=(b14,)), {"body": ss.compression_material()}, tmp_path / "r", "implicit")
+    blocks = kfile.read_k(d.workdir / "mo_mat_body.k")
+    assert kfile.split_fields(next(x for x in blocks if x.name == "SECTION_SHELL").lines[0])[:2] == ["101", "14"]
+    hg = next(x for x in blocks if x.name == "HOURGLASS")
+    assert kfile.split_fields(hg.lines[0])[:3] == ["101", "6", "0.1"]
+    assert kfile.split_fields(next(x for x in blocks if x.name == "PART").lines[1])[4] == "101"
+
+
+def test_s14_model_dimension_mismatch_raises_incompatible_case(tmp_path):
+    ax = ss.make_case("compression-axisym", tmp_path / "a")
+    box = ss.make_case("compression-eighth", tmp_path / "b")
+    mat = {"body": ss.compression_material()}
+    exc = incompatible_case_error()
+    # 축대칭 메시 + SECTION_SOLID 슬롯
+    with pytest.raises(exc, match="SECTION_SHELL"):
+        assemble(dataclasses.replace(ax, slots=box.slots), mat, tmp_path / "x1", "implicit")
+    # 축대칭 ELFORM 은 14·15 만
+    bad = dataclasses.replace(ax.slots[0], section={"keyword": "SECTION_SHELL", "elform": 13})
+    with pytest.raises(exc, match="elform"):
+        assemble(dataclasses.replace(ax, slots=(bad,)), mat, tmp_path / "x2", "implicit")
+    # 축대칭 슬롯 ELFORM 혼용 금지
+    s2 = dataclasses.replace(ax.slots[0], slot="skin", section={"keyword": "SECTION_SHELL", "elform": 14}, part_ids=(2,))
+    with pytest.raises(exc, match="share one elform"):
+        assemble(dataclasses.replace(ax, slots=(ax.slots[0], s2)), {**mat, "skin": ss.compression_material()},
+                 tmp_path / "x3", "implicit")
+    # 3D 메시 + SECTION_SHELL 슬롯
+    with pytest.raises(exc, match="axisymmetric"):
+        assemble(dataclasses.replace(box, slots=ax.slots), mat, tmp_path / "x4", "implicit")
+    assert not any((tmp_path / f"x{i}").exists() for i in range(1, 5))  # 쓰기 전에 거절
+
+
+def test_s19_axisym_with_run_overrides_is_incompatible_override(tmp_path):
+    case = ss.make_case("compression-axisym", tmp_path)
+    ov = RunOverrides(section_by_slot={"body": {"elform": 15}}, forbid_mass_scaling=False)
+    with pytest.raises(IncompatibleOverride, match="axisymmetric"):
+        assemble(case, {"body": ss.compression_material()}, tmp_path / "ov", "explicit", ov)
+    assert not (tmp_path / "ov").exists()
+
+
+@pytest.mark.parametrize("recipe", COMPRESSION)
+def test_s20_mu_check_decks_differ_only_in_fric(recipe, tmp_path):
+    """S-20: μ 체크 해석(μ = 0, 0.3)의 덱은 mo_params.k 의 fric 한 줄만 다르다(모든 덱 파일·폴더 구조 동일)."""
+    mesh_dir = tmp_path / "shared"
+    base = ss.make_case(recipe, mesh_dir)
+    decks = {}
+    for mu in (0.0, 0.3):
+        case = dataclasses.replace(base, params_si={**base.params_si, "fric": mu})
+        d = assemble(case, {"body": ss.compression_material()}, tmp_path / f"mu{mu}", "implicit")
+        decks[mu] = {f: (d.workdir / f).read_text().splitlines() for f in d.files}
+    assert decks[0.0].keys() == decks[0.3].keys()
+    diffs = {f: [(a, b) for a, b in zip(decks[0.0][f], decks[0.3][f]) if a != b] for f in decks[0.0]}
+    diffs = {f: v for f, v in diffs.items() if v}
+    assert list(diffs) == ["mo_params.k"]
+    assert diffs["mo_params.k"] == [("R fric,0.0000000000e+00", "R fric,3.0000000000e-01")]
+    assert all(len(decks[0.0][f]) == len(decks[0.3][f]) for f in decks[0.0])

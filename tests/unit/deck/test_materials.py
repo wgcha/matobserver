@@ -116,8 +116,29 @@ def test_slot_file_parts_section_and_hourglass_override():
     hg = next(blk for blk in ov if blk.name == "HOURGLASS")
     assert kfile.split_fields(hg.lines[0])[:3] == ["22", "6", "0.1"]
     assert all(kfile.split_fields(p.lines[1])[4] == "22" for p in ov if p.name == "PART")
-    with pytest.raises(IncompatibleMaterial):
-        slot_file_text(SlotBinding("s", (1,), 1, 1, {"keyword": "SECTION_SHELL"}, None), NeutralMaterial(pl.elastic))
+    with pytest.raises(IncompatibleMaterial):  # (1.4) SECTION_SHELL 은 축대칭용으로 허용, 그 밖 키워드는 거절
+        slot_file_text(SlotBinding("s", (1,), 1, 1, {"keyword": "SECTION_BEAM"}, None), NeutralMaterial(pl.elastic))
+
+
+def test_axisym_section_shell_thickness_and_manifest_hourglass():
+    """(1.4) S14·S-14: *SECTION_SHELL ELFORM·두께 칸 T1–T4, 매니페스트 section.hourglass → *HOURGLASS·PART HGID."""
+    el = NeutralMaterial(ElasticBlock(7e10, 0.33, 2700.0))
+    b = SlotBinding("body", (1,), 101, 101, {"keyword": "SECTION_SHELL", "elform": 14, "hourglass": {"ihq": 4, "qm": 0.05}}, None)
+    blocks = kfile.parse_k(slot_file_text(b, el, shell_thickness_mm=10.0))
+    assert not any(blk.name == "SECTION_SOLID" for blk in blocks)
+    sec = next(blk for blk in blocks if blk.name == "SECTION_SHELL")
+    assert kfile.split_fields(sec.lines[0])[:2] == ["101", "14"]
+    assert [float(v) for v in kfile.split_fields(sec.lines[1])[:4]] == [10.0] * 4
+    hg = next(blk for blk in blocks if blk.name == "HOURGLASS")
+    assert kfile.split_fields(hg.lines[0])[:3] == ["101", "4", "0.05"]
+    assert kfile.split_fields(next(blk for blk in blocks if blk.name == "PART").lines[1])[4] == "101"
+    # 덮어쓰기 hourglass 가 매니페스트 값보다 우선
+    ov = kfile.parse_k(slot_file_text(b, el, section_override={"hourglass": {"ihq": 6, "qm": 0.1}}))
+    assert kfile.split_fields(next(blk for blk in ov if blk.name == "HOURGLASS").lines[0])[:3] == ["101", "6", "0.1"]
+    # 기본 두께 1.0 mm (G3-5)
+    d = kfile.parse_k(slot_file_text(SlotBinding("body", (1,), 1, 1, {"keyword": "SECTION_SHELL", "elform": 15}, None), el))
+    assert [float(v) for v in kfile.split_fields(next(x for x in d if x.name == "SECTION_SHELL").lines[1])[:4]] == [1.0] * 4
+    assert not any(x.name == "HOURGLASS" for x in d)
 
 
 def test_mat_rigid_roundtrip():

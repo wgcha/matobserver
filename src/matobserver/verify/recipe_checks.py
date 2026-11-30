@@ -4,6 +4,12 @@
 `{"code", "result": pass|warn|fail|skipped, "detail"?, "value"?, "threshold"?}`.
 임계값은 모두 설정 `recipe_verify.*`·`solver.explicit.max_ke_ratio`·`alignment.*`에서 온다.
 `check_reference_curve`는 엔진 공개 순수 함수(`engine.alignment.align_pair`, `engine.objective.curve_error`)만 쓴다(B-7).
+
+(1.4) 압축: 초기 기울기는 응답 `window.toe_method`(압축 기본 `max_slope`, testspec.md §5.2 ①–④)로 맞춘다 — F_peak 비율
+창(`force_window`)은 압축에서 소성 구간에 걸린다. `VERIFY_UNITS` 압축식 k_th = E·A₀/h₀(cylinder πD²/4, box W·T),
+frustum E·π·D_t·D_b/(4h₀). `VERIFY_PENETRATION`의 첫 출력 접촉력은 `max_slope`일 때 탄성 직선 예측을 뺀 초과분
+max(0, F₁ − k₀·x₁)으로 판정한다(압축은 탄성 기울기가 커서 정상 덱도 첫 출력 하중이 F_peak 의 수 %가 된다 — 계약
+해석, Verifier 확인 대상).
 """
 
 from __future__ import annotations
@@ -70,6 +76,65 @@ def initial_slope(x: np.ndarray, y: np.ndarray, lo: float, hi: float, min_points
     return float(k)
 
 
+def max_slope_fit(x: np.ndarray, y: np.ndarray, cfg: Config) -> tuple[float, float, float, float] | None:
+    """testspec.md §5.2 `max_slope` ①–④ → (k₀, b, x_fit_lo, x_fit_hi). 맞춤 원본 점 < toe_fit_min_points 이면 None."""
+    x = np.asarray(x, dtype=float)
+    y = np.asarray(y, dtype=float)
+    if len(y) < 3:
+        return None
+    fpk = float(np.max(y))
+    if fpk <= 0:
+        return None
+    i_half = int(np.argmax(y >= 0.5 * fpk))
+    x0, x_half = float(x[0]), float(x[i_half])
+    if x_half <= x0:
+        return None
+    n = max(int(cfg.get("alignment.filter.presample_points")), 10)
+    xs = np.linspace(x0, x_half, n)
+    ys = np.interp(xs, x, y)
+    frac = float(cfg.get("alignment.max_slope_window_frac"))
+    width = frac * (x_half - x0)
+    m = max(2, int(round(width / (xs[1] - xs[0]))) + 1)
+    if m > n:
+        m = n
+    floor = float(cfg.get("alignment.contact_force_ratio")) * fpk
+    nwin = n - m + 1
+    ks = np.full(nwin, -np.inf)
+    for i in range(nwin):
+        wx, wy = xs[i:i + m], ys[i:i + m]
+        if float(np.mean(wy)) < floor:
+            continue
+        dx = wx - wx.mean()
+        den = float(np.dot(dx, dx))
+        if den > 0:
+            ks[i] = float(np.dot(dx, wy - wy.mean()) / den)
+    if not np.isfinite(ks).any():
+        return None
+    i_max = int(np.argmax(ks))
+    k_max = float(ks[i_max])
+    band = float(cfg.get("alignment.max_slope_band")) * k_max
+    lo = hi = i_max
+    while lo - 1 >= 0 and ks[lo - 1] >= band:
+        lo -= 1
+    while hi + 1 < nwin and ks[hi + 1] >= band:
+        hi += 1
+    x_lo, x_hi = float(xs[lo]), float(xs[hi + m - 1])
+    sel = (x >= x_lo) & (x <= x_hi)
+    if int(sel.sum()) < max(int(cfg.get("alignment.toe_fit_min_points")), 2):
+        return None
+    k0, b = np.polyfit(x[sel], y[sel], 1)
+    return float(k0), float(b), x_lo, x_hi
+
+
+def fitted_slope(x: np.ndarray, y: np.ndarray, cfg: Config, method: str = "force_window") -> float | None:
+    """초기 기울기 k₀: `max_slope`(testspec.md §5.2) 또는 `force_window`(정렬 3단계 F_peak 비율 창)."""
+    if method == "max_slope":
+        r = max_slope_fit(x, y, cfg)
+        return None if r is None else r[0]
+    return initial_slope(x, y, float(cfg.get("alignment.toe_fit_lo")), float(cfg.get("alignment.toe_fit_hi")),
+                         int(cfg.get("alignment.toe_fit_min_points")))
+
+
 def read_reference_csv(path: Path) -> CurveData:
     """기대 F-δ CSV (x[m], y[N]). 머리 줄·`#` 주석 허용."""
     rows = []
@@ -106,7 +171,13 @@ def check_response(extracted: Extracted, responses: Sequence[ResponseDef], cfg: 
     problems = []
     for r in responses:
         if r.kind != "curve":
-            if r.response_key not in extracted.scalars:
+            if getattr(r, "evaluate_at", None) == "final_x":  # (1.4) 기준축 이력과 짝지은 스칼라 이력(곡선으로 반환)
+                c = extracted.curves.get(r.response_key)
+                if c is None or len(c.y) == 0:
+                    problems.append(f"{r.response_key}: scalar history missing")
+                elif not np.all(np.isfinite(c.y)) or float(np.min(c.y)) <= 0:
+                    problems.append(f"{r.response_key}: scalar history not positive/finite")
+            elif r.response_key not in extracted.scalars:
                 problems.append(f"{r.response_key}: scalar missing")
             continue
         c = extracted.curves.get(r.response_key)
@@ -128,12 +199,26 @@ def beam_stiffness(E_pa: float, width_m: float, thickness_m: float, span_m: floa
     return 4.0 * E_pa * width_m * thickness_m ** 3 / span_m ** 3
 
 
-def check_units(curve: CurveData | None, k_th: float | None, kind: str, cfg: Config) -> Check:
+def compression_stiffness(E_pa: float, dims: Mapping[str, float]) -> float | None:
+    """(1.4) recipe.md §7.2 `VERIFY_UNITS` 압축 k_th [N/m]: E·A₀/h₀ (cylinder A₀ = πD²/4, box W·T),
+    frustum E·π·D_t·D_b/(4h₀). 치수가 모자라면 None."""
+    h = dims.get("height")
+    if not h or h <= 0:
+        return None
+    if "top_diameter" in dims and "bottom_diameter" in dims:
+        return E_pa * np.pi * float(dims["top_diameter"]) * float(dims["bottom_diameter"]) / (4.0 * float(h))
+    if "diameter" in dims:
+        return E_pa * np.pi * float(dims["diameter"]) ** 2 / 4.0 / float(h)
+    if "width" in dims and "thickness" in dims:
+        return E_pa * float(dims["width"]) * float(dims["thickness"]) / float(h)
+    return None
+
+
+def check_units(curve: CurveData | None, k_th: float | None, kind: str, cfg: Config, *, method: str = "force_window") -> Check:
     if curve is None or k_th is None or k_th <= 0:
-        return _check(E.VERIFY_UNITS, "skipped", "no curve or beam-theory stiffness")
+        return _check(E.VERIFY_UNITS, "skipped", "no curve or theoretical stiffness")
     lx, ly = loading_segment(curve.x, curve.y, float(cfg.get("alignment.unload_tol_rel")))
-    k_sim = initial_slope(lx, ly, float(cfg.get("alignment.toe_fit_lo")), float(cfg.get("alignment.toe_fit_hi")),
-                         int(cfg.get("alignment.toe_fit_min_points")))
+    k_sim = fitted_slope(lx, ly, cfg, method)
     if k_sim is None or k_sim <= 0:
         return _check(E.VERIFY_UNITS, "fail", "initial slope could not be fitted")
     ratio = k_sim / k_th
@@ -146,7 +231,8 @@ def check_units(curve: CurveData | None, k_th: float | None, kind: str, cfg: Con
     return _check(E.VERIFY_UNITS, result, f"k_sim/k_th in [{lo:g}, {hi:g}]", value=float(ratio), threshold=float(hi))
 
 
-def check_penetration(curve: CurveData | None, penetration_m: float | None, cfg: Config) -> Check:
+def check_penetration(curve: CurveData | None, penetration_m: float | None, cfg: Config, *,
+                      method: str = "force_window") -> Check:
     max_pen = float(cfg.get("recipe_verify.max_initial_penetration_m"))
     max_ratio = float(cfg.get("recipe_verify.max_initial_force_ratio"))
     problems = []
@@ -156,7 +242,13 @@ def check_penetration(curve: CurveData | None, penetration_m: float | None, cfg:
     if curve is not None and len(curve.y) >= 2:
         fpk = float(np.max(curve.y))
         if fpk > 0:
-            ratio = abs(float(curve.y[1])) / fpk
+            f1 = abs(float(curve.y[1]))
+            if method == "max_slope":  # (1.4) 탄성 직선 예측 초과분만 초기 관통 하중으로 본다
+                lx, ly = loading_segment(curve.x, curve.y, float(cfg.get("alignment.unload_tol_rel")))
+                k0 = fitted_slope(lx, ly, cfg, method)
+                if k0 is not None and k0 > 0:
+                    f1 = max(0.0, f1 - k0 * abs(float(curve.x[1]) - float(curve.x[0])))
+            ratio = f1 / fpk
             if ratio > max_ratio:
                 problems.append(f"first output contact force ratio {ratio:.3g} > {max_ratio:g}")
     detail = "; ".join(problems) or (
@@ -165,20 +257,20 @@ def check_penetration(curve: CurveData | None, penetration_m: float | None, cfg:
                   value=penetration_m, threshold=max_pen)
 
 
-def curve_quantities(curve: CurveData, cfg: Config) -> dict[str, float | None]:
+def curve_quantities(curve: CurveData, cfg: Config, method: str = "force_window") -> dict[str, float | None]:
     lx, ly = loading_segment(curve.x, curve.y, float(cfg.get("alignment.unload_tol_rel")))
-    k = initial_slope(lx, ly, float(cfg.get("alignment.toe_fit_lo")), float(cfg.get("alignment.toe_fit_hi")),
-                      int(cfg.get("alignment.toe_fit_min_points")))
+    k = fitted_slope(lx, ly, cfg, method)
     return {"initial_slope": k, "x_max": float(lx[-1]) if len(lx) else None, "_x": lx, "_y": ly}  # type: ignore[dict-item]
 
 
-def check_mesh_convergence(curves: Sequence[tuple[float, CurveData]], quantities: Sequence[str], cfg: Config) -> Check:
+def check_mesh_convergence(curves: Sequence[tuple[float, CurveData]], quantities: Sequence[str], cfg: Config, *,
+                           method: str = "force_window") -> Check:
     """size_factor 순서대로 인접 크기 간 `initial_slope`·`force_at_end` 상대 변화 ≤ mesh_convergence_tol.
     force_at_end 는 모든 곡선의 공통 x 상한에서의 힘(선형 보간)."""
     tol = float(cfg.get("recipe_verify.mesh_convergence_tol"))
     if len(curves) < 2:
         return _check(E.VERIFY_MESH_CONVERGENCE, "skipped", "fewer than 2 mesh sizes")
-    q = [curve_quantities(c, cfg) for _, c in curves]
+    q = [curve_quantities(c, cfg, method) for _, c in curves]
     if any(v["x_max"] is None for v in q):
         return _check(E.VERIFY_MESH_CONVERGENCE, "fail", "a mesh-size run has no loading curve")
     x_end = min(float(v["x_max"]) for v in q)  # type: ignore[arg-type]
@@ -226,8 +318,7 @@ def check_reference_curve(curve: CurveData, reference_csv: Path, response: Respo
     exp = read_reference_csv(reference_csv)
     exp = CurveData(x=exp.x, y=exp.y, x_quantity=curve.x_quantity, y_quantity=curve.y_quantity)
     w = response.window
-    whole = dataclasses.replace(response, window=ResponseWindow(x_min=w.x_min, x_max=w.x_max, split="none",
-                                                                region_weights=w.region_weights))
+    whole = dataclasses.replace(response, window=dataclasses.replace(w, split="none"))  # toe_method 등 나머지 유지
     try:
         pair = align_pair(exp, curve, whole, cfg)
         weights = w.region_weights or cfg.get("objective.region_weights")

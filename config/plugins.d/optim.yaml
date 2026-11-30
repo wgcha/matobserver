@@ -1,4 +1,4 @@
-# 소유자: Impl-Optim — optimizer, material_model, test_spec, 그리고 solver `surrogate_beam` 항목을 추가한다.
+# 소유자: Impl-Optim — optimizer, material_model, test_spec, 그리고 solver `surrogate_beam`·(1.4) `surrogate_compression` 항목.
 # 형식: docs/contracts/plugins.md §2.
 schema_version: "1.0"
 plugins:
@@ -56,9 +56,26 @@ plugins:
     class: "matobserver.testspecs.bending:BendingTestSpec"
     version: "1.0.0"
     enabled: true
+  # (1.4) 2차 압축 (testspec.md §13)
+  - type: test_spec
+    name: compression
+    class: "matobserver.testspecs.compression:CompressionTestSpec"
+    version: "1.0.0"
+    enabled: true
   # ---- solver: 대리모델 (계약 테스트 기준 구현, G2) ----
   - type: solver
     name: surrogate_beam
     class: "matobserver.solvers.surrogate.adapter:SurrogateBeamAdapter"
     version: "1.0.0"
     enabled: true
+  # (1.4) 압축 대리모델 (plugins.md §4.2.1, G2-압축). 굽힘 케이스는 surrogate_beam 해석 모듈 재사용
+  - type: solver
+    name: surrogate_compression
+    class: "matobserver.solvers.surrogate.compression:SurrogateCompressionAdapter"
+    version: "1.0.0"
+    enabled: true
+    defaults:
+      sticking_mu: 0.5
+      friction_ramp_strain: 0.002
+      barrel_coeff: 0.25
+      n_steps: 400

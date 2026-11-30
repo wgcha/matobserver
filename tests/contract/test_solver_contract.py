@@ -1,4 +1,4 @@
-"""SolverAdapter 계약 테스트 S1–S12 (plugins.md §5.2). 소유: Impl-Solver.
+"""SolverAdapter 계약 테스트 S1–S18 (plugins.md §5.2). 소유: Impl-Solver.
 
 레지스트리의 `enabled: true` solver 전부에 대해 매개변수화된다(conftest `plugin_name`). 구현별 차이(가짜 실행 환경,
 고장 주입, 생성 재료 파일 읽기)는 아래 `Harness`가 맡고 판정은 공통이다.
@@ -7,6 +7,8 @@
   tests/unit/solvers_lsdyna/test_adapter.py 의 `@pytest.mark.lsdyna`.
 * `surrogate_beam`(Impl-Optim 기준 구현): 고장 주입은 매니페스트 `surrogate` 키. 라이선스 모사(S7)는 해당 없음 → skip.
   구현이 레지스트리에 없으면 매개변수화되지 않는다.
+* (1.4) S14–S18: 압축 픽스처 레시피(compression-axisym, compression-eighth). core 1.4 타입(`MeshResult.model_dimension`
+  등)이 아직 없으면 tests 스텁(solver_support `*14`)으로 `lsdyna`만 돌리고, 다른 구현은 core 반영 후 판정한다.
 """
 
 from __future__ import annotations
@@ -95,8 +97,33 @@ class Harness:
     def check_override_deck(self, prepared) -> None:
         pytest.skip("no deck inspection for this adapter")
 
+    # ---- (1.4) ----
+    def compression_case(self, recipe: str = "compression-axisym", sub: str = "cc", **kw):
+        rdir = self.tmp / "recipes" / recipe
+        if not rdir.exists():
+            shutil.copytree(ss.RECIPES / recipe, rdir)
+        return ss.make_case(recipe, self.tmp / sub, recipe_dir=rdir, **kw)
+
+    def check_axisym_deck(self, prepared, elform: int, hourglass) -> None:
+        pytest.skip("no deck inspection for this adapter")
+
+    def reference_radial_max(self) -> None:
+        pytest.skip("no reference result fixture for this adapter")
+
+    def reference_field_percentile(self) -> None:
+        pytest.skip("no reference result fixture for this adapter")
+
+    def symmetry_source(self) -> None:
+        pytest.skip("no raw-result symmetry check for this adapter")
+
+    #: S15 「배율만 다른 두 매니페스트」를 같은 원시 결과의 재추출로 비교할 수 있는가(LS-DYNA: binout 은 매니페스트와 무관).
+    #: 해석적 대리모델은 매니페스트 배율로 원시값을 만들므로(전체 응답 = 원시 × 배율이 항등) 해당 없음.
+    raw_output_rescaled = False
+
 
 class LsDynaHarness(Harness):
+    raw_output_rescaled = True
+
     def __init__(self, *a) -> None:
         super().__init__(*a)
         self.cfg = ss.fake_config()
@@ -119,6 +146,64 @@ class LsDynaHarness(Harness):
         from matobserver.deck.materials import read_materials
 
         return read_materials((prepared.workdir / f"mo_mat_{slot}.k").read_text())[mid].material
+
+    def check_axisym_deck(self, prepared, elform, hourglass):
+        from matobserver.deck import kfile
+
+        blocks = kfile.read_k(prepared.workdir / "mo_mat_body.k")
+        assert not any(b.name == "SECTION_SOLID" for b in blocks)
+        sec = next(b for b in blocks if b.name == "SECTION_SHELL")
+        assert kfile.split_fields(sec.lines[0])[:2] == ["101", str(elform)]
+        assert [float(v) for v in kfile.split_fields(sec.lines[1])[:4]] == [1.0] * 4  # G3-5
+        part = next(b for b in blocks if b.name == "PART")
+        assert kfile.split_fields(part.lines[1])[:3] == ["1", "101", "101"]
+        hg = [b for b in blocks if b.name == "HOURGLASS"]
+        if hourglass is None:
+            assert not hg and kfile.split_fields(part.lines[1])[4] == "0"
+        else:
+            assert kfile.split_fields(hg[0].lines[0])[:3] == ["101", str(hourglass["ihq"]), str(hourglass["qm"])]
+            assert kfile.split_fields(part.lines[1])[4] == "101"
+
+    def reference_radial_max(self):
+        """lsdyna: 기준 binout 픽스처(reference_compression)에서 직경 = 2·max r — 기대 CSV 와 ≤1e-9."""
+        from matobserver.solvers.lsdyna.binout import open_binout
+        from matobserver.solvers.lsdyna.extract import ExtractSettings, extract_case
+
+        ref = _FIX / "reference_compression"
+        case = self.compression_case(sub="ref_rm")
+        case = dataclasses.replace(
+            case, specimen_mesh=dataclasses.replace(case.specimen_mesh, mesh_path=ref / "specimen_axisym.k"),
+            jig_mesh=dataclasses.replace(case.jig_mesh, reference_nodes={"platen_top_ref": 5000001, "platen_bottom_ref": 5000099}))
+        ex = extract_case(open_binout(ref), case, ref, "implicit", ExtractSettings(), field_reader=lambda d, c: {})
+        exp = np.loadtxt(ref / "expected.csv", delimiter=",", comments="#")
+        b = ex.curves["barrel_diameter"]
+        np.testing.assert_allclose(b.x, exp[:, 1], rtol=0, atol=1e-12)
+        np.testing.assert_allclose(b.y, exp[:, 3], rtol=0, atol=1e-9)
+
+    def reference_field_percentile(self):
+        """lsdyna: 기준 d3plot 픽스처(축대칭·3D) — field_percentile p90 이 기대값과 ≤1e-9(단정밀도 값 기준)."""
+        from matobserver.core.types import SlotBinding
+        from matobserver.solvers.lsdyna.extract import ExtractSettings, extract_case
+
+        exp = json.loads((_FIX / "reference_d3plot" / "expected.json").read_text())
+        for kind, recipe in (("axisym", "compression-axisym"), ("solid3d", "compression-eighth")):
+            case = self.compression_case(recipe, sub=f"ref_fp_{kind}")
+            sec = dict(case.slots[0].section)
+            case = dataclasses.replace(case, slots=(SlotBinding("body", (1,), 101, 101, sec, 1101),
+                                                    SlotBinding("skin", (2,), 102, 102, sec, 1102)))
+            ex = extract_case(None, case, _FIX / "reference_d3plot" / kind, "implicit", ExtractSettings())
+            for slot, v in exp[kind]["field_percentile"].items():
+                assert abs(ex.field_percentile[slot]["value"] - float(np.float32(v))) <= 1e-9
+
+    def symmetry_source(self):
+        """lsdyna: 1.3 굽힘 quarter 레시피 + stp 메시(symmetry none) → 배율 1(같은 binout, 메시 symmetry 만 다름)."""
+        case = self.case(sub="symsrc")
+        a, prep, st = _run(self, case, sub="symsrc_run")
+        quarter = a.extract(prep, st).curves["force_disp"]
+        stp = dataclasses.replace(case, specimen_mesh=dataclasses.replace(case.specimen_mesh, symmetry="none"))
+        none = a.extract(dataclasses.replace(prep, case=stp), st).curves["force_disp"]
+        np.testing.assert_allclose(none.y * case.manifest["symmetry"]["force_scale"], quarter.y, rtol=1e-12)
+        np.testing.assert_allclose(none.x, quarter.x, rtol=0, atol=1e-15)
 
     def check_override_deck(self, prepared):
         from matobserver.deck import kfile
@@ -158,7 +243,8 @@ class SurrogateHarness(Harness):
                                None if table is None else tuple(TableRow(r["plastic_strain"], r["true_stress"]) for r in table))
 
 
-HARNESSES = {"lsdyna": LsDynaHarness, "surrogate_beam": SurrogateHarness}
+HARNESSES = {"lsdyna": LsDynaHarness, "surrogate_beam": SurrogateHarness,
+             "surrogate_compression": SurrogateHarness}  # (1.4) 같은 매니페스트 `surrogate` 고장 주입 키
 
 
 _READY: dict[str, str | None] = {}
@@ -177,6 +263,14 @@ def _smoke(h: Harness) -> str | None:
     except Exception as e:  # noqa: BLE001
         return f"{type(e).__name__}: {e}"
     return None
+
+
+@pytest.fixture
+def h14(h, plugin_name) -> Harness:
+    """(1.4) 계약 S14–S18: core 1.4 타입 반영 전에는 lsdyna(스텁 사용)만 판정."""
+    if plugin_name != "lsdyna" and not ss.CORE_14:
+        pytest.skip("core 1.4 types not merged yet: only lsdyna runs S14-S18 with test stubs")
+    return h
 
 
 @pytest.fixture
@@ -396,3 +490,128 @@ def test_s13_render_card(h, plugin_name):
     assert back.table[-1].true_stress == pytest.approx(6.4321987e7, rel=1e-12)
     elastic = NeutralMaterial(neutral.elastic)
     assert read_materials(a.render_card(elastic, slot, {}))[slot.mid].keyword == "MAT_001"
+
+
+# ======================================================================================
+# (1.4) S14–S18
+# ======================================================================================
+def _cmat() -> dict[str, NeutralMaterial]:
+    return {"body": ss.compression_material()}
+
+
+def _incompatible_case():
+    from matobserver.deck.assemble import incompatible_case_error
+
+    return incompatible_case_error()
+
+
+def _dims(a) -> frozenset:
+    caps = a.capabilities()
+    if any(f.name == "model_dimensions" for f in dataclasses.fields(caps)):
+        return caps.model_dimensions
+    return getattr(a, "MODEL_DIMENSIONS", frozenset({"3d"}))
+
+
+def test_s14_axisym_section_hourglass_or_incompatible_case(h14):
+    """S14: model_dimensions 에 axisym 이 있으면 *SECTION_SHELL(ELFORM = 매니페스트, 14·15 만)·슬롯 *PART·hourglass 반영,
+    없으면 축대칭 케이스 → IncompatibleCase."""
+    a = h14.adapter()
+    case = h14.compression_case()
+    if "axisym" not in _dims(a):
+        with pytest.raises(_incompatible_case()):
+            a.prepare(case, _cmat(), h14.tmp / "ax")
+        return
+    prep = a.prepare(case, _cmat(), h14.tmp / "ax15")
+    h14.check_axisym_deck(prep, 15, None)
+    hg = {"ihq": 6, "qm": 0.1}
+    b14 = dataclasses.replace(case.slots[0], section={"keyword": "SECTION_SHELL", "elform": 14, "hourglass": hg})
+    prep14 = a.prepare(dataclasses.replace(case, slots=(b14,)), _cmat(), h14.tmp / "ax14")
+    h14.check_axisym_deck(prep14, 14, hg)
+    b13 = dataclasses.replace(case.slots[0], section={"keyword": "SECTION_SHELL", "elform": 13})
+    with pytest.raises(_incompatible_case()):
+        a.prepare(dataclasses.replace(case, slots=(b13,)), _cmat(), h14.tmp / "ax13")
+    # S-19: 축대칭 + RunOverrides → IncompatibleOverride (엔진은 사전에 skip — 방어 경로)
+    with pytest.raises(IncompatibleOverride):
+        a.prepare(case, _cmat(), h14.tmp / "axov",
+                  overrides=RunOverrides(section_by_slot={"body": {"elform": 15}}, forbid_mass_scaling=False))
+
+
+@pytest.mark.parametrize("recipe,f_ratio,x_ratio", [("compression-eighth", 4.0, 2.0),
+                                                    ("compression-axisym", 2.0 * np.pi, 1.0)])
+def test_s15_symmetry_scales_force_and_disp(h14, recipe, f_ratio, x_ratio):
+    """S15: 배율만 다른 두 매니페스트(대칭 배율 vs 1)로 같은 결과를 추출 — rcforc ×force_scale, nodout ×disp_scale."""
+    a = h14.adapter()
+    if recipe == "compression-axisym" and "axisym" not in _dims(a):
+        pytest.skip("adapter has no axisym model dimension")
+    if not h14.raw_output_rescaled:
+        pytest.skip("analytic surrogate: raw output is generated from the manifest scale (S15 raw re-extraction n/a)")
+    case = h14.compression_case(recipe, sub=f"s15_{recipe}")
+    case, cancel = h14.inject(case, "normal")
+    prep = a.prepare(case, _cmat(), h14.tmp / f"s15run_{recipe}")
+    st = a.run(prep, 1, 60.0, cancel)
+    assert st.state is RunState.NORMAL
+    c = a.extract(prep, st).curves["force_disp"]
+    man1 = {**case.manifest, "symmetry": {**case.manifest["symmetry"], "force_scale": 1.0, "disp_scale": 1.0}}
+    c1 = a.extract(dataclasses.replace(prep, case=dataclasses.replace(case, manifest=man1)), st).curves["force_disp"]
+    assert len(c.x) >= 20
+    np.testing.assert_allclose(c.y, f_ratio * c1.y, rtol=1e-9, atol=1e-9)
+    np.testing.assert_allclose(c.x, x_ratio * c1.x, rtol=1e-9, atol=1e-15)
+    # 전체 변형량 기준 x 의 끝 = mo_dend·disp_scale
+    dend = case.engine_params_si[st.mode_used]["mo_dend"]
+    assert c.x[-1] == pytest.approx(dend * x_ratio, rel=1e-6)
+
+
+def test_s16_nodout_radial_max(h14):
+    """S16: evaluate_at = final_x → curves[response_key](x 단조, y > 0, y_quantity diameter), 아니면 scalars(마지막 값)."""
+    a = h14.adapter()
+    if "axisym" not in _dims(a):
+        pytest.skip("adapter has no axisym model dimension")
+    case = h14.compression_case(sub="s16")
+    assert "nodout_radial_max" in a.capabilities().extractors
+    case, cancel = h14.inject(case, "normal")
+    prep = a.prepare(case, _cmat(), h14.tmp / "s16run")
+    st = a.run(prep, 1, 60.0, cancel)
+    ex = a.extract(prep, st)
+    b = ex.curves["barrel_diameter"]
+    assert b.y_quantity == "diameter" and len(b.x) >= 20
+    assert np.all(np.diff(b.x) >= 0) and b.x[-1] > b.x[0] and np.all(b.y > 0)
+    assert b.y[0] == pytest.approx(ss.CYL_D, rel=1e-6)  # 초기 직경 D₀
+    assert b.y[-1] > b.y[0]  # 배럴링
+    r = next(r for r in case.responses if r.response_key == "barrel_diameter")
+    plain = dataclasses.replace(case, responses=(dataclasses.replace(r, evaluate_at=None),))
+    ex2 = a.extract(dataclasses.replace(prep, case=plain), st)
+    assert ex2.scalars["barrel_diameter"] == pytest.approx(b.y[-1], rel=1e-9)
+    h14.reference_radial_max()
+
+
+def test_s17_non_j2_family_rejected(h14):
+    """S17: material_families 밖 family(예: 초탄성)의 NeutralMaterial → IncompatibleMaterial."""
+    a = h14.adapter()
+    caps = a.capabilities()
+    fams = caps.material_families if any(f.name == "material_families" for f in dataclasses.fields(caps)) \
+        else getattr(a, "MATERIAL_FAMILIES", frozenset({"j2_plasticity"}))
+    assert "j2_plasticity" in fams
+    el = ss.compression_material().elastic
+    hyper = ss.NeutralMaterial14(elastic=el, family="hyperelastic", blocks={"hyperelastic": {"model": "mooney_rivlin"}})
+    with pytest.raises(IncompatibleMaterial):
+        a.prepare(h14.case(sub="s17"), {"body": hyper}, h14.tmp / "s17")
+    ok = ss.NeutralMaterial14(elastic=el, family="j2_plasticity")
+    a.prepare(h14.case(sub="s17ok"), {"body": ok}, h14.tmp / "s17ok")
+
+
+def test_s18_symmetry_source_mesh_and_field_percentile(h14):
+    """S18: 대칭 배율 출처 = 메시 symmetry(stp → 1), field_percentile(체적 가중 p) — 요청 p 가 있을 때만."""
+    h14.symmetry_source()
+    a = h14.adapter()
+    recipe = "compression-axisym" if "axisym" in _dims(a) else "compression-eighth"
+    case = h14.compression_case(recipe, sub="s18")
+    case, cancel = h14.inject(case, "normal")
+    prep = a.prepare(case, _cmat(), h14.tmp / "s18run")
+    st = a.run(prep, 1, 60.0, cancel)
+    ex = a.extract(prep, st)
+    fp = ex.field_percentile["body"]
+    assert fp["p"] == 90.0 and 0.0 < fp["value"] <= ex.field_max["body"]["eff_plastic_strain"] + 1e-12
+    off = dataclasses.replace(case, output=ss.OutputRequest14(case.output.dt_out_s, case.output.dt_plot_s,
+                                                              case.output.dt_max_s, ()))
+    assert a.extract(dataclasses.replace(prep, case=off), st).field_percentile == {}
+    h14.reference_field_percentile()

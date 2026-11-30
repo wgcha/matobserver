@@ -149,3 +149,87 @@ def test_reference_curve_with_engine_functions(tmp_path):
     same = rc.check_reference_curve(c, tmp_path / "same.csv", RESP, CFG)
     assert same["result"] == "pass" and same["value"] <= 1e-9
     assert rc.check_reference_curve(c, tmp_path / "off.csv", RESP, CFG)["result"] == "fail"
+
+
+# ======================================================================================
+# (1.4) 압축: VERIFY_UNITS 압축식, max_slope 초기 기울기, 첫 출력 하중 판정, final_x 스칼라 응답
+# ======================================================================================
+def _compression_curve(k=5.5e8, fy=1.6e4, h_ratio=0.05, xmax=0.0021, n=837, f0=0.0):
+    """탄성 k 후 항복 fy, 경화 기울기 h_ratio·k 인 압축 곡선 (F_peak 가 항복 하중의 수 배)."""
+    x = np.linspace(0.0, xmax, n)
+    xy = fy / k
+    y = np.where(x <= xy, k * x, fy + h_ratio * k * (x - xy))
+    y = y.copy()
+    y[1] += f0
+    return CurveData(x, y, "displacement", "force")
+
+
+def test_compression_stiffness_formulas():
+    E = 7.0e10
+    assert rc.compression_stiffness(E, {"height": 0.01, "diameter": 0.01}) == pytest.approx(E * np.pi * 0.01 ** 2 / 4 / 0.01)
+    assert rc.compression_stiffness(E, {"height": 0.02, "width": 0.01, "thickness": 0.005}) == pytest.approx(E * 0.01 * 0.005 / 0.02)
+    assert rc.compression_stiffness(E, {"height": 0.01, "top_diameter": 0.006, "bottom_diameter": 0.01}) == \
+        pytest.approx(E * np.pi * 0.006 * 0.01 / (4 * 0.01))
+    # 원뿔대 식은 직렬 강성 해석해 ∫dy/(E·A(y)) 의 역수와 같다
+    y = np.linspace(0.0, 0.01, 20001)
+    d = 0.01 + (0.006 - 0.01) * y / 0.01
+    comp = np.trapezoid(1.0 / (E * np.pi * d * d / 4), y)
+    assert 1.0 / comp == pytest.approx(rc.compression_stiffness(E, {"height": 0.01, "top_diameter": 0.006,
+                                                                    "bottom_diameter": 0.01}), rel=1e-6)
+    assert rc.compression_stiffness(E, {"diameter": 0.01}) is None
+
+
+def test_max_slope_vs_force_window_on_compression_curve():
+    c = _compression_curve()
+    k_ms = rc.fitted_slope(c.x, c.y, CFG, "max_slope")
+    k_fw = rc.fitted_slope(c.x, c.y, CFG, "force_window")
+    assert k_ms == pytest.approx(5.5e8, rel=0.02)  # 대역 0.9 창 합집합이 항복 꺾임 근처를 일부 포함
+    assert k_fw is None or k_fw < 0.5 * 5.5e8  # F_peak 비율 창은 소성 구간에 걸린다
+    fit = rc.max_slope_fit(c.x, c.y, CFG)
+    assert fit is not None and fit[2] == 0.0 and fit[3] <= 1.6e4 / 5.5e8 * 1.2  # 맞춤 구간 ≈ 탄성 구간
+    th = 5.5e8
+    assert rc.check_units(c, th, "parametric", CFG, method="max_slope")["result"] == "pass"
+    assert rc.check_units(c, th, "parametric", CFG, method="force_window")["result"] == "fail"
+    assert rc.max_slope_fit(c.x[:2], c.y[:2], CFG) is None
+
+
+def test_penetration_first_force_excess_for_max_slope():
+    c = _compression_curve()
+    # 정상 압축 곡선: 첫 출력 하중/F_peak 는 1% 를 넘지만(탄성 기울기) 탄성 예측 초과분은 0
+    assert c.y[1] / c.y.max() > 0.01
+    assert rc.check_penetration(c, None, CFG, method="force_window")["result"] == "fail"
+    assert rc.check_penetration(c, None, CFG, method="max_slope")["result"] == "pass"
+    # 초기 관통 하중(첫 출력 시점 초과분 2% F_peak)은 max_slope 에서도 FAIL
+    bad = _compression_curve(f0=0.02 * c.y.max())
+    assert rc.check_penetration(bad, None, CFG, method="max_slope")["result"] == "fail"
+
+
+def test_check_response_final_x_scalar_history():
+    import dataclasses
+
+    sp = importlib_support()
+    r = sp.ResponseDef14("barrel_diameter", "scalar", "barrel_diameter", None,
+                         {"value": ExtractorRef("nodout_radial_max", {}), "x": ExtractorRef("nodout_disp", {})}, 0.5,
+                         ResponseWindow(None, None, "auto", None), evaluate_at="final_x")
+    curve = _curve()
+    hist = CurveData(np.linspace(0, 1e-3, 30), np.linspace(0.01, 0.011, 30), "displacement", "diameter")
+    ok = Extracted({"force_disp": curve, "barrel_diameter": hist}, {}, {}, {})
+    assert rc.check_response(ok, [RESP, r], CFG)["result"] == "pass"
+    missing = Extracted({"force_disp": curve}, {"barrel_diameter": 0.011}, {}, {})
+    assert rc.check_response(missing, [RESP, r], CFG)["result"] == "fail"
+    plain = dataclasses.replace(r, evaluate_at=None)
+    assert rc.check_response(missing, [RESP, plain], CFG)["result"] == "pass"
+
+
+def importlib_support():
+    import importlib.util
+    import sys
+    from pathlib import Path
+
+    if "solver_support" not in sys.modules:
+        p = Path(__file__).resolve().parents[2] / "fixtures" / "solver" / "solver_support.py"
+        spec = importlib.util.spec_from_file_location("solver_support", p)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["solver_support"] = mod
+        spec.loader.exec_module(mod)
+    return sys.modules["solver_support"]

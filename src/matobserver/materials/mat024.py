@@ -15,13 +15,14 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from typing import Any, ClassVar, Mapping
 
 import numpy as np
 
 from matobserver.core.types import MaterialCapabilities, NeutralMaterial, ParamSpace, ParamSpec, TableRow
 
-from ._base import MaterialBase, clamp, geo_mid
+from ._base import MaterialBase, capabilities, clamp, flow_points, geo_mid
 
 _LAWS = ("swift", "voce", "swift_voce")
 
@@ -52,9 +53,9 @@ class _Mat024Common(MaterialBase):
         super().__init__(options)
 
     def capabilities(self) -> MaterialCapabilities:
-        return MaterialCapabilities(
-            solvers=frozenset({"lsdyna", "surrogate_beam"}),
-            solver_keyword={"lsdyna": "MAT_024", "surrogate_beam": "MAT_024"},
+        return capabilities(
+            solvers=frozenset({"lsdyna", "surrogate_beam", "surrogate_compression"}),
+            solver_keyword={"lsdyna": "MAT_024", "surrogate_beam": "MAT_024", "surrogate_compression": "MAT_024"},
             stages=frozenset({"elastic", "plastic"}),
             produces_table=True,
             rate_dependent=False,
@@ -85,6 +86,18 @@ class Mat024Coeff(_Mat024Common):
         self.first_step = float(self.options.get("table_first_step", 1e-4))
         if self.max_strain <= 0:
             raise ValueError("mat024_coeff: max_strain must be > 0")
+
+    def initial_guess(self, hints):
+        """(1.4 계약 해석) `max_strain_auto`(엔진이 요청·레지스트리에 max_strain이 없을 때 켬)면 테이블 샘플 상한을 예상 소성
+        변형률 범위(eps_p_max0 + sigma_y0/E0)의 1.2배까지 **늘린다**(줄이지는 않음 — 굽힘 G2는 0.2 그대로). 압축은 εp가 0.2를
+        넘으므로 샘플 밖 선형 외삽이 해석을 왜곡하는 것을 막는다(결과 테이블은 유효 범위로 다시 샘플)."""
+        out = super().initial_guess(hints)
+        if bool(self.options.get("max_strain_auto", False)) and "eps_p_max0" in self._hints:
+            hi = self._hints["eps_p_max0"]
+            if "sigma_y0" in self._hints and "E0" in self._hints:
+                hi += self._hints["sigma_y0"] / self._hints["E0"]
+            self.max_strain = max(float(self.options.get("max_strain", 0.2)), 1.2 * hi)
+        return out
 
     # ---- 변수 ----
     def _swift_specs(self) -> list[ParamSpec]:
@@ -120,7 +133,7 @@ class Mat024Coeff(_Mat024Common):
             ParamSpec("b", "1", 1.0, 500.0, 20.0, "log", "plastic", "Voce rate"),
         ]
 
-    def param_space(self) -> ParamSpace:
+    def _base_specs(self) -> list[ParamSpec]:
         specs = [self.E_spec()]
         if self.law in ("swift", "swift_voce"):
             specs += self._swift_specs()
@@ -128,7 +141,65 @@ class Mat024Coeff(_Mat024Common):
             specs += self._voce_specs()
         if self.law == "swift_voce":
             specs.append(ParamSpec("alpha", "1", 0.0, 1.0, 0.5, "linear", "plastic", "Swift weight"))
+        return specs
+
+    def param_space(self) -> ParamSpace:
+        specs = self._base_specs()
+        if self._flow is not None:  # (1.4) 직접 환산 유동곡선 힌트 → 경화식 최소제곱 맞춤값을 initial로 (plugins.md §4.3, M12)
+            fit = self.fit_flow(specs)
+            if fit:
+                specs = [replace(p, initial=clamp(fit[p.name], p.lower, p.upper)) if p.name in fit else p for p in specs]
         return ParamSpace(params=tuple(specs))
+
+    def flow_rms(self, theta: Mapping[str, float]) -> float:
+        """힌트 점에서 경화식의 상대 RMS 오차."""
+        if self._flow is None:
+            return math.nan
+        e, s = self._flow
+        return float(np.sqrt(np.mean((self.stress(e, theta) / s - 1.0) ** 2)))
+
+    def fit_flow(self, specs: list[ParamSpec]) -> dict[str, float] | None:
+        """선택 경화식을 힌트 점에 맞춘다(고정 비선형 계수 격자 × 선형 최소제곱). 맞춤이 기존 initial보다 나쁘면 None."""
+        if self._flow is None:
+            return None
+        e, s = self._flow
+        by = {p.name: p for p in specs}
+        base = {p.name: float(p.initial) for p in specs if p.initial is not None}
+
+        def cl(name: str, v: float) -> float:
+            return clamp(v, by[name].lower, by[name].upper)
+
+        cand: dict[str, float] = {}
+        if self.law in ("swift", "swift_voce"):
+            best = None
+            for e0 in np.geomspace(by["eps0"].lower, by["eps0"].upper, 120):
+                A = np.vstack([np.ones_like(e), np.log(e0 + e)]).T
+                coef, *_ = np.linalg.lstsq(A, np.log(s), rcond=None)
+                th = {"K": cl("K", float(np.exp(coef[0]))), "eps0": float(e0), "n": cl("n", float(coef[1]))}
+                r = float(np.sqrt(np.mean((swift(e, th["K"], th["eps0"], th["n"]) / s - 1.0) ** 2)))
+                if best is None or r < best[0]:
+                    best = (r, th)
+            cand.update(best[1])
+        if self.law in ("voce", "swift_voce"):
+            best = None
+            for b in np.geomspace(by["b"].lower, by["b"].upper, 120):
+                A = np.vstack([np.ones_like(e), 1.0 - np.exp(-b * e)]).T
+                coef, *_ = np.linalg.lstsq(A / s[:, None], np.ones_like(s), rcond=None)
+                th = {"sigma_y": cl("sigma_y", float(coef[0])), "Q": cl("Q", float(coef[1])), "b": float(b)}
+                r = float(np.sqrt(np.mean((voce(e, th["sigma_y"], th["Q"], th["b"]) / s - 1.0) ** 2)))
+                if best is None or r < best[0]:
+                    best = (r, th)
+            cand.update(best[1])
+        if self.law == "swift_voce":
+            S = swift(e, cand["K"], cand["eps0"], cand["n"])
+            V = voce(e, cand["sigma_y"], cand["Q"], cand["b"])
+            dv = (S - V) / s
+            a = float(np.dot(dv, 1.0 - V / s) / max(float(np.dot(dv, dv)), 1e-300))
+            cand["alpha"] = clamp(a, 0.0, 1.0)
+        full = {**base, **cand}
+        if self.flow_rms(full) <= self.flow_rms(base):
+            return cand
+        return None
 
     # ---- 응력 ----
     def stress(self, eps_p: np.ndarray, theta: Mapping[str, float]) -> np.ndarray:
@@ -153,7 +224,7 @@ class Mat024Coeff(_Mat024Common):
 
     def resolved_options(self) -> Mapping[str, Any]:
         out = dict(self.options)
-        out.update({"hardening_law": self.law, "table_points": self.table_points, "max_strain": self.max_strain,
+        out.update({"hardening_law": self.law, "table_points": self.table_points, "max_strain": float(self.max_strain),
                     "table_spacing": self.table_spacing, "table_first_step": self.first_step})
         return out
 
@@ -211,12 +282,16 @@ class Mat024Table(_Mat024Common):
         비식별(검증 G2)."""
         self._hints = {k: float(v) for k, v in (hints or {}).items()
                        if k in ("E0", "sigma_y0", "eps_p_max0") and v is not None and float(v) > 0}
+        self._flow = flow_points(hints)
         if self._max_strain_auto and self.node_spacing != "explicit" and "eps_p_max0" in self._hints:
             hi = self._hints["eps_p_max0"]
             if "sigma_y0" in self._hints and "E0" in self._hints:
                 hi += self._hints["sigma_y0"] / self._hints["E0"]
             hi = max(hi, 2.0 * float(self.options.get("first_node_strain") or 0.002))
-            self.max_strain = min(float(self.options.get("max_strain", 0.2)), hi)
+            cap = float(self.options.get("max_strain", 0.2))
+            # (1.4 계약 해석, plugins.md §4.3 압축 주) auto면 설정 기본 max_strain이 상한이 되지 않는다: 예상 범위가 그보다
+            # 크면(압축) 그 범위까지 노드를 둔다. 예상 범위가 작으면(굽힘) 1.3 규칙 min(max_strain, hi)과 같다.
+            self.max_strain = min(cap, hi) if hi <= cap else hi
             self._build_nodes()
         return {p.name: float(p.initial) for p in self.param_space().params if p.initial is not None}
 
@@ -242,6 +317,13 @@ class Mat024Table(_Mat024Common):
         for i in range(1, self.m + 1):
             specs.append(ParamSpec(f"dsig_{i}", "Pa", 0.0, d_hi, float(clamp(d0[i - 1], 0.0, d_hi)), "linear", "plastic",
                                    f"stress increment to node eps_p={self.nodes[i]:.6g}"))
+        if self._flow is not None:  # (1.4) 노드 응력 initial = 직접 환산 유동곡선 선형 보간(범위 밖 끝값), 경계 안으로 자름 (M12)
+            fe, fs = self._flow
+            ns = np.maximum.accumulate(np.interp(self.nodes, fe, fs))
+            specs[1] = replace(specs[1], initial=float(clamp(float(ns[0]), lo, hi)))
+            dd = np.diff(ns)
+            for i in range(1, self.m + 1):
+                specs[1 + i] = replace(specs[1 + i], initial=float(clamp(float(dd[i - 1]), 0.0, d_hi)))
         return ParamSpace(params=tuple(specs))
 
     def node_stresses(self, theta: Mapping[str, float]) -> np.ndarray:

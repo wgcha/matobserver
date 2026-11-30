@@ -32,15 +32,18 @@ def config_signature(test: Mapping[str, Any]) -> str:
                      "layers": [_layer(l) for l in (g.get("layers") or [])],
                      "stp": str(g.get("stp_path") or g.get("file_id") or "")},
         "stack_axis": g.get("stack_axis", "z"),
+        **({"test_type": test["test_type"]} if test.get("test_type") else {}),  # (1.4) 시험 종류가 다르면 다른 구성
     })
 
 
-def precheck(n_elastic: int, n_plastic: int, config_sigs: Sequence[str], n_points_plastic: int, cfg: Any) -> dict[str, Any]:
-    """result.md §4.5 precheck. verdict: ok | warn | underdetermined."""
+def precheck(n_elastic: int, n_plastic: int, config_sigs: Sequence[str], n_points_plastic: int, cfg: Any, *,
+             n_plastic_slots: int = 0) -> dict[str, Any]:
+    """result.md §4.5 precheck. verdict: ok | warn | underdetermined.
+    (1.4) 모드 B: 소성 슬롯 수 k_p > n_cfg도 underdetermined (testspec.md §8.6·§9.2)."""
     n_cfg = len(set(config_sigs))
     codes: list[str] = []
     verdict = "ok"
-    if n_elastic > n_cfg:
+    if n_elastic > n_cfg or n_plastic_slots > n_cfg:
         codes.append(E.IDENTIFIABILITY_UNDERDETERMINED)
         verdict = "underdetermined"
     mpp = float(cfg.get("identifiability.min_points_per_param")) if cfg is not None else 5.0
@@ -49,7 +52,8 @@ def precheck(n_elastic: int, n_plastic: int, config_sigs: Sequence[str], n_point
         if verdict == "ok":
             verdict = "warn"
     return {"n_params": {"elastic": int(n_elastic), "plastic": int(n_plastic)}, "n_configs": int(n_cfg),
-            "n_points_plastic": int(n_points_plastic), "verdict": verdict, "codes": codes}
+            "n_points_plastic": int(n_points_plastic), "verdict": verdict, "codes": codes,
+            "n_plastic_slots": int(n_plastic_slots)}
 
 
 def posterior(names: Sequence[str], S: np.ndarray, r: np.ndarray, cfg: Any, *, stage: str,
@@ -105,3 +109,62 @@ def posterior(names: Sequence[str], S: np.ndarray, r: np.ndarray, cfg: Any, *, s
         "evaluations": int(evaluations),
     }
     return entry, flags, recs
+
+
+def _cfgv(cfg: Any, key: str, default: float) -> float:
+    try:
+        if key in cfg:
+            return float(cfg.get(key))
+    except Exception:
+        pass
+    return default
+
+
+def vif(R: np.ndarray, j: int) -> float:
+    """VIF_j = (R⁻¹)_jj (다중 상관, testspec.md §9.3). 특이하면 pinv, 1 미만은 1로."""
+    R = np.asarray(R, dtype=float)
+    try:
+        inv = np.linalg.inv(R)
+    except np.linalg.LinAlgError:
+        inv = np.linalg.pinv(R)
+    v = float(inv[j, j])
+    if not math.isfinite(v):
+        return 1e308
+    return max(v, 1.0)
+
+
+def friction_diagnostics(names: Sequence[str], corr: Sequence[Sequence[float]], cfg: Any, *, stage: str,
+                         barrel_tests: set[str] | None = None
+                         ) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]] | None:
+    """(1.4) μ–경화 상관 진단: 쌍별 |corr(μ, 재료 소성 변수)| > friction_corr_threshold 또는 R²_μ = 1 − 1/VIF_μ >
+    friction_vif_r2_threshold → `FRICTION_HARDENING_CORRELATION` + 권고(add_barrel_diameter·add_aspect_ratio·fix_friction).
+    μ 변수가 없으면 None. μ가 여럿이면 가장 나쁜 것을 entry로(플래그는 각각)."""
+    R = np.asarray(corr, dtype=float)
+    mus = [i for i, n in enumerate(names) if n.startswith("_test.") and n.endswith(".mu")]
+    if not mus or R.size == 0:
+        return None
+    c_thr = _cfgv(cfg, "identifiability.friction_corr_threshold", 0.9)
+    r2_thr = _cfgv(cfg, "identifiability.friction_vif_r2_threshold", 0.95)
+    mat_pl = [i for i, n in enumerate(names) if not n.startswith("_test.") and not n.endswith(".E")]
+    flags: list[dict[str, Any]] = []
+    recs: list[dict[str, Any]] = []
+    entries = []
+    for i in mus:
+        cs = [abs(float(R[i, j])) for j in mat_pl]
+        mx = max(cs) if cs else 0.0
+        jmax = mat_pl[int(np.argmax(cs))] if cs else None
+        v = vif(R, i) if len(names) > 1 else 1.0
+        r2 = 1.0 - 1.0 / v
+        e = {"param": names[i], "max_abs_corr": float(mx), "vif": float(min(v, 1e308)), "r2": float(r2)}
+        entries.append(e)
+        if mx > c_thr or r2 > r2_thr:
+            flags.append({"code": E.FRICTION_HARDENING_CORRELATION, "stage": stage,
+                          "params": [names[i]] + ([names[jmax]] if jmax is not None else []),
+                          "value": float(max(mx, r2))})
+            tkey = names[i].split(".")[1]
+            if tkey not in (barrel_tests or set()):
+                recs.append({"action": "add_barrel_diameter", "param": names[i], "reason": E.FRICTION_HARDENING_CORRELATION})
+            recs.append({"action": "add_aspect_ratio", "param": names[i], "reason": E.FRICTION_HARDENING_CORRELATION})
+            recs.append({"action": "fix_friction", "param": names[i], "reason": E.FRICTION_HARDENING_CORRELATION})
+    worst = max(entries, key=lambda e: max(e["max_abs_corr"], e["r2"]))
+    return worst, flags, recs

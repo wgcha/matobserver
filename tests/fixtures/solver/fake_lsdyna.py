@@ -18,6 +18,13 @@
 
 물리: 3점굽힘 보 이론 F = 48EI/L³·δ (σy가 있으면 F_y = 2σy·b·h²/(3L) 이후 기울기 10%), 대칭 배율로 나눈 힘을
 압자 접촉 master(z 음수)/slave(z 양수)에 쓴다. 1요소 덱(제목 "matobserver single element uniaxial")은 단축 J2 응답.
+
+(1.4) 압축(메인 덱 제목에 "compression"): 시편 메시가 2D `*ELEMENT_SHELL`이면 축대칭(x = r, y = 축), 아니면 육면체 —
+지그 강체 파트가 1개면 1/8(z0 = 높이 중앙면), 2개면 1/4 전 높이. 균일 압축 J2(테이블 선형 보간·마지막 기울기 외삽) + Siebel형 마찰 보정
+F = σ·A·(1 + μ_eff·φ·d/(3h)), μ_eff = μ/(1 + μ/0.5), φ = εp/(εp + 0.002), μ = mo_params `fric`.
+반력 출력: 축대칭 = F/(2π)(라디안당 — G3-2 가정 모사, 동작 키 "axisym_force_total": true 면 F), eighth = F/4.
+노드 변위: 하중축 균일 압축, 횡방향 체적 보존 팽창 × 배럴(높이 중앙 최대 c_b·μ_eff·(d/h)·εp, c_b = 0.25).
+d3plot(lasso writer): 시편 요소 εp = 균일 εp × (1.5 − r_c/R)(축대칭) 또는 × (1.5 − |(x,y)_c|/반대각)(3D), 적분층 3개.
 """
 
 from __future__ import annotations
@@ -191,6 +198,168 @@ def bending(d: Path, beh: dict, mode: str) -> None:
             f.write(f" *** Warning: initial penetration of node 12 = {float(pen):.4e}\n")
 
 
+def _flow(mat, E: float):
+    """(εp 해, σ) 함수: 진변형률 ε → σ [MPa] (J2 단축, 테이블 선형 보간 + 마지막 기울기 외삽)."""
+    tab = mat.table
+
+    def h(ep, ep_t, s_t):
+        if ep <= ep_t[-1]:
+            return float(np.interp(ep, ep_t, s_t))
+        k = (s_t[-1] - s_t[-2]) / (ep_t[-1] - ep_t[-2])
+        return float(s_t[-1] + k * (ep - ep_t[-1]))
+
+    def solve(e: float) -> tuple[float, float]:
+        if tab is None:
+            return 0.0, E * e
+        ep_t = np.array([r.plastic_strain for r in tab])
+        s_t = np.array([r.true_stress for r in tab]) / 1e6
+        if E * e <= s_t[0]:
+            return 0.0, E * e
+        lo, hi = 0.0, e
+        for _ in range(100):
+            mid = 0.5 * (lo + hi)
+            if E * (e - mid) > h(mid, ep_t, s_t):
+                lo = mid
+            else:
+                hi = mid
+        ep = 0.5 * (lo + hi)
+        return ep, E * (e - ep)
+
+    return solve
+
+
+def _write_d3plot(path: Path, coords: np.ndarray, conn: np.ndarray, pid: int, shells: bool, eps_states: np.ndarray,
+                  times: np.ndarray) -> None:
+    try:
+        from lasso.dyna import ArrayType as A, D3plot
+    except Exception:
+        return
+    d3 = D3plot()
+    d3.arrays[A.node_coordinates] = coords
+    d3.arrays[A.node_ids] = np.arange(1, len(coords) + 1)
+    d3.arrays[A.part_ids] = np.array([pid])
+    d3.arrays[A.global_timesteps] = np.asarray(times, dtype=float)
+    d3.arrays[A.node_displacement] = np.repeat(coords[None, :, :], len(times), axis=0)
+    if shells:
+        d3.arrays[A.element_shell_node_indexes] = conn
+        d3.arrays[A.element_shell_ids] = np.arange(1, len(conn) + 1)
+        d3.arrays[A.element_shell_part_indexes] = np.zeros(len(conn), dtype=int)
+        d3.arrays[A.element_shell_effective_plastic_strain] = np.stack(
+            [eps_states, 0.9 * eps_states, 0.8 * eps_states], axis=2)  # 적분층 3개, 최대 = 첫 층
+    else:
+        d3.arrays[A.element_solid_node_indexes] = conn
+        d3.arrays[A.element_solid_ids] = np.arange(1, len(conn) + 1)
+        d3.arrays[A.element_solid_part_indexes] = np.zeros(len(conn), dtype=int)
+        d3.arrays[A.element_solid_effective_plastic_strain] = eps_states[:, :, None]
+    d3.write_d3plot(str(path))
+
+
+def compression(d: Path, beh: dict, mode: str) -> None:
+    params = kfile.read_parameters(kfile.read_k(d / "mo_params.k"))
+    tend, dend, dtout = params["mo_tend"], params["mo_dend"], params["mo_dtout"]
+    dtplt = params.get("mo_dtplt", tend / 20.0)
+    mu = float(params.get("fric", 0.0))
+    mesh = kfile.read_mesh(d / "mo_specimen.k")
+    axisym = bool(mesh.shells)
+    xyz0 = np.array(list(mesh.nodes.values()))
+    mats = {}
+    for p in sorted(d.glob("mo_mat_*.k")):
+        mats.update(read_materials(p.read_text()))
+    m = next(iter(mats.values())).material
+    E = m.elastic.youngs_modulus / 1e6
+    solve = _flow(m, E)
+    if axisym:
+        R0 = xyz0[:, 0].max()
+        h0 = xyz0[:, 1].max() - xyz0[:, 1].min()
+        A0 = math.pi * R0 * R0
+        ds, fs, ax = 1.0, (1.0 if beh.get("axisym_force_total") else 2.0 * math.pi), "y"
+        hm = h0
+    else:
+        W2, T2 = xyz0[:, 0].max(), xyz0[:, 1].max()
+        hm = xyz0[:, 2].max() - xyz0[:, 2].min()
+        jd = kfile.read_mesh(d / "mo_jig.k") if (d / "mo_jig.k").is_file() else None
+        full = jd is not None and len({pid for pid, _ in jd.shells.values()}) > 1  # 하판 있음 = 1/4 전 높이
+        h0 = hm if full else 2.0 * hm
+        A0 = 4.0 * W2 * T2
+        ds, fs, ax = (1.0 if full else 2.0), 4.0, "z"
+    mu_eff = mu / (1.0 + mu / 0.5)
+    n = int(round(tend / dtout))
+    t = np.linspace(0.0, tend, n + 1)
+
+    def state(tt: float) -> dict:
+        dm = dend * tt / tend
+        delta = ds * dm
+        h = h0 - delta
+        eps = math.log(h0 / h)
+        ep, sig = solve(eps)
+        area = A0 * h0 / h
+        du = math.sqrt(4.0 * area / math.pi)
+        phi = ep / (ep + 0.002) if ep > 0 else 0.0
+        F = sig * area * (1.0 + mu_eff * phi * du / (3.0 * h)) * float(beh.get("stiffness_scale", 1.0))
+        barrel = 0.25 * mu_eff * (du / h) * ep
+        return {"dm": dm, "h": h, "ep": ep, "F": F, "lat": math.sqrt(h0 / h), "barrel": barrel}
+
+    states = [state(tt) for tt in t]
+    F = np.array([s_["F"] for s_ in states])
+    fq = F / fs
+    cid = int(beh.get("contact_id", 1))
+    hist = []
+    for blk in kfile.read_k(d / "mo_output.k"):
+        if blk.name == "DATABASE_HISTORY_NODE":
+            for ln in blk.lines:
+                hist += [int(x) for x in kfile.split_fields(ln) if x]
+    jig = kfile.read_mesh(d / "mo_jig.k") if (d / "mo_jig.k").is_file() else None
+    top_nodes = set()
+    if jig is not None:
+        top_pid = min(pid for pid, _ in jig.shells.values())
+        top_nodes = {nn for pid, ns in jig.shells.values() if pid == top_pid for nn in ns}
+    disp = {c: np.zeros((len(t), len(hist))) for c in "xyz"}
+    for j, nid in enumerate(hist):
+        if nid in mesh.nodes:
+            x0, y0, z0 = mesh.nodes[nid]
+            for i, s_ in enumerate(states):
+                if axisym:
+                    zeta = 2.0 * y0 / h0 - 1.0  # −1(바닥) … 1(윗면)
+                    r = x0 * s_["lat"] * (1.0 + s_["barrel"] * (1.0 - zeta * zeta))
+                    disp["x"][i, j] = r - x0
+                    disp["y"][i, j] = -s_["dm"] * y0 / hm
+                else:
+                    zeta = (2.0 * z0 / h0 - 1.0) if ds == 1.0 else z0 / hm  # 높이 중앙 0 … 윗면·바닥 ±1
+                    k = s_["lat"] * (1.0 + s_["barrel"] * (1.0 - zeta * zeta))
+                    disp["x"][i, j] = x0 * (k - 1.0)
+                    disp["y"][i, j] = y0 * (k - 1.0)
+                    disp["z"][i, j] = -s_["dm"] * z0 / hm
+        elif nid in top_nodes:
+            disp[ax][:, j] = -np.array([s_["dm"] for s_ in states])
+    zeros = np.zeros((len(t), 2))
+    rc = {c: zeros for c in "xyz"}
+    rc[ax] = np.stack([fq, -fq], axis=1)
+    write_binout(binout_path(d), {
+        "rcforc": {"metadata": {"ids": [cid, cid], "side": [0, 1]}, "time": t,
+                   "series": {f"{c}_force": rc[c] for c in "xyz"}},
+        "nodout": {"metadata": {"ids": hist}, "time": t,
+                   "series": {f"{c}_displacement": disp[c] for c in "xyz"}},
+        "glstat": {"time": t, "series": {"kinetic_energy": np.zeros_like(t), "internal_energy": np.cumsum(F) * 1e-3}},
+    })
+    # d3plot: mo_dtplt 간격 상태
+    nplot = max(1, int(round(tend / dtplt)))
+    tp = np.linspace(0.0, tend, nplot + 1)
+    ids = list(mesh.nodes)
+    index = {nid: i for i, nid in enumerate(ids)}
+    coords = np.array([mesh.nodes[i] for i in ids], dtype=float)
+    elems = mesh.shells if axisym else mesh.solids
+    pid = next(iter(elems.values()))[0]
+    conn = np.array([[index[nn] for nn in ns] for _, ns in elems.values()], dtype=int)
+    cen = coords[conn].mean(axis=1)
+    if axisym:
+        w = 1.5 - cen[:, 0] / R0
+    else:
+        w = 1.5 - np.hypot(cen[:, 0], cen[:, 1]) / math.hypot(W2, T2)
+    eps_states = np.array([state(tt)["ep"] * w for tt in tp])
+    _write_d3plot(d / "d3plot", coords, conn, pid, axisym, eps_states, tp)
+    write_logs(d, f"analysis {mode} compression\n", NORMAL)
+
+
 ARGS: dict = {}
 
 
@@ -247,7 +416,10 @@ def main() -> int:
                                and bump_counter(d, "license") <= int(beh.get("license_failures", 1))):
         print("***  LICENSE ERROR: Unable to checkout license for LS-DYNA (FlexNet)")
         return 3
-    bending(d, beh, mode)
+    if "compression" in main_file.read_text().lower():
+        compression(d, beh, mode)
+    else:
+        bending(d, beh, mode)
     rc = int(beh.get("exit_code", 0))
     if rc:
         print(f"E r r o r: LS-DYNA MPP exited with code {rc}.")

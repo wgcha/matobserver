@@ -1,0 +1,67 @@
+schema_version: "1.0"
+recipe_id: compression-axisym
+version: 1
+kind: parametric
+test_type: compression
+title: "fixture: uniaxial compression, axisymmetric cylinder/frustum, rigid platens"
+unit_system: mm-N-s-tonne
+solver:
+  name: lsdyna
+  analysis: {primary: implicit, fallback: explicit}
+deck:
+  main: deck/main.k
+  controls:
+    implicit: deck/controls_implicit.k
+    explicit: deck/controls_explicit.k
+  files: [deck/contact.k]
+# force_scale 2π: LS-DYNA 2D 축대칭 접촉 반력이 라디안당 값이라는 가정 (G3-2)
+symmetry: {type: axisym, planes: [], force_scale: 6.283185307179586, disp_scale: 1.0}
+specimen:
+  geometry_kinds: [cylinder, frustum]
+  element: {topology: quad4_axisym, target_size_m: 0.0005, min_elems_through_thickness: 4}
+  part_set_id: 900
+  node_sets: {axis: 904}
+  id_ranges: {node: [1, 4999999], element: [1, 4999999]}
+  placement: {radial_axis: x, load_axis: -y, origin: axis_bottom}
+jig:
+  generator: jig.compression_platens
+  part_ids: {platen_top: 1001, platen_bottom: 1002}
+  mids: {platen_top: 1001, platen_bottom: 1002}
+  id_ranges: {node: [5000000, 5999999], element: [5000000, 5999999]}
+  params: {platen_size: auto}
+  reference_nodes: [platen_top_ref, platen_bottom_ref]
+material_slots:
+  - slot: body
+    regions: [specimen]
+    part_id: 1
+    mid: 101
+    secid: 101
+    lcid: 1101
+    section: {keyword: SECTION_SHELL, elform: 15}
+parameters:
+  - {name: fric, type: R, dimension: dimensionless, unit_si: "1", default: 0.1, range: [0.0, 1.0], matnexus_key: null}
+responses:
+  - response_key: force_disp
+    test_channel: force
+    axis: displacement
+    extractor:
+      y: {name: rcforc_resultant, contact_id: 1, side: master, component: y, sign: -1, scale: symmetry}
+      x: {name: nodout_disp, node: {ref: platen_top_ref}, component: y, sign: -1}
+    alt_axes:
+      strain_platen:
+        x: {name: nodout_rel_disp, node: {ref: platen_top_ref}, ref_nodes: [{ref: platen_bottom_ref}], component: y, sign: -1}
+    weight: 1.0
+    window: {split: auto, toe_method: max_slope}
+  - response_key: barrel_diameter
+    kind: scalar
+    test_channel: barrel_diameter
+    extractor:
+      value: {name: nodout_radial_max, node_set: {ref: outer_surface}, axis: y}
+      x: {name: nodout_disp, node: {ref: platen_top_ref}, component: y, sign: -1}
+    evaluate_at: final_x
+compliance: {value_m_per_n: 1.0e-7, method: rigid_block, calibrated_at: "2026-11-30"}
+verification:
+  reference_card: verification/reference_card.yaml
+  reference_dimensions: {height: 0.010, diameter: 0.010}
+  reference_window_m: 0.002
+  mesh_convergence: {size_factors: [2.0, 1.0], quantities: [initial_slope, force_at_end]}

@@ -23,6 +23,7 @@ from typing import Any, ClassVar, Literal, Mapping
 
 import numpy as np
 
+from matobserver.core import errors as _errors
 from matobserver.core.errors import IncompatibleMaterial, IncompatibleOverride
 from matobserver.core.types import (
     CancelToken,
@@ -44,6 +45,7 @@ from matobserver.core.units import UNIT_SYSTEM
 from .beam import Section, Uniaxial, three_point_bending
 from .kfile import part_bboxes
 
+IncompatibleCase = getattr(_errors, "IncompatibleCase", IncompatibleMaterial)  # plugins.md §4.2 (1.4)
 CASE_FILE = "surrogate_case.json"
 RESULT_FILE = "surrogate_result.json"
 UNIAXIAL_FILE = "surrogate_uniaxial.json"
@@ -130,6 +132,26 @@ class SurrogateBeamAdapter:
         return [[b[0], round(float(b[1]), 12), round(float(b[2]), 12), round(float(b[3]), 12), round(float(b[4]), 12)]
                 for b in boxes]
 
+    def _check_case(self, case: SimulationCase, materials: Mapping[str, NeutralMaterial]) -> None:
+        """(1.4) S14·S17: 모델 차원·재료군 검사. 3D 전용(surrogate_beam)에 축대칭 케이스 → IncompatibleCase,
+        capabilities().material_families 밖 family → IncompatibleMaterial."""
+        caps = self.capabilities()
+        dims = getattr(caps, "model_dimensions", frozenset({"3d"}))
+        mesh = case.specimen_mesh
+        md = getattr(mesh, "model_dimension", None) or ("axisym" if str(mesh.symmetry) == "axisym" else "3d")
+        if md not in dims:
+            raise IncompatibleCase(f"{self.name}: model dimension {md!r} unsupported ({sorted(dims)})")
+        if md == "axisym":
+            for b in case.slots:
+                el = (b.section or {}).get("elform")
+                if (b.section or {}).get("keyword", "SECTION_SHELL") != "SECTION_SHELL" or el not in (14, 15):
+                    raise IncompatibleCase(f"{self.name}: axisymmetric slot {b.slot} needs SECTION_SHELL elform 14|15")
+        fams = getattr(caps, "material_families", frozenset({"j2_plasticity"}))
+        for slot, m in materials.items():
+            fam = getattr(m, "family", "j2_plasticity")
+            if fam not in fams:
+                raise IncompatibleMaterial(f"{self.name}: material family {fam!r} unsupported (slot {slot})")
+
     def _span(self, case: SimulationCase) -> float:
         if "span" in case.params_si:
             return float(case.params_si["span"])
@@ -145,6 +167,7 @@ class SurrogateBeamAdapter:
         workdir = Path(workdir)
         workdir.mkdir(parents=True, exist_ok=True)
         sim = self._sim_opts(case)
+        self._check_case(case, materials)
         for slot, m in materials.items():
             bad = set(m.extensions) - set(self.capabilities().extension_keys)
             if bad:

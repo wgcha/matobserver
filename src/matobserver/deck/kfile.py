@@ -293,6 +293,50 @@ def includes(blocks: Iterable[KeywordBlock]) -> list[str]:
     return out
 
 
+@dataclass(frozen=True)
+class ContactCard:
+    """접촉 키워드 하나의 ID 정보 (`contact_ids`)."""
+
+    keyword: str  # 예 CONTACT_2D_AUTOMATIC_SURFACE_TO_SURFACE
+    cid: int
+    two_d: bool
+    id_source: str  # "id_card"(`_ID`/`_TITLE` 접미의 CID 카드) | "first_field"(2D 접미 없음: 첫 데이터 줄 첫 칸)
+    line_no: int
+    source: str = ""
+
+
+_CONTACT_ID_SUFFIX_RE = re.compile(r"_(ID|TITLE)(_|$)")
+
+
+def contact_ids(blocks: Iterable[KeywordBlock]) -> list[ContactCard]:
+    """`*CONTACT_*` 카드의 접촉 ID (recipe.md §7.1 `RECIPE_RESPONSE_ID_MISSING`, 응답 `contact_id`).
+
+    * `_ID`·`_TITLE` 접미(3D·2D 공통): 첫 데이터 줄 = CID 카드, CID = 첫 칸(i10, 나머지는 HEADING).
+    * (1.4) `*CONTACT_2D_*` 접미 없음: recipe.md §7.1 「2D 접촉 카드의 첫 데이터 줄 ID 칸」 — 첫 데이터 줄 첫 칸.
+      (LS-DYNA 2D 접촉의 ID 표기·implicit RCFORC 출력은 G3-3에서 확정; 그 전에는 두 방식을 모두 인식한다.)
+    * 3D 접미 없는 접촉은 ID 가 없어 목록에 넣지 않는다(1.3 동작).
+    """
+    out: list[ContactCard] = []
+    for b in blocks:
+        if not b.name.startswith("CONTACT_") or not b.lines:
+            continue
+        two_d = b.name.startswith("CONTACT_2D_")
+        if _CONTACT_ID_SUFFIX_RE.search(b.name):
+            src = "id_card"
+        elif two_d:
+            src = "first_field"
+        else:
+            continue
+        line = b.lines[0]
+        head = line.split(",")[0] if "," in line else line[: b.width]
+        try:
+            cid = int(float(head.strip()))
+        except ValueError:
+            continue
+        out.append(ContactCard(keyword=b.name, cid=cid, two_d=two_d, id_source=src, line_no=b.line_no, source=b.source))
+    return out
+
+
 def param_refs(text: str) -> set[str]:
     """덱 텍스트의 `&name` 참조(주석 제외, 소문자)."""
     refs: set[str] = set()
@@ -318,6 +362,20 @@ class MeshData:
     part_sets: dict[int, tuple[int, ...]] = field(default_factory=dict)
     keywords: list[str] = field(default_factory=list)
     header_comments: list[str] = field(default_factory=list)
+
+    def shell_signed_areas(self) -> dict[int, float]:
+        """(1.4) 2D `*ELEMENT_SHELL`(축대칭 quad4) 요소의 x–y 평면 부호 있는 면적 [mm²] — 반시계면 > 0
+        (module-boundaries.md §2.1). 삼각형 축퇴(N3 = N4)도 신발끈 공식으로 그대로 계산된다."""
+        out: dict[int, float] = {}
+        for eid, (_, ns) in self.shells.items():
+            pts = [self.nodes[n] for n in ns]
+            a = 0.0
+            for i in range(len(pts)):
+                x0, y0 = pts[i][0], pts[i][1]
+                x1, y1 = pts[(i + 1) % len(pts)][0], pts[(i + 1) % len(pts)][1]
+                a += x0 * y1 - x1 * y0
+            out[eid] = 0.5 * a
+        return out
 
     def solid_kind(self) -> str | None:
         kinds = set()

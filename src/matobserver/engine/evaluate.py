@@ -7,7 +7,7 @@ import time
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 import numpy as np
 
@@ -17,7 +17,7 @@ from matobserver.core.types import EvalOutcome, Extracted, NeutralMaterial, Prep
 
 from . import alignment as AL
 from . import objective as OBJ
-from .context import Prepared, SlotCtx
+from .context import Prepared, SlotCtx, scalar_active
 
 RESIDUAL_PREFIX = "residual:"
 
@@ -63,6 +63,7 @@ class EvalRecord:
     started_at: str
     is_best: bool = False
     reg_residual: np.ndarray = field(default_factory=lambda: np.array([]))
+    per_scalar: list[dict[str, Any]] = field(default_factory=list)  # (1.4) result.md §4.3
 
     @property
     def J_reg(self) -> float:
@@ -137,7 +138,8 @@ class Evaluator:
 
     # ---- 평가 ----
     def evaluate(self, theta: Mapping[str, float], stage: str, *, elastic_only: bool, record: bool = True,
-                 history_stage: str | None = None) -> EvalRecord:
+                 history_stage: str | None = None, only_tests: Sequence[str] | None = None) -> EvalRecord:
+        """평가 1회. (1.4) `only_tests`면 그 시험 케이스만 해석·결합(friction_check). R10 μ 공유·`sim:compliance`·스칼라 응답."""
         cancel = self.services.cancel
         if cancel is not None and cancel.is_set():
             raise CalibrationCancelled("cancelled")
@@ -153,20 +155,32 @@ class Evaluator:
         pairs: dict[tuple[str, str], AL.AlignedPair] = {}
         per_test: list[dict[str, Any]] = []
         per_run: list[dict[str, Any]] = []
+        per_scalar: list[dict[str, Any]] = []
         jcomp: dict[str, Any] = {}
         resid_parts: list[np.ndarray] = []
         penalized = False
         any_curve = False
         all_curve = True
         failed_J = float(self.cfg.get("objective.failed_run_J"))
-        W_sum = sum(tc.weight for tc in self.prep.tests) or 1.0
+        tests = [tc for tc in self.prep.tests if only_tests is None or tc.key in only_tests]
+        W_sum = sum(tc.weight for tc in tests) or 1.0
         combine: list[tuple[float, dict[str, tuple[float, float]]]] = []
-        for tc in self.prep.tests:
+        by_key = {tc.key: tc for tc in self.prep.tests}
+        for tc in tests:
             overrides: dict[str, float] = {}
+            sim_C: float | None = None
             for pname, val in test_theta.get(tc.key, {}).items():
                 tgt = tc.targets.get(pname, "")
                 if tgt.startswith("recipe:"):
                     overrides[tgt.split(":", 1)[1]] = val
+                elif tgt == "sim:compliance":
+                    sim_C = float(val)
+            if tc.share_from is not None:  # R10: 리더 시험의 μ
+                lead = by_key.get(tc.share_from)
+                for pname, tgt in ((lead.targets if lead else {}) or {}).items():
+                    full = f"_test.{tc.share_from}.{pname}"
+                    if tgt.startswith("recipe:") and full in theta:
+                        overrides[tgt.split(":", 1)[1]] = float(theta[full])
             for cc in tc.cases:
                 sc_case = cc.sim_case
                 assert sc_case is not None
@@ -176,11 +190,15 @@ class Evaluator:
                 cases[cc.case_id] = self._run_case(sc_case, mats, wd, tc.key)
             resp_terms: dict[str, tuple[float, float]] = {}
             tj: dict[str, Any] = {}
-            sw = sum(r.weight for r in tc.responses if r.kind == "curve") or 1.0
+            active_scalars = [r for r in tc.responses if r.kind == "scalar" and scalar_active(tc, r)]
+            sw = (sum(r.weight for r in tc.responses if r.kind == "curve") + sum(r.weight for r in active_scalars)) or 1.0
+            force_key = next((r.response_key for r in tc.responses if r.kind == "curve"), None)
             for resp in tc.responses:
                 if resp.kind != "curve":
                     continue
                 rw = dict(resp.window.region_weights or {})
+                if tc.rw_override:
+                    rw.update(tc.rw_override)
                 if rw_stage is not None:
                     rw.update(rw_stage)
                 jr_list = []
@@ -200,7 +218,8 @@ class Evaluator:
                         terms = {"J": jr, "elastic": math.nan, "plastic": math.nan, "shortfall": 1.0}
                     else:
                         any_curve = True
-                        pair = AL.align_sim(at, curve, self.cfg, quasi_static=tc.quasi_static)
+                        pair = AL.align_sim(at, curve, self.cfg, quasi_static=tc.quasi_static, sim_compliance=sim_C,
+                                            elastic_only=elastic_only)
                         terms = OBJ.curve_terms(pair, rw, self.cfg)
                         jr = terms["J"]
                         if co.status is not None and co.status.state != RunState.NORMAL:
@@ -220,14 +239,42 @@ class Evaluator:
                                          for k, v in comps.items()}
                 tj[resp.response_key]["scalar"] = None
                 tj[resp.response_key]["J"] = mean_j
+            for resp in active_scalars:  # (1.4) testspec.md §8 스칼라 응답
+                runs_v = scalar_active(tc, resp)
+                s0 = getattr(resp, "scalar_baseline", None)
+                jr_list = []
+                for rc in runs_v:
+                    s_exp = float(rc.data.scalars[resp.response_key])
+                    co = cases[rc.case_id]
+                    s_sim = self._scalar_sim(resp, rc, co, pairs.get((rc.run.run_id, force_key)) if force_key else None,
+                                             sim_C)
+                    den = OBJ.scalar_denominator(s_exp, self.cfg, baseline=s0)
+                    if s_sim is None:
+                        jr = failed_J
+                        penalized = True
+                        r_el = failed_J
+                    else:
+                        jr = abs(s_sim - s_exp) / den
+                        r_el = (s_sim - s_exp) / den
+                    jr_list.append(jr)
+                    scale = (tc.weight / W_sum) * (resp.weight / sw) / max(1, len(runs_v))
+                    resid_parts.append(np.array([math.sqrt(scale) * r_el]))
+                    per_scalar.append({"run_id": rc.run.run_id, "test_key": tc.key, "response_key": resp.response_key,
+                                       "s_exp": s_exp, "s_sim": s_sim, "s_baseline": s0, "J": float(jr)})
+                mean_j = float(np.mean(jr_list)) if jr_list else failed_J
+                resp_terms[resp.response_key] = (resp.weight, mean_j)
+                tj[resp.response_key] = {"elastic": None, "plastic": None, "shortfall": None, "scalar": mean_j,
+                                         "J": mean_j}
             combine.append((tc.weight, resp_terms))
             jcomp[tc.key] = tj
         J, Jt = OBJ.combine_tests(combine)
-        for tc, jt in zip(self.prep.tests, Jt):
+        for tc, jt in zip(tests, Jt):
             per_test.append({"test_key": tc.key, "J_t": float(jt),
                              "per_response": [{"response_key": rk, "J": float(v["J"]),
                                                "elastic": v["elastic"], "plastic": v["plastic"],
-                                               "shortfall": v["shortfall"]} for rk, v in jcomp[tc.key].items()]})
+                                               "shortfall": v["shortfall"],
+                                               **({"scalar": v["scalar"]} if v.get("scalar") is not None else {})}
+                                              for rk, v in jcomp[tc.key].items()]})
         if not math.isfinite(J):
             J = failed_J
             penalized = True
@@ -245,8 +292,31 @@ class Evaluator:
         rec = EvalRecord(eval_index=idx, stage=history_stage or stage, theta=theta, J=float(J), penalized=penalized,
                          failed=not any_curve, valid=all_curve, components=jcomp, residual=residual,
                          per_test=per_test, per_run=per_run, pairs=pairs, cases=cases, materials=mats,
-                         wall_time_s=time.perf_counter() - t0, started_at=started, reg_residual=reg_residual)
+                         wall_time_s=time.perf_counter() - t0, started_at=started, reg_residual=reg_residual,
+                         per_scalar=per_scalar)
         return rec
+
+    @staticmethod
+    def _scalar_sim(resp, rc, co: CaseOutcome, force_pair: AL.AlignedPair | None, sim_C: float | None) -> float | None:
+        """해석 스칼라 s_sim. evaluate_at=final_x: 이력 s(x)를 x_final,r(시험 정렬 좌표)에서 — 해석 x는 같은 run 힘 곡선의
+        해석측 원점 이동량으로 맞춘다(원 해석 x = x_final + x0_sim). 이력이 x_final에 못 미치면 None(→ failed_run_J)."""
+        ex = co.extracted
+        if ex is None:
+            return None
+        if getattr(resp, "evaluate_at", None) == "final_x":
+            cv = ex.curves.get(resp.response_key)
+            xf = rc.x_final
+            if cv is None or xf is None:
+                return None
+            x = np.asarray(cv.x, dtype=float)
+            if sim_C:
+                fc = next((c for k, c in ex.curves.items() if k != resp.response_key and c.y_quantity == "force"), None)
+                if fc is not None and len(np.asarray(fc.x)) == len(x):
+                    x = x + float(sim_C) * np.asarray(fc.y, dtype=float)
+            x0 = force_pair.x0_sim if force_pair is not None else 0.0
+            return OBJ.scalar_at_final_x(x, np.asarray(cv.y, dtype=float), float(xf) + float(x0))
+        v = ex.scalars.get(resp.response_key)
+        return float(v) if v is not None and math.isfinite(float(v)) else None
 
     def _run_case(self, case, mats, wd: Path, test_key: str) -> CaseOutcome:
         ad = self.adapter

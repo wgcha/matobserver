@@ -62,7 +62,7 @@ def test_parametric_recipe_passes(tmp_path, monkeypatch, registry):
     codes = _codes(rep)
     for code in (E.VERIFY_TERMINATION, E.VERIFY_RESPONSE, E.VERIFY_UNITS, E.VERIFY_PENETRATION, E.VERIFY_MESH_CONVERGENCE):
         assert codes[code] == "pass", code
-    assert rep["solver"] == {"name": "lsdyna", "adapter_version": "1.0.0", "version": "R13.1.1 SMP d"}  # plugins.md RunStatus.solver_version 예
+    assert rep["solver"] == {"name": "lsdyna", "adapter_version": "1.1.0", "version": "R13.1.1 SMP d"}  # plugins.md RunStatus.solver_version 예
     assert rep["verification_id"] == "ver_fixture" and rep["started_at"] and rep["finished_at"]
     assert rep["artifacts"] == [{"artifact_id": "art_1", "kind": "verification_bundle"}]
     with zipfile.ZipFile(svc.artifacts[0][0]) as z:
@@ -135,3 +135,90 @@ def test_crlf_recipe_dry_run_same_verdict(tmp_path, monkeypatch):
     ref, _ = _run(tmp_path / "lf", "bending3p-fixed")
     assert rep["status"] == ref["status"] == "passed_with_warnings"
     assert _codes(rep) == _codes(ref)
+
+
+# ======================================================================================
+# (1.4) S-18: verify_recipe 압축 — VERIFY_UNITS 압축식, 축대칭 force_scale 1 vs 2π 오선언
+# ======================================================================================
+def _run_c(tmp_path, recipe, *, strict=False, recipe_dir=None, registry="fake", **cfg):
+    c = ss.fake_config(**cfg)
+    if registry == "fake":
+        reg = ss.FakeCompressionRegistry(c)
+    else:
+        from matobserver.core.registry import Registry
+
+        reg = Registry.from_paths([_FIX.parents[2] / "config" / "plugins.d"])
+        needed = [("test_spec", "compression"), ("geometry_mesher", "jig.compression_platens"),
+                  ("geometry_mesher", "cylinder" if recipe.endswith("axisym") else "box")]
+        for t, n in needed:
+            if n not in reg.names(t):
+                pytest.skip(f"{t}/{n} not registered yet")
+    svc = ss.FakeServices(root=tmp_path, config=c, registry=reg)
+    rdir = recipe_dir or ss.RECIPES / recipe
+    m = yaml.safe_load((rdir / "manifest.yaml").read_text())
+    return verify_recipe(ResolvedRecipe(f"{recipe}@1", "sha256:fixture", rdir, m), svc, strict), svc
+
+
+@pytest.mark.parametrize("recipe", ["compression-axisym", "compression-eighth", "compression-quarter"])
+def test_s18_compression_recipe_passes(tmp_path, monkeypatch, recipe):
+    ss.set_behavior(monkeypatch, tmp_path, {})
+    rep, svc = _run_c(tmp_path, recipe)
+    assert rep["status"] == "passed", rep
+    codes = _codes(rep)
+    for code in (E.VERIFY_TERMINATION, E.VERIFY_RESPONSE, E.VERIFY_UNITS, E.VERIFY_PENETRATION, E.VERIFY_MESH_CONVERGENCE):
+        assert codes[code] == "pass", code
+    units = next(c for c in rep["checks"] if c["code"] == E.VERIFY_UNITS)
+    assert units["value"] == pytest.approx(1.0, abs=0.02)  # k_sim / (E·A₀/h₀)
+    reg = svc.registry
+    if recipe == "compression-axisym":
+        spec, opts = reg.cyl.specs[0]
+        assert spec.kind == "cylinder" and spec.dimensions == {"height": 0.010, "diameter": 0.010}
+        assert opts.topology == "quad4_axisym" and opts.symmetry == "axisym" and opts.node_set_ids == {"axis": 904}
+        assert reg.platens.specs[0].params_si["section_elform"] == 15.0  # 축대칭 지그 ELFORM = 시편 슬롯 ELFORM
+        assert "platen_size" not in reg.platens.specs[0].params_si  # auto → 생성기 기본
+    else:
+        assert reg.box8.calls == [1.0, 2.0]
+    w = reg.testspec.windows[0]
+    assert w["X_u"] == 0.002 and w["disp_scale"] == (2.0 if recipe.endswith("eighth") else 1.0)
+
+
+@pytest.mark.parametrize("force_scale, result", [(2.0 * 3.141592653589793, "pass"), (1.0, "fail")])
+def test_s18_axisym_force_scale_misdeclared_fails_units(tmp_path, monkeypatch, force_scale, result):
+    """반력 출력이 라디안당(가짜 솔버, G3-2 가정)일 때 force_scale 2π 는 PASS, 1(오선언)은 비 1/2π → VERIFY_UNITS FAIL."""
+    ss.set_behavior(monkeypatch, tmp_path, {})
+    rdir = tmp_path / "recipe"
+    shutil.copytree(ss.RECIPES / "compression-axisym", rdir)
+    m = yaml.safe_load((rdir / "manifest.yaml").read_text())
+    m["symmetry"]["force_scale"] = force_scale
+    (rdir / "manifest.yaml").write_text(yaml.safe_dump(m, sort_keys=False))
+    rep, _ = _run_c(tmp_path / "run", "compression-axisym", recipe_dir=rdir)
+    units = next(c for c in rep["checks"] if c["code"] == E.VERIFY_UNITS)
+    assert units["result"] == result
+    if result == "fail":
+        assert units["value"] == pytest.approx(1.0 / (2.0 * 3.141592653589793), rel=0.02)
+        assert rep["status"] == "failed"
+
+
+def test_s18_eighth_scale_and_penetration_failures(tmp_path, monkeypatch):
+    """eighth 대칭 배율 오류(disp_scale 1 오선언 → 기울기 2배)와 강성 단위 오류는 VERIFY_UNITS FAIL."""
+    ss.set_behavior(monkeypatch, tmp_path, {"stiffness_scale": 3.0})
+    rep, _ = _run_c(tmp_path / "a", "compression-eighth")
+    assert _codes(rep)[E.VERIFY_UNITS] == "fail"
+    ss.set_behavior(monkeypatch, tmp_path, {})
+    rdir = tmp_path / "recipe"
+    shutil.copytree(ss.RECIPES / "compression-eighth", rdir)
+    m = yaml.safe_load((rdir / "manifest.yaml").read_text())
+    m["symmetry"]["disp_scale"] = 1.0
+    m["responses"][0]["extractor"]["x"]["scale"] = "symmetry"
+    (rdir / "manifest.yaml").write_text(yaml.safe_dump(m, sort_keys=False))
+    rep, _ = _run_c(tmp_path / "b", "compression-eighth", recipe_dir=rdir)
+    units = next(c for c in rep["checks"] if c["code"] == E.VERIFY_UNITS)
+    assert units["result"] == "fail" and units["value"] > 1.5  # 탄성 기울기 약 2배(변위가 반으로 읽힘)
+
+
+@pytest.mark.parametrize("recipe", ["compression-axisym", "compression-eighth"])
+def test_s18_compression_real_registry(tmp_path, monkeypatch, recipe):
+    """Impl-Mesh·Impl-Optim 실제 플러그인(cylinder/box·jig.compression_platens·compression)이 등록되면 같은 판정."""
+    ss.set_behavior(monkeypatch, tmp_path, {})
+    rep, _ = _run_c(tmp_path, recipe, registry="real")
+    assert rep["status"] == "passed", rep
