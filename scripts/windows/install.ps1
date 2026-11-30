@@ -255,27 +255,80 @@ function Get-VersionFromWheelName([string]$Path) {
     return $null
 }
 
-function Resolve-Package {
-    # 설치할 wheel 경로와 버전을 돌려준다 (우선순위 -Wheel > -Tag > 최신 정식 릴리스).
-    param([string]$Workdir)
-    if ($Wheel) {
-        if (-not (Test-Path -LiteralPath $Wheel)) { Stop-Install 13 ('-Wheel 파일이 없습니다: ' + $Wheel) }
-        $full = (Resolve-Path -LiteralPath $Wheel).Path
-        return [pscustomobject]@{ Path = $full; Version = (Get-VersionFromWheelName $full); Tag = $null }
+$script:OfflineHint = '네트워크를 쓸 수 없으면 다른 PC 에서 릴리스 wheel(+SHA256SUMS)을 받아 -Wheel <파일> 또는 -WheelDir <폴더> 로 오프라인 설치하세요.'
+
+function Get-RedirectLocation([string]$Url) {
+    # 리다이렉트를 따라가지 않고 Location 헤더만 읽는다 (HEAD, PowerShell 5.1 호환). 없으면 $null.
+    $req = [System.Net.HttpWebRequest]::Create($Url)
+    $req.Method = 'HEAD'
+    $req.AllowAutoRedirect = $false
+    $req.UserAgent = 'matobserver-install'
+    $req.Timeout = 30000
+    $resp = $null
+    try {
+        try { $resp = $req.GetResponse() }
+        catch [System.Net.WebException] {
+            if ($_.Exception.Response) { $resp = $_.Exception.Response } else { throw }
+        }
+        $code = [int]$resp.StatusCode
+        if ($code -ge 300 -and $code -lt 400) { return [string]$resp.Headers['Location'] }
+        return $null
+    } finally { if ($resp) { $resp.Close() } }
+}
+
+function Get-TagFromLocation([string]$Location) {
+    # https://github.com/{repo}/releases/tag/vX.Y.Z -> vX.Y.Z (사전 릴리스는 latest 가 되지 않는다)
+    if ($Location -match '/releases/tag/(v\d+\.\d+\.\d+)/?$') { return $Matches[1] }
+    return $null
+}
+
+function Resolve-LatestTag([string]$RepoName) {
+    # api.github.com 을 쓰지 않고 github.com/{repo}/releases/latest 의 리다이렉트로 최신 정식 태그를 얻는다.
+    try { $loc = Get-RedirectLocation "https://github.com/$RepoName/releases/latest" }
+    catch { Stop-Install 13 ('최신 릴리스 확인 실패: ' + $_.Exception.Message + ' ' + $script:OfflineHint) }
+    $t = Get-TagFromLocation $loc
+    if (-not $t) { Stop-Install 13 ('최신 릴리스 태그를 리다이렉트에서 얻지 못했습니다 (Location=' + $loc + '). -Tag vX.Y.Z 를 지정하거나 ' + $script:OfflineHint) }
+    return $t
+}
+
+function Confirm-WheelHash([string]$WheelPath, [string]$SumsPath) {
+    $name = [System.IO.Path]::GetFileName($WheelPath)
+    $expected = $null
+    foreach ($line in (Get-Content -LiteralPath $SumsPath -Encoding UTF8)) {
+        if ($line -match '^([0-9a-fA-F]{64})\s+\*?(.+)$' -and $Matches[2].Trim() -eq $name) { $expected = $Matches[1].ToLowerInvariant() }
     }
-    $repo = $Repo
-    if (-not $repo) { $repo = $script:DefaultRepo }
-    if ($repo -like 'OWNER/*') { Stop-Install 13 '릴리스 저장소가 정해지지 않았습니다. -Repo owner/name 을 주거나 -Wheel 로 로컬 wheel 을 지정하세요.' }
-    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $actual = (Get-FileHash -LiteralPath $WheelPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if (-not $expected -or $expected -ne $actual) { Stop-Install 13 'wheel SHA-256 이 SHA256SUMS 와 일치하지 않습니다. 설치를 중단합니다.' }
+}
+
+function Get-PackageDirect {
+    # github.com 직접 다운로드 (API 한도 없음): releases/download/{tag}/{asset}
+    param([string]$RepoName, [string]$TagName, [string]$Workdir)
+    $ver = $TagName.Substring(1)
+    $whlName = "matobserver-$ver-py3-none-any.whl"
+    $base = "https://github.com/$RepoName/releases/download/$TagName"
+    $whlPath = Join-Path $Workdir $whlName
+    $sumsPath = Join-Path $Workdir 'SHA256SUMS'
+    try {
+        Invoke-WebRequest -Uri "$base/$whlName" -OutFile $whlPath -UseBasicParsing -Headers @{ 'User-Agent' = 'matobserver-install' }
+        Invoke-WebRequest -Uri "$base/SHA256SUMS" -OutFile $sumsPath -UseBasicParsing -Headers @{ 'User-Agent' = 'matobserver-install' }
+    } catch { Stop-Install 13 ('다운로드 실패: ' + $_.Exception.Message + ' ' + $script:OfflineHint) }
+    Confirm-WheelHash $whlPath $sumsPath
+    Write-Host ("릴리스 {0} 의 {1} 해시 검증 통과" -f $TagName, $whlName)
+    return [pscustomobject]@{ Path = $whlPath; Version = $ver; Tag = $TagName }
+}
+
+function Get-PackageViaApi {
+    # -GitHubTokenFile 지정 시에만 사용 (인증 한도). 조회 실패 시 $null 을 돌려 직접 다운로드로 대체하게 한다.
+    param([string]$RepoName, [string]$Workdir)
     $headers = Get-GitHubHeaders
-    if ($Tag) {
-        if ($Tag -notmatch '^v\d+\.\d+\.\d+(-rc\.\d+)?$') { Stop-Install 13 ('태그 형식이 올바르지 않습니다: ' + $Tag) }
-        $url = "https://api.github.com/repos/$repo/releases/tags/$Tag"
-    } else {
-        $url = "https://api.github.com/repos/$repo/releases/latest"   # 사전 릴리스 제외
-    }
+    if ($Tag) { $url = "https://api.github.com/repos/$RepoName/releases/tags/$Tag" }
+    else { $url = "https://api.github.com/repos/$RepoName/releases/latest" }   # 사전 릴리스 제외
     try { $rel = Invoke-RestMethod -Uri $url -Headers $headers -UseBasicParsing }
-    catch { Stop-Install 13 ('릴리스 조회 실패: ' + $_.Exception.Message) }
+    catch {
+        Write-Warn ('GitHub API 조회 실패(' + $_.Exception.Message + '). github.com 직접 다운로드로 대체합니다.')
+        return $null
+    }
     $tagName = [string]$rel.tag_name
     $whl = @($rel.assets | Where-Object { $_.name -like 'matobserver-*-py3-none-any.whl' } | Select-Object -First 1)
     $sums = @($rel.assets | Where-Object { $_.name -eq 'SHA256SUMS' } | Select-Object -First 1)
@@ -287,15 +340,36 @@ function Resolve-Package {
     try {
         Invoke-WebRequest -Uri ([string]$whl[0].url) -Headers $dl -OutFile $whlPath -UseBasicParsing
         Invoke-WebRequest -Uri ([string]$sums[0].url) -Headers $dl -OutFile $sumsPath -UseBasicParsing
-    } catch { Stop-Install 13 ('다운로드 실패: ' + $_.Exception.Message) }
-    $expected = $null
-    foreach ($line in (Get-Content -LiteralPath $sumsPath -Encoding UTF8)) {
-        if ($line -match '^([0-9a-fA-F]{64})\s+\*?(.+)$' -and $Matches[2].Trim() -eq [string]$whl[0].name) { $expected = $Matches[1].ToLowerInvariant() }
+    } catch {
+        Write-Warn ('API 자산 다운로드 실패(' + $_.Exception.Message + '). github.com 직접 다운로드로 대체합니다.')
+        return $null
     }
-    $actual = (Get-FileHash -LiteralPath $whlPath -Algorithm SHA256).Hash.ToLowerInvariant()
-    if (-not $expected -or $expected -ne $actual) { Stop-Install 13 'wheel SHA-256 이 SHA256SUMS 와 일치하지 않습니다. 설치를 중단합니다.' }
+    Confirm-WheelHash $whlPath $sumsPath
     Write-Host ("릴리스 {0} 의 {1} 해시 검증 통과" -f $tagName, $whl[0].name)
     return [pscustomobject]@{ Path = $whlPath; Version = (Get-VersionFromWheelName $whlPath); Tag = $tagName }
+}
+
+function Resolve-Package {
+    # 설치할 wheel 경로와 버전을 돌려준다 (우선순위 -Wheel > -Tag > 최신 정식 릴리스).
+    # 기본은 api.github.com 을 쓰지 않는다(사내 NAT 공용 IP 의 비인증 한도 초과 회피). -GitHubTokenFile 이 있을 때만 API 를 먼저 시도한다.
+    param([string]$Workdir)
+    if ($Wheel) {
+        if (-not (Test-Path -LiteralPath $Wheel)) { Stop-Install 13 ('-Wheel 파일이 없습니다: ' + $Wheel) }
+        $full = (Resolve-Path -LiteralPath $Wheel).Path
+        return [pscustomobject]@{ Path = $full; Version = (Get-VersionFromWheelName $full); Tag = $null }
+    }
+    $repo = $Repo
+    if (-not $repo) { $repo = $script:DefaultRepo }
+    if ($repo -like 'OWNER/*') { Stop-Install 13 '릴리스 저장소가 정해지지 않았습니다. -Repo owner/name 을 주거나 -Wheel 로 로컬 wheel 을 지정하세요.' }
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    if ($Tag -and $Tag -notmatch '^v\d+\.\d+\.\d+(-rc\.\d+)?$') { Stop-Install 13 ('태그 형식이 올바르지 않습니다: ' + $Tag) }
+    if ($GitHubTokenFile) {
+        $pkg = Get-PackageViaApi -RepoName $repo -Workdir $Workdir
+        if ($pkg) { return $pkg }
+    }
+    $t = $Tag
+    if (-not $t) { $t = Resolve-LatestTag $repo }
+    return (Get-PackageDirect -RepoName $repo -TagName $t -Workdir $Workdir)
 }
 
 function New-VenvAndInstall([string]$PythonExe, [object]$Pkg) {
@@ -694,6 +768,9 @@ $InstallRoot = [System.IO.Path]::GetFullPath($InstallRoot)
 if (-not $DataRoot) { $DataRoot = Join-Path $InstallRoot 'data' }
 $DataRoot = [System.IO.Path]::GetFullPath($DataRoot)
 Initialize-Paths
+
+# 단위 검사용: 함수 정의만 읽고 설치를 실행하지 않는다 (smoke.ps1 이 사용).
+if ($env:MATOBSERVER_INSTALL_LIB -eq '1') { return }
 
 try {
     Test-Environment

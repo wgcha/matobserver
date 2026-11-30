@@ -51,6 +51,35 @@ $bat = Join-Path $Root 'run_dyna.bat'
 Set-Content -LiteralPath $bat -Value "@echo off`r`necho LS-DYNA dummy`r`n" -Encoding ASCII
 $port = 18041
 
+# ---- unit: latest release resolution without api.github.com (stubbed redirect, no network) ----------------
+$unit = Join-Path $Root 'unit-latest.ps1'
+$unitBody = @'
+param([string]$Installer)
+$ErrorActionPreference = 'Stop'
+$env:MATOBSERVER_INSTALL_LIB = '1'
+. $Installer -InstallRoot (Join-Path ([System.IO.Path]::GetTempPath()) 'mo-unit-lib')
+$script:Urls = @()
+function Get-RedirectLocation([string]$Url) { $script:Urls += $Url; return $script:Loc }
+function Stop-Install([int]$Code, [string]$Message) { throw ("EXIT$Code " + $Message) }
+$script:Loc = 'https://github.com/wgcha/matobserver/releases/tag/v1.2.3'
+if ((Resolve-LatestTag 'wgcha/matobserver') -ne 'v1.2.3') { throw 'tag parse' }
+if ($script:Urls[0] -ne 'https://github.com/wgcha/matobserver/releases/latest') { throw "url $($script:Urls[0])" }
+if ($script:Urls -match 'api\.github\.com') { throw 'api used' }
+$script:Loc = '/wgcha/matobserver/releases/tag/v0.4.1'
+if ((Resolve-LatestTag 'wgcha/matobserver') -ne 'v0.4.1') { throw 'relative location' }
+foreach ($bad in @('https://github.com/wgcha/matobserver/releases', '', 'https://github.com/x/y/releases/tag/v1.2.3-rc.1')) {
+    $script:Loc = $bad
+    $msg = ''
+    try { Resolve-LatestTag 'wgcha/matobserver' | Out-Null } catch { $msg = $_.Exception.Message }
+    if ($msg -notmatch '^EXIT13' -or $msg -notmatch '-Wheel') { throw "bad location '$bad' -> '$msg'" }
+}
+Write-Host 'UNIT OK'
+'@
+Set-Content -LiteralPath $unit -Value $unitBody -Encoding UTF8
+$u = Invoke-Tool $psExe @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $unit, '-Installer', $installer)
+Write-Host $u.Text
+Assert-That ($u.Code -eq 0 -and $u.Text -match 'UNIT OK') 'latest release resolved from redirect without api.github.com'
+
 # ---- exit code 14: required value missing (non-interactive) ------------------------------------------
 $code = Invoke-Installer @('-NonInteractive', '-NoSchedule', '-Wheel', $Wheel, '-InstallRoot', (Join-Path $Root 'e14'))
 Assert-That ($code -eq 14) "missing -LsDynaBatchScript -> exit 14 (got $code)"

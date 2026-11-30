@@ -14,7 +14,7 @@ schema_version: 1.4 · 상태: 승인(G1, MINOR 1.4) · 2026-11-30
 | PowerShell | 5.1 이상(Windows PowerShell 또는 PowerShell 7). 미만이면 종료 코드 10 |
 | 실행 | `powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 [옵션]` (실행 정책은 프로세스 범위만 우회, 시스템 정책 변경 안 함) |
 | 관리자 권한 | **기본 불필요**: 설치 루트가 사용자 영역(`%LOCALAPPDATA%`), 작업 스케줄러 작업은 현재 사용자 「로그온 시」 트리거. 관리자 필요한 경우만: `-AtStartup`(부팅 시 실행·사용자 미로그온 실행), 설치 루트가 `Program Files` 등 보호 경로. 필요한데 권한이 없으면 종료 코드 20 |
-| 네트워크 | GitHub 릴리스 다운로드 또는 PyPI 의존성 설치 시 필요. 오프라인은 `-Wheel` + `-WheelDir`(의존성 wheel 폴더) |
+| 네트워크 | GitHub 릴리스 다운로드 또는 PyPI 의존성 설치 시 필요. 기본 경로는 `github.com`만 사용(최신 태그는 `releases/latest` 리다이렉트, 자산은 `releases/download/{tag}/` 직접 다운로드) — `api.github.com`은 쓰지 않음(사내 NAT 공용 IP의 비인증 한도 초과 대응, 1.4). 오프라인은 `-Wheel` + `-WheelDir`(의존성 wheel 폴더) |
 
 ### 1.2 매개변수
 
@@ -25,7 +25,7 @@ schema_version: 1.4 · 상태: 승인(G1, MINOR 1.4) · 2026-11-30
 | `-Python` | string | 자동 탐색(`py -3`, `python`) | 사용할 python.exe 경로 |
 | `-Tag` | string | 최신 정식 릴리스 | 설치할 릴리스 태그 `vX.Y.Z` (§3) |
 | `-Repo` | string | 스크립트에 기록된 릴리스 저장소(`owner/name`) | GitHub 저장소 |
-| `-GitHubTokenFile` | string | — | 비공개 저장소 릴리스 다운로드용 토큰 파일(평문을 명령행에 두지 않음) |
+| `-GitHubTokenFile` | string | — | 토큰 파일(평문을 명령행에 두지 않음). 주어지면 `api.github.com` 조회를 먼저 시도하고 실패 시 직접 다운로드로 대체(비공개 저장소용) |
 | `-Wheel` | string | — | 로컬 wheel 경로(지정 시 다운로드 안 함, `-Tag` 무시) |
 | `-WheelDir` | string | — | 오프라인 의존성 wheel 폴더(`pip --no-index --find-links`) |
 | `-LsDynaBatchScript` | string | 대화형 질문 | 사내 배치 스크립트 경로 → `solver.lsdyna.script` |
