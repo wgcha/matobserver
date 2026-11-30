@@ -1,4 +1,4 @@
-schema_version: 1.4 · 상태: 승인(G1, MINOR 1.4 초안) · 2026-11-30
+schema_version: 1.4 · 상태: 승인(G1, MINOR 1.4) · 2026-11-30
 
 # API 계약 (REST)
 
@@ -547,4 +547,5 @@ verifying ──(검증 PASS)──→ active ──(retire)──→ retired
 | 1.3 → 1.4 | 2026-11-30 | `FrictionInput.initial`·`share_with`, 압축 μ 기본 `identify`, 모드 B 탄소성 해제(`MODE_B_PLASTIC_SLOTS_EXCEEDED`), 축대칭 explicit 검사 skip |
 | 1.3 → 1.4 | 2026-11-30 | `InlineRun.scalars`·`specimen_meta`, §4.5.1 MatNexus 조회 보강(시험 종류별 치수 출처), phase·stage `friction_check` |
 | 1.3 → 1.4 | 2026-11-30 | 400 코드 `SCALAR_INPUT_INVALID`, `SCALAR_RESPONSE_UNSUPPORTED`, `EXTENSOMETER_INVALID`, `GEOMETRY_KIND_AMBIGUOUS`, `GEOMETRY_SYMMETRY_INCOMPATIBLE`, `SOLVER_MODEL_UNSUPPORTED`, `MATERIAL_FAMILY_UNSUPPORTED`, `FRICTION_SHARE_INVALID`, `MODE_B_PLASTIC_SLOTS_EXCEEDED`; §9 `displacement_channel` 확장 가능 enum, A-8·A-9 |
+| 1.3 → 1.4 | 2026-11-30 | **하위 호환 주의(버그 수정)**: 1.3 굽힘 quarter·half 레시피 + `geometry.kind = stp` 잡은 대칭 배율이 잘못 곱해져 있었다. 1.4는 배율을 메시 symmetry에서 읽어(stp → 1) 같은 요청의 결과 수치(F·J·E·테이블)가 바뀐다. 저장된 1.3 결과는 재작성하지 않는다(§9). 새 등록은 `RECIPE_STP_SYMMETRY_INVALID`로 막는다 |
 | 1.3 → 1.4 | 2026-11-30 | (검토 반영) 시험 종류별 치수 출처(A-10), §9 「새 test_type 응답 enum 값은 MINOR」 규칙·대상 목록(A-8 확정), `TestInput.compliance`·400 `COMPLIANCE_IDENTIFY_UNSUPPORTED`, `region_weights` 우선순위 |

@@ -1,4 +1,4 @@
-schema_version: 1.4 · 상태: 승인(G1, MINOR 1.4 초안) · 2026-11-30
+schema_version: 1.4 · 상태: 승인(G1, MINOR 1.4) · 2026-11-30
 
 # 배포·운영 계약 (Windows)
 

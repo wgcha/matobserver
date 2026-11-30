@@ -1,4 +1,4 @@
-schema_version: 1.4 · 상태: 승인(G1, MINOR 1.4 초안) · 2026-11-30
+schema_version: 1.4 · 상태: 승인(G1, MINOR 1.4) · 2026-11-30
 
 # 결과 스키마 계약
 
@@ -154,10 +154,10 @@ MatNexus `elastic` 블록은 온도별 행을 가질 수 있으나 이 SW는 온
  "geometry": {"kind": "cylinder", "kind_requested": "auto", "dimensions": {"height": 0.012, "diameter": 0.008}},
  "displacement_channel": "displacement",
  "window": {"axis": "displacement", "x_min": 0.0, "x_max": 0.0048, "x_elastic_end": 0.00011, "x_toe_fit_hi": 0.00009,
-            "x_final": {"6f1c...": 0.0051}, "cut_by": "max_nominal_strain"},
+            "x_final": {"6f1c...": 0.0048}, "cut_by": "data_end"},
  "identified_params": {"mu": {"value": 0.12, "unit": "1", "stage": "plastic", "lower": 0.0, "upper": 0.5, "initial": 0.1, "at_bound": false}},
  "friction": {"mode": "identify", "value": 0.12, "source": "identified", "share_with": null,
-              "check": {"mu_values": [0.0, 0.3], "d_force": 0.043, "d_barrel": 0.31, "tol": 0.01, "decision": "identify", "reason": null}},
+              "check": {"mu_values": [0.0, 0.3], "d_force": 0.043, "d_barrel": 0.31, "noise_level": 0.0042, "tol": 0.0126, "decision": "identify", "reason": null}},
  "scalars": {"barrel_diameter": {"runs_with_value": 3, "runs_total": 3}},
  "sign_flipped": {"6f1c...": {"force": true, "x": true}},
  "dimension_sources": {"6f1c...": {"height": "run", "diameter": "measured"}},
@@ -502,5 +502,6 @@ LS-DYNA 카드(.k)는 `card_blocks`에서 파생한 2차 산출물이다(artifac
 | 1.2 → 1.3 | 2026-11-09 | 내용 변경 없음(버전 번호만 1.3) |
 | 1.3 → 1.4 | 2026-11-30 | 슬롯 `material_family`(§2), TestSummary 압축 필드(`friction`, `window.x_toe_fit_hi`·`x_final`·`cut_by`, `geometry.kind_requested`, `scalars`, `sign_flipped`)(§4.1) |
 | 1.3 → 1.4 | 2026-11-30 | 가정 코드 5종(§4.2), `residuals.per_scalar`(§4.3), 보정 사유 `compressometer`·`extensometer`(§4.6), 압축 등가화 구성(§4.7), `per_stage.friction_check`(§4.8) |
+| 1.3 → 1.4 | 2026-11-30 | (재검토 반영) §4.1 예시 수치를 §13.6·§8.4 규칙과 일치(x_final ≤ 상한, `noise_level`, tol = max(0.005, 3ν)) |
 | 1.3 → 1.4 | 2026-11-30 | (검토 반영) `valid_range.source = field_percentile`(§2), `dimension_sources`·`region_weights_applied`·`identified_params.compliance`(§4.1), `post_fit[].friction` VIF(§4.5), 보정 사유 `identified`(§4.6), 경고 3종(§4.10), 치수 출처 매핑(§7.1) |
 | 1.3 → 1.4 | 2026-11-30 | 경고 코드 9종(§4.10), `skip_reason: axisymmetric_model`(§4.12), compression ε̇_ref(§4.13), MatNexus v1.352 매핑(§7.1), μ의 ADR 대응(§7.3), S-6 |

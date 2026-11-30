@@ -1,10 +1,10 @@
-schema_version: 1.4 · 상태: 승인(G1, MINOR 1.4 초안) · 2026-11-30
+schema_version: 1.4 · 상태: 승인(G1, MINOR 1.4) · 2026-11-30
 
 # TestSpec·응답 정의·정렬 규칙 계약
 
 근거: plan.md 「시험 정의(TestSpec)와 데이터 정렬 규칙」, 「정렬·재샘플링 규칙(표준, 1차부터 적용)」, 「변위 채널과 컴플라이언스 보정」, 「방법론」(목적함수), 「고속 시험(n차)」, 「해석 실행 전략」(축대칭·대칭 축소, μ 민감도 체크), decisions.md(8단계 규칙, 크로스헤드 기본·C 레시피 등록, 다중 시험 동시 피팅, 식별성 진단, 2026-10-24 압축 μ 기본 식별, 2026-11-30 2차 압축 착수·MatNexus 치수 기준).
 
-(1.4) 2차 압축 TestSpec `compression`은 §13, μ 민감도 체크는 §8.4, 다중 시험 동시 피팅 규칙은 §8.5, 모드 B 탄소성은 §8.6, 압축 대리모델 G2 기준은 [module-boundaries.md §5.3](module-boundaries.md) O-22–O-26. 공학적으로 불확실한 기본값은 「G3 확인 항목」(G3-n, [module-boundaries.md §8.1](module-boundaries.md))으로 표시한다.
+(1.4) 2차 압축 TestSpec `compression`은 §13, μ 민감도 체크는 §8.4, 다중 시험 동시 피팅 규칙은 §8.5, 모드 B 탄소성은 §8.6, 압축 대리모델 G2 기준은 [module-boundaries.md §5.3](module-boundaries.md) O-22–O-28·O-37·O-38. 공학적으로 불확실한 기본값은 「G3 확인 항목」(G3-n, [module-boundaries.md §8.1](module-boundaries.md))으로 표시한다.
 
 인터페이스 시그니처는 [plugins.md §4.5](plugins.md). 여기서는 데이터 모양과 수치 규칙을 정한다. 수치는 모두 SI.
 
@@ -277,7 +277,7 @@ J_reg   = Σ_slots Σ_i r_reg,i²
 | --- | --- | --- |
 | 슬롯 공유 | 같은 `slot` 이름 = 같은 재료 θ(`"{slot}.{param}"`). 요청 슬롯은 모든 시험 레시피 매니페스트에 있어야 한다(api.md §4.3 기존 규칙). 다른 재료는 다른 슬롯 이름 | — |
 | 결합 가중 | W_t = `tests[].weight`(기본 1.0). 각 J_t는 이미 시험 곡선 노름으로 정규화돼 있어 시험 종류 간 단위가 같다 | — |
-| 미교정 압축의 탄성 가중(decisions 2026-11-30) | 압축 시험 t가 크로스헤드·C 없음(`compliance.applied=false`, `reason=missing`)이고, 같은 잡에 **E를 정하는 다른 시험** u가 있으면(굽힘 C 교정 또는 처짐계, 압축 `strain` 채널 또는 C 식별, `region_weights.elastic > 0`) t의 w_elastic을 자동으로 0으로 둔다. 요청 `tests[t].region_weights`가 있으면 그것이 우선(자동 조정 없음). 경고 `COMPRESSION_ELASTIC_WEIGHT_ZEROED`(context: 기준 시험 u 목록), 결과 `metadata.tests[].region_weights_applied = {elastic, plastic, source: "request"\|"default"\|"auto_uncalibrated_compression"}`. 설정 키는 engine 섹션이라 `config_hash`에 들어간다 | `engine.multi_test.zero_uncalibrated_compression_elastic`(true) |
+| 미교정 압축의 탄성 가중(decisions 2026-11-30) | 압축 시험 t가 크로스헤드·C 없음(`compliance.applied=false`, `reason=missing`)이고, 같은 잡에 **E를 정하는 다른 시험** u가 있으면(굽힘 C 교정 또는 처짐계, 압축 `strain` 채널, `region_weights.elastic > 0` — C 식별 시험은 E가 모두 고정된 잡에서만 가능하므로 해당 없음) t의 w_elastic을 자동으로 0으로 둔다. 요청 `tests[t].region_weights`가 있으면 그것이 우선(자동 조정 없음). 경고 `COMPRESSION_ELASTIC_WEIGHT_ZEROED`(context: 기준 시험 u 목록), 결과 `metadata.tests[].region_weights_applied = {elastic, plastic, source: "request"\|"default"\|"auto_uncalibrated_compression"}`. 설정 키는 engine 섹션이라 `config_hash`에 들어간다 | `engine.multi_test.zero_uncalibrated_compression_elastic`(true) |
 | 압축 단독(E 기준 시험 없음) | 가중 유지. `COMPLIANCE_MISSING`에 더해 경고 `COMPRESSION_E_UNRELIABLE`(짧은 시편의 크로스헤드 변위는 장비 변형이 시편 변형과 같은 자릿수일 수 있어 E가 크게 과소 추정될 수 있음 — C 교정, 압축계, 또는 아래 C 식별 옵션 권고), `metadata.uncertainty.notes`에 같은 코드 | — |
 | C 식별 옵션(기본 off) | 요청 `tests[].compliance.mode = identify`: 압축 시험의 C를 비재료 변수 `_test.{key}.compliance`[m/N]로 식별(§13.5.1). **모든 identify 슬롯의 E가 `fixed_value`로 고정된 잡에서만**(C와 E는 한 시험에서 비식별, decisions 2026-11-08) | `testspec.compression.compliance_bounds_m_per_n`([1e-9, 1e-5]) |
 | 잔차 결합(lsq) | 1.1 잔차 규약(plugins.md §4.1)의 scale(그 run·응답의 결합 가중: W_t, w_i, run 평균을 반영)을 시험 종류와 무관하게 그대로 쓴다. 스칼라 잔차도 같은 scale(§8 끝 문단) | — |
@@ -478,7 +478,7 @@ n차 고속 TestSpec은 같은 `reference_strain_rate()`로 시험별 ε̇를 �
 | `frustum` | height, top_diameter < bottom_diameter | 같음 | 같음 | `axisym` | 같음. 높이 중앙면 대칭이 없어 전 높이 |
 | `box` | height, width, thickness | 3D, 1/8 | `hex8` | `eighth`(x0·y0·z0, z0 = 높이 중앙면) — `quarter`·`none` 레시피도 허용 | 사용자 결정 1/8 대칭. 상·하 압판 마찰이 같으면 높이 중앙면이 대칭면(하판 고정·상판 이동은 강체 이동만 다름) — G3-11 |
 | `layered_box` | height, width, thickness + layers | 3D | `hex8` | `quarter` 또는 `none`. `eighth`는 대칭면에 수직인 적층이 대칭(층 목록이 회문: 슬롯·두께)일 때만, 아니면 400 `GEOMETRY_SYMMETRY_INCOMPATIBLE` | 모드 B 등가(IC PKG 적층) |
-| `stp` | 파일 | 3D | `tet10`(`specimen.element.stp_topology`) | `none`(기존 `SYMMETRY_IGNORED_STP` 규칙) | plan STP 사면체 |
+| `stp` | 파일 | 3D | `tet10`(`specimen.element.stp_topology`) | `none`(기존 `SYMMETRY_IGNORED_STP` 규칙. 1.4부터 stp를 허용하는 레시피는 `none`이어야 함 — 정적 검사 `RECIPE_STP_SYMMETRY_INVALID`, [recipe.md §4.3](recipe.md)) | plan STP 사면체 |
 
 **축대칭 요소 정식화 선택(G3 확인 항목 G3-1)**: LS-DYNA 2D 고체 중 축대칭은 `*SECTION_SHELL` ELFORM 14(면적 가중)와 15(체적 가중)이며 둘 다 y축이 대칭축, x가 반경이다. 기본은 **ELFORM 15**로 한다. 근거: ① 체적 가중은 표준 Galerkin 축대칭 정식화로 일반 FE 코드와 같아 implicit 강성행렬이 대칭이고 압판 반력의 전역 평형이 정확하다(본 SW의 응답이 반력이다). ② 축(r=0)에 닿는 요소를 포함하는 원기둥 전 단면 메시에서 쓰는 것을 전제로 한다. ③ 1점 적분이라 소성 비압축 유동에서 체적 잠김이 없다(대신 hourglass 제어 필요 — G3-4). 14는 explicit 대변형에서 축 근처 안정성이 이유로 쓰이는 선택지로 허용만 한다. 확정 기준: 탄성 원기둥(h/D = 1)의 ELFORM 14·15 축대칭과 3D hex8(1/8) 기준 해의 초기 기울기 차 ≤1%, μ = 0.1·공칭 변형률 0.3에서 하중 차 ≤2%, implicit 정상 종료. 미달이면 기본값을 바꾸는 MINOR 개정.
 
@@ -642,5 +642,6 @@ k₀ = 3단계 기울기(보정 후), F_e = F(x_e), A₀ = 초기 단면적(cyli
 | 1.3 → 1.4 | 2026-11-30 | §4 `nodout_disp`·`nodout_rel_disp`의 `scale: symmetry`(→ `symmetry.disp_scale`), `nodout_radial_max` 활성(시간 이력 + 최종 변위 보간), 압축 참조점 이름 |
 | 1.3 → 1.4 | 2026-11-30 | §5.2 `toe_method`(`force_window` 기본 = 1.3 규칙, `max_slope` 추가), §7 압축계·신율계 보정 생략 사유 |
 | 1.3 → 1.4 | 2026-11-30 | §8 스칼라 기준값·최종 변위 평가·스칼라 잔차, §8.4 μ 민감도 체크, §8.5 다중 시험 동시 피팅 확정, §8.6 모드 B 탄소성 해제 |
+| 1.3 → 1.4 | 2026-11-30 | (재검토 반영) §8.5 E 기준 시험에서 C 식별 제외, stp 행 `RECIPE_STP_SYMMETRY_INVALID` 참조, 머리말 O-범위 |
 | 1.3 → 1.4 | 2026-11-30 | (검토 반영) §5.2 `max_slope` 창을 0.5·F_peak 도달점 기준으로, §8.4 잡음 연동 임계·O-26 픽스처, §8.5 미교정 압축 탄성 가중 자동 0·단독 경고·C 식별 옵션(§13.5.1), §9.3 VIF, §13.1 시험 종류별 치수 출처·run 수준 면적 대조, §13.6 배럴 상한 초과 처리, §13.13 유효 범위, 추출기 `field_percentile` |
 | 1.3 → 1.4 | 2026-11-30 | §9.2 소성 슬롯 사전 점검, §9.3 `FRICTION_HARDENING_CORRELATION`, §11 compression 행 승격, §12 T-10–T-16, §13 압축 TestSpec 신설 |

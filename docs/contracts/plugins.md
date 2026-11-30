@@ -1,4 +1,4 @@
-schema_version: 1.4 · 상태: 승인(G1, MINOR 1.4 초안) · 2026-11-30
+schema_version: 1.4 · 상태: 승인(G1, MINOR 1.4) · 2026-11-30
 
 # 플러그인 계약
 
@@ -253,6 +253,7 @@ class OutputRequest:               # 엔진이 정렬 7단계로 계산(TestSpec
     dt_plot_s: float               # d3plot 간격 → mo_dtplt
     dt_max_s: float                # implicit 최대 시간 증분 ≤ dt_out_s → mo_dtmax
     history_nodes: tuple[int, ...]
+    field_percentile: float | None = None   # (1.4) 추출기 field_percentile의 p. 엔진이 압축 시험 케이스에 testspec.compression.valid_range_volume_percentile(90)을 넣고, 그 밖은 None(추출 안 함)
 
 @dataclass(frozen=True)
 class SimulationCase:              # 엔진 → 솔버 경계 데이터 (module-boundaries.md §4)
@@ -302,6 +303,8 @@ class Extracted:
     scalars: Mapping[str, float]         # response_key → 스칼라(SI)
     field_max: Mapping[str, Mapping[str, float]]  # slot → {"eff_plastic_strain": 최대값}
     energy: Mapping[str, float]          # {"ke_ie_ratio_max": ...} (explicit일 때)
+    field_percentile: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
+    # (1.4) slot → {"p": 백분위(0–100), "value": 체적 가중 p-백분위 유효소성변형률}. OutputRequest.field_percentile가 None이면 빈 매핑
 
 @dataclass(frozen=True)
 class SolverCapabilities:
@@ -363,7 +366,7 @@ class SolverAdapter(Protocol):
 `solver.keep_all_files: true`(기본 false, 디버그용)이면 위 표와 무관하게 모두 `all`.
 
 - `materials`는 슬롯 이름 → `NeutralMaterial`. 키워드 작성(*PART, *SECTION, *MAT, *DEFINE_CURVE)은 어댑터 책임. `NeutralMaterial.extensions`에 지원하지 않는 키가 있으면 `IncompatibleMaterial` 예외.
-- `run`: 사내 배치 실행을 `solver.lsdyna.batch_command`(설정, 인자 템플릿 리스트)로 감싸 호출. 라이선스 오류는 `solver.license_retry.interval_s` 간격으로 `max_wait_s`까지 재시도. 시간 초과는 강제 종료 후 `TIMEOUT`. implicit 비정상 종료이고 `case.analysis_fallback == "explicit"`이면 같은 작업 폴더 하위 `explicit/`에서 자동 재실행하고 `fallback_used=True`.
+- `run`: 사내 배치 실행을 `solver.lsdyna.batch_command`(설정, 인자 템플릿 리스트)로 감싸 호출. (1.4) `solver.lsdyna.batch_env`(맵, 기본 `{"MO_NCPU": "{ncpu}"}`): 배치 스크립트 자식 프로세스 환경변수에 더한다(부모 환경 상속 + 덮어쓰기). 값의 `{ncpu}`·`{main}`·`{script}`·`{workdir}`는 `batch_command`와 같은 규칙으로 치환 — 사내 MPP 배치가 코어 수 등을 환경변수로 받는 경우. Windows .bat 예: `batch_command: ["cmd", "/c", "{script}", "i={main}"]`(LS-DYNA 인자 문법 `i=`). 라이선스 오류는 `solver.license_retry.interval_s` 간격으로 `max_wait_s`까지 재시도. 시간 초과는 강제 종료 후 `TIMEOUT`. implicit 비정상 종료이고 `case.analysis_fallback == "explicit"`이면 같은 작업 폴더 하위 `explicit/`에서 자동 재실행하고 `fallback_used=True`.
 - `extract`는 `NORMAL`이 아니어도 부분 곡선을 돌려줄 수 있다(범위 부족 페널티 계산용). 곡선이 없으면 빈 배열.
 - `cleanup`: 작업 폴더 **내부에서만** 삭제. 엔진이 위 매핑표대로 keep을 고른다.
 - `CancelToken`: `is_set() -> bool` 하나. 어댑터는 `solver.poll_interval_s` 간격으로 확인해 프로세스를 종료하고 `CANCELLED`.
@@ -374,7 +377,7 @@ class SolverAdapter(Protocol):
 
 #### 4.2.1 `surrogate_compression` — 압축 대리모델 (1.4, Impl-Optim)
 
-LS-DYNA 없이 G2-압축([module-boundaries.md §5.3](module-boundaries.md) O-22–O-26)을 통과시키기 위한 해석적 기준 구현. `capabilities()`: `analysis_modes={"implicit","explicit"}`(모드 무관 같은 결과), `extractors={"rcforc_resultant","nodout_disp","nodout_rel_disp","nodout_radial_max","field_max","field_percentile","time"}`(균일 변형이라 `field_percentile` = `field_max`), `material_keywords={"MAT_001","MAT_024"}`, `unit_system="mm-N-s-tonne"`, `supports_overrides=False`, `card_format=None`, `model_dimensions={"3d","axisym"}`.
+LS-DYNA 없이 G2-압축([module-boundaries.md §5.3](module-boundaries.md) O-22–O-28·O-37)을 통과시키기 위한 해석적 기준 구현. `capabilities()`: `analysis_modes={"implicit","explicit"}`(모드 무관 같은 결과), `extractors={"rcforc_resultant","nodout_disp","nodout_rel_disp","nodout_radial_max","field_max","field_percentile","time"}`(균일 변형이라 `field_percentile` = `field_max`), `material_keywords={"MAT_001","MAT_024"}`, `unit_system="mm-N-s-tonne"`, `supports_overrides=False`, `card_format=None`, `model_dimensions={"3d","axisym"}`.
 
 형상은 `case.specimen_mesh`(bbox·regions·symmetry)에서 읽는다: cylinder(축대칭) D₀ = 2·x_max, h₀ = y 범위 / box(eighth) W = 2·x_max, T = 2·y_max, h₀ = 2·z_max / layered_box는 층 두께를 regions에서. 지원: `cylinder`, `box`, `layered_box`(stack z = 직렬, stack y = 병렬). `frustum`·`stp`는 `prepare`에서 `IncompatibleCase` 예외(엔진은 그 평가를 실패 페널티로 처리하므로 G2 픽스처에서 쓰지 않는다). μ는 `params_si["fric"]`.
 
@@ -816,4 +819,5 @@ class RateInfo:
 | 1.3 → 1.4 | 2026-11-30 | `ReferencePointRequest.kind`, 압축 치수 키, `MeshOptions` `quad4_axisym`·`eighth`·`axisym`·`sym_z0`·`axis`, `MeshResult.model_dimension`·`load_axis`, §4.4.1 압축 메셔 |
 | 1.3 → 1.4 | 2026-11-30 | `RunRecord.specimen_meta`, `TestData` strain 축·압축계·신율계, TestSpec `geometry_dimensions`·`resolve_geometry_kind`·`reference_points(test_input)`·`engine_params` 선택 키, flow 힌트 |
 | 1.3 → 1.4 | 2026-11-30 | 계약 테스트 S14–S17, M11–M12, G13–G17, T11–T17, 가정 P-11–P-14 |
+| 1.3 → 1.4 | 2026-11-30 | (재검토 반영) `Extracted.field_percentile`·`OutputRequest.field_percentile`, `solver.lsdyna.batch_env`, Windows `batch_command` 예 정정, O-범위 갱신 |
 | 1.3 → 1.4 | 2026-11-30 | (검토 반영) 대칭 배율 출처 = 메시 symmetry(stp → 1), `param_targets` `sim:compliance`, R9 compliance, `field_percentile`, O-27 오기 수정, 계약 S18·T18 |
