@@ -179,6 +179,29 @@ def m_implicit_dtmax(d):
     edit(d, "deck/controls_implicit.k", sub("0.0 &mo_dtmax", "0.0 1.0e-3"))
 
 
+def m_stp_symmetry_invalid(d):  # 굽힘 + quarter + stp
+    edit(d, "manifest.yaml", sub("geometry_kinds: [box, layered_box]", "geometry_kinds: [box, layered_box, stp]"))
+
+
+def m_model_dimension_invalid(d):  # quad4_axisym 인데 symmetry 는 quarter
+    edit(d, "manifest.yaml", sub("topology: hex8", "topology: quad4_axisym"))
+
+
+def m_model_dimension_axisym_kinds(d):  # 압축 3D 레시피에 cylinder
+    edit(d, "manifest.yaml", sub("test_type: bending", "test_type: compression"))
+    edit(d, "manifest.yaml", sub("geometry_kinds: [box, layered_box]", "geometry_kinds: [box, cylinder]"))
+
+
+def m_friction_param_missing(d):  # 압축인데 fric 범위가 [0, 1] 밖
+    edit(d, "manifest.yaml", sub("test_type: bending", "test_type: compression"))
+    edit(d, "manifest.yaml", sub("range: [0.0, 0.6]", "range: [0.0, 1.5]"))
+
+
+def m_friction_param_absent(d):
+    edit(d, "manifest.yaml", sub("test_type: bending", "test_type: compression"))
+    edit(d, "manifest.yaml", sub("  - {name: fric,", "  - {name: fricx,"))
+
+
 MUTATIONS = {
     "RECIPE_BUNDLE_INVALID": [m_bundle_invalid],
     "RECIPE_MANIFEST_INVALID": [m_manifest_invalid, m_manifest_bad_type],
@@ -204,6 +227,9 @@ MUTATIONS = {
     "RECIPE_REFERENCE_CARD_INVALID": [m_reference_card_invalid, m_reference_card_slot_missing],
     "RECIPE_KIND_MISMATCH": [m_kind_mismatch],
     "RECIPE_IMPLICIT_DTMAX_MISSING": [m_implicit_dtmax],
+    "RECIPE_STP_SYMMETRY_INVALID": [m_stp_symmetry_invalid],
+    "RECIPE_MODEL_DIMENSION_INVALID": [m_model_dimension_invalid, m_model_dimension_axisym_kinds],
+    "RECIPE_FRICTION_PARAM_MISSING": [m_friction_param_missing, m_friction_param_absent],
 }
 CASES = [(code, fn) for code, fns in MUTATIONS.items() for fn in fns]
 
@@ -257,3 +283,9 @@ def test_check_without_registry_skips_registry_codes(folder):
 def test_fixed_recipe_requires_no_jig_and_forbids_generator(folder, registry):
     edit(folder, "manifest.yaml", sub("kind: parametric", "kind: fixed"))
     assert "RECIPE_KIND_MISMATCH" in codes(check_folder(folder, registry))
+
+
+def test_stp_with_symmetry_none_passes_and_bending_is_included(folder, registry):
+    edit(folder, "manifest.yaml", sub("geometry_kinds: [box, layered_box]", "geometry_kinds: [box, layered_box, stp]"))
+    edit(folder, "manifest.yaml", sub("symmetry: {type: quarter, planes: [x0, y0], force_scale: 4.0}", "symmetry: {type: none, planes: [], force_scale: 1.0}"))
+    assert "RECIPE_STP_SYMMETRY_INVALID" not in codes(check_folder(folder, registry))

@@ -1,7 +1,9 @@
 """추출기 카탈로그 구현 (testspec.md §4) — binout(RCFORC·NODOUT·GLSTAT) → SI 곡선.
 
 * 단위: binout 값은 덱 단위(mm·N·s) → SI(m·N·s)로 환산(module-boundaries.md §3).
-* 부호 `sign`, 대칭 배율 `scale: symmetry`(→ 매니페스트 `symmetry.force_scale`) 또는 수치를 여기서 적용.
+* 부호 `sign`, 대칭 배율 `scale: symmetry` 또는 수치를 여기서 적용. (1.4) `scale: symmetry` 는 rcforc → 매니페스트
+  `symmetry.force_scale`, nodout → `symmetry.disp_scale`(기본 1). 배율의 출처는 메시다: `case.specimen_mesh.symmetry`
+  가 `none`(stp 등)이면 매니페스트와 무관하게 1 (plugins.md §4.2, 계약 S18).
 * x·y가 다른 블록이면 y(보통 힘)의 시간축에 x를 선형 보간해 짝짓는다(두 시간축의 공통 구간만).
 * 블록·변수·ID가 없으면 그 응답은 빈 곡선(부분 결과 허용, plugins.md §4.2 `extract`).
 """
@@ -65,15 +67,26 @@ def rcforc_resultant(src: ResultSource, args: Mapping[str, Any], case: Simulatio
         f = series(src, "rcforc", f"{comp}_force", len(ids))[:, col]
     else:
         raise ExtractionError(f"rcforc: unknown component {comp!r}")
-    scale = args.get("scale")
-    if scale is None:
-        k = 1.0
-    elif scale == "symmetry":
-        k = float((case.manifest.get("symmetry") or {}).get("force_scale", 1.0))
-    else:
-        k = float(scale)
+    k = _scale(args, case, "force_scale")
     f_si = units.to_si("force", f)
     return t, float(args.get("sign", 1)) * k * f_si
+
+
+def symmetry_scale(case: SimulationCase, key: str) -> float:
+    """매니페스트 `symmetry.<key>`(force_scale|disp_scale, 기본 1). 메시가 대칭 미적용(`none`)이면 1."""
+    mesh = getattr(case, "specimen_mesh", None)
+    if mesh is not None and str(getattr(mesh, "symmetry", "none") or "none") == "none":
+        return 1.0
+    return float((case.manifest.get("symmetry") or {}).get(key, 1.0))
+
+
+def _scale(args: Mapping[str, Any], case: SimulationCase, key: str) -> float:
+    scale = args.get("scale")
+    if scale is None:
+        return 1.0
+    if scale == "symmetry":
+        return symmetry_scale(case, key)
+    return float(scale)
 
 
 def _nodout_disp(src: ResultSource, node_id: int, comp: str) -> np.ndarray:
@@ -91,7 +104,7 @@ def _nodout_disp(src: ResultSource, node_id: int, comp: str) -> np.ndarray:
 def nodout_disp(src: ResultSource, args: Mapping[str, Any], case: SimulationCase) -> tuple[np.ndarray, np.ndarray]:
     node = resolve_node(args["node"], case)
     u = _nodout_disp(src, node, str(args.get("component", "z")))
-    return _time(src, "nodout"), float(args.get("sign", 1)) * units.mm_to_m(u)
+    return _time(src, "nodout"), float(args.get("sign", 1)) * _scale(args, case, "disp_scale") * units.mm_to_m(u)
 
 
 def nodout_rel_disp(src: ResultSource, args: Mapping[str, Any], case: SimulationCase) -> tuple[np.ndarray, np.ndarray]:
@@ -102,7 +115,7 @@ def nodout_rel_disp(src: ResultSource, args: Mapping[str, Any], case: Simulation
         raise ExtractionError("nodout_rel_disp needs ref_nodes")
     u = _nodout_disp(src, node, comp)
     u_ref = np.mean([_nodout_disp(src, r, comp) for r in refs], axis=0)
-    return _time(src, "nodout"), float(args.get("sign", 1)) * units.mm_to_m(u - u_ref)
+    return _time(src, "nodout"), float(args.get("sign", 1)) * _scale(args, case, "disp_scale") * units.mm_to_m(u - u_ref)
 
 
 def glstat_ratio(src: ResultSource, args: Mapping[str, Any] | None = None) -> float:

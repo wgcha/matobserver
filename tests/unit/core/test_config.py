@@ -45,29 +45,38 @@ EXPECTED_KEYS = {
     "solver": ["run_timeout_s", "kill_grace_s", "poll_interval_s", "keep_d3plot", "keep_all_files",
                "d3plot_frames", "implicit.t_end_s", "explicit.loading_velocity_m_s", "explicit.max_ke_ratio",
                "license_retry.interval_s", "license_retry.max_wait_s"],
-    "solver.lsdyna": ["executable", "version_command", "batch_command", "script", "mode", "ncpu", "precision", "termination_patterns",
+    "solver.lsdyna": ["executable", "version_command", "batch_command", "batch_env", "script", "mode", "ncpu", "precision", "termination_patterns",
                       "license_error_patterns", "version_pattern"],
     "mesh": ["max_elements", "min_scaled_jacobian", "max_aspect_ratio", "volume_rel_tol_parametric",
              "volume_rel_tol_stp", "gmsh_threads", "jig.rigid_E_pa", "jig.rigid_poisson",
-             "jig.rigid_density_kg_m3"],
+             "jig.rigid_density_kg_m3", "jig.platen_size_factor"],
     "geometry": ["layer_sum_rel_tol"],
     "engine": ["default_solver", "default_plasticity_mode", "default_seed", "stages.elastic.optimizer",
-               "stages.plastic.optimizer", "stages.joint.enabled", "stages.joint.optimizer", "stages.joint.max_evaluations", "stages.joint.e_bound_rel", "elastic_stage.optimizer", "plastic_stage.optimizer", "stagnation.k", "stagnation.rel_tol", "abort_if_initial_all_failed"],
+               "stages.plastic.optimizer", "stages.joint.enabled", "stages.joint.optimizer", "stages.joint.max_evaluations", "stages.joint.e_bound_rel", "elastic_stage.optimizer", "plastic_stage.optimizer", "stagnation.k", "stagnation.rel_tol", "abort_if_initial_all_failed",
+               "stages.friction_check.enabled", "multi_test.rate_ratio_warn", "multi_test.temperature_tol_k",
+               "multi_test.zero_uncalibrated_compression_elastic"],
     "budget": ["default_max_evaluations", "max_evaluations_limit", "default_max_wall_time_s"],
     "alignment": ["unload_tol_rel", "dedup_tol_rel", "min_raw_points", "min_loading_fraction",
                   "contact_force_ratio", "toe_correction", "toe_fit_lo", "toe_fit_hi", "toe_fit_min_points",
                   "time_shift_bounds_s", "failure_cut", "failure_drop_ratio", "grid_points",
                   "elastic_min_points", "plastic_min_points", "filter.kind", "filter.presample_points",
                   "filter.window", "filter.cfc_class", "output_oversample",
-                  "elastic_dev_tol", "elastic_min_raw_points"],
-    "objective": ["region_weights", "shortfall_penalty", "failed_run_J", "scalar_floor", "similarity"],
+                  "elastic_dev_tol", "elastic_min_raw_points", "toe_method", "max_slope_window_frac", "max_slope_band"],
+    "objective": ["region_weights", "shortfall_penalty", "failed_run_J", "scalar_floor", "similarity", "scalar_baseline_floor_rel"],
     "cases": ["dimension_merge_rel_tol"],
     "identifiability": ["precheck_mode", "min_points_per_param", "post_fit", "fd_step_rel", "max_extra_evals",
-                        "corr_threshold", "min_sensitivity", "max_condition"],
+                        "corr_threshold", "min_sensitivity", "max_condition", "friction_corr_threshold",
+                        "friction_vif_r2_threshold"],
     "testspec.bending": ["prefer_deflection", "min_span_ratio", "beam_theory_span_ratio", "overtravel_ratio",
-                         "min_eps_p0", "rate_from_time_channel"],
+                         "min_eps_p0", "rate_from_time_channel", "dimension_source"],
+    "testspec.compression": ["prefer_strain", "min_aspect_ratio", "buckling_aspect_ratio", "frustum_max_half_angle_deg",
+                             "area_check_rel_tol", "overtravel_ratio", "max_nominal_strain", "toe_method", "mu_bounds",
+                             "mu_initial", "mu_check_values", "mu_sensitivity_tol_floor", "mu_sensitivity_noise_factor",
+                             "barrel_weight", "min_eps_p0", "flow_hint_points", "rate_from_time_channel",
+                             "dimension_source", "valid_range_volume_percentile", "compliance_bounds_m_per_n"],
     "material": ["default_density_kg_m3", "default_E_range_pa", "default_sigma_y_range_pa", "mat024.max_strain",
-                 "mat024_coeff.default_law", "mat024_table.nodes", "mat024_table.first_node_strain", "mat024_table.smoothing_weight"],
+                 "mat024_coeff.default_law", "mat024_table.nodes", "mat024_table.first_node_strain", "mat024_table.smoothing_weight",
+                 "mode_b.max_plastic_slots"],
     "result": ["table_points", "table_spacing", "table_first_step", "extrapolate_to_strain",
                "extrapolation_method", "at_bound_tol"],
     "uncertainty": ["per_specimen_refit", "refit_max_evaluations"],
@@ -89,7 +98,7 @@ def test_defaults_load_without_file():
     assert cfg.keys() == CONFIG_KEYS
     assert cfg.get("solver.lsdyna.ncpu") == 4
     assert cfg.solver.lsdyna.ncpu == 4
-    assert cfg.solver.lsdyna.batch_command == ["{script}", "-i", "{main}", "-n", "{ncpu}"]
+    assert cfg.solver.lsdyna.batch_command == ["{script}", "i={main}"]
     assert cfg.mesh.jig.rigid_E_pa == 2.1e11
     assert cfg.mesh.jig.rigid_poisson == 0.3
     assert cfg.mesh.jig.rigid_density_kg_m3 == 7850
@@ -135,6 +144,23 @@ def test_contract_table_defaults():
     assert cfg.alignment.grid_points == 200 and cfg.alignment.output_oversample == 4
 
 
+def test_v14_batch_defaults():
+    cfg = Config()
+    assert cfg.get("solver.lsdyna.batch_command") == ["{script}", "i={main}"]
+    assert cfg.get("solver.lsdyna.batch_env") == {"MO_NCPU": "{ncpu}"}
+    m = re.search(cfg.get("solver.lsdyna.version_pattern"), "x mpp d R16.1.0 | y")
+    assert m and (m["ver"], m["mode"], m["prec"]) == ("R16.1.0", "mpp", "d")
+    m = re.search(cfg.get("solver.lsdyna.version_pattern"), "Version : R13.0.0")
+    assert m and m["ver"] == "R13.0.0" and m["mode"] is None
+
+
+def test_v14_compression_defaults():
+    c = Config()
+    assert c.testspec.compression.toe_method == "max_slope" and c.alignment.toe_method == "force_window"
+    assert c.testspec.compression.mu_bounds == [0.0, 0.5] and c.testspec.compression.dimension_source == "run_effective"
+    assert c.testspec.bending.dimension_source == "specimen" and c.material.mode_b.max_plastic_slots == 2
+
+
 def test_get_returns_copy_and_config_is_read_only():
     cfg = Config()
     v = cfg.get("objective.region_weights")
@@ -176,6 +202,7 @@ def _doc_keys() -> set[str]:
         section = cells[0].strip("`")
         # `\|` (표 안의 이스케이프된 파이프) 때문에 분할이 어긋날 수 있어 키 열은 원문에서 다시 잘라낸다
         key_cell = re.sub(r"\\\|", "/", line.strip().strip("|")).split("|")[1]
+        key_cell = re.sub(r"\(`[^`]*`\)", "", key_cell)  # `key`(`값`) 의 값 토큰은 키가 아니다
         for tok in re.findall(r"`([^`]+)`", key_cell):
             tok = tok.replace("[]", "")
             if not re.match(r"^[A-Za-z_][A-Za-z0-9_.{},]*$", tok):

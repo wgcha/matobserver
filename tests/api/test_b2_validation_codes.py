@@ -13,7 +13,7 @@ import pytest
 
 from matobserver.core.types import Issue
 
-from be_support import (FIX, RECIPE_REF, RUN_ID_BAD, RUN_ID_MISSING, build_env, calibration_body, error_codes,
+from be_support import (FIX, STP_RECIPE_REF, stp_recipe_zip, RECIPE_REF, RUN_ID_BAD, RUN_ID_MISSING, build_env, calibration_body, error_codes,
                         inline_run, mn_body, recipe_zip)
 
 REPO = FIX.parents[2]
@@ -245,20 +245,20 @@ def c_geometry_dimension_invalid(e):
 
 
 def c_file_not_found(e):
-    return post(e, geometry={"kind": "stp", "file_id": "fil_00000000000000000000000000"})
+    return post(e, recipe=STP_RECIPE_REF, geometry={"kind": "stp", "file_id": "fil_00000000000000000000000000"})
 
 
 def c_stp_unreadable(e):
-    return post(e, geometry={"kind": "stp", "file_id": upload_stp(e, "corrupt.stp")})
+    return post(e, recipe=STP_RECIPE_REF, geometry={"kind": "stp", "file_id": upload_stp(e, "corrupt.stp")})
 
 
 def c_stp_body_slot_mismatch(e):
     fid = upload_stp(e, "two_body.stp")
-    return post(e, geometry={"kind": "stp", "file_id": fid, "body_slots": [{"body": 7, "slot": "body"}]})
+    return post(e, recipe=STP_RECIPE_REF, geometry={"kind": "stp", "file_id": fid, "body_slots": [{"body": 7, "slot": "body"}]})
 
 
 def c_stp_check_failed(e):
-    return post(e, geometry={"kind": "stp", "file_id": upload_stp(e, "thin.stp")})
+    return post(e, recipe=STP_RECIPE_REF, geometry={"kind": "stp", "file_id": upload_stp(e, "thin.stp")})
 
 
 # ---------------------------------------------------------------- 파라미터·조합·예산
@@ -353,10 +353,39 @@ EXTRA = [
 ]
 
 
+#: (1.4) 압축 기능(TestSpec compression·스칼라·마찰 공유·솔버 능력 검사 등)이 구현되기 전까지 발생하지 않는 코드.
+#: 코드 상수는 core.errors 에 정의돼 있고, 압축 요청은 아래 test_compression_is_explicitly_rejected_until_implemented 로
+#: TEST_TYPE_UNKNOWN 으로 명시 거절된다. 구현되면 이 집합에서 빼고 CASES 에 요청을 추가한다.
+PENDING_1_4 = frozenset({
+    "COMPLIANCE_IDENTIFY_UNSUPPORTED", "EXTENSOMETER_INVALID", "FRICTION_SHARE_INVALID", "GEOMETRY_KIND_AMBIGUOUS",
+    "GEOMETRY_SYMMETRY_INCOMPATIBLE", "MATERIAL_FAMILY_UNSUPPORTED", "MODE_B_PLASTIC_SLOTS_EXCEEDED",
+    "SCALAR_INPUT_INVALID", "SCALAR_RESPONSE_UNSUPPORTED", "SOLVER_MODEL_UNSUPPORTED",
+})
+
+
+def test_pending_1_4_codes_are_defined_and_not_yet_produced():
+    from matobserver.core import errors as E
+
+    assert PENDING_1_4 <= E.VALIDATION_CODES
+    assert not (PENDING_1_4 & set(CASES))
+
+
+def test_compression_is_explicitly_rejected_until_implemented(tmp_path):
+    """압축 TestSpec 은 기본 레지스트리에 없다 -> 400 TEST_TYPE_UNKNOWN (조용히 통과하지 않는다)."""
+    e = build_env(tmp_path)
+    try:
+        e.activate_recipe()
+        r = post(e, test_type="compression")
+        assert r.status_code == 400 and "TEST_TYPE_UNKNOWN" in error_codes(r), r.text
+    finally:
+        e.client.close()
+
+
 @pytest.fixture
 def e2(tmp_path):
     e = build_env(tmp_path, extra_plugins=True)
     e.activate_recipe()
+    e.activate_recipe(stp_recipe_zip())
     yield e
     e.client.close()
     from matobserver.recipes.repository import unlock_tree
@@ -388,7 +417,7 @@ def test_all_codes_from_api_md_are_covered():
     sec = text.split("### 7.4", 1)[1].split("\n## 8.", 1)[0]
     codes = set(re.findall(r"`([A-Z][A-Z0-9_]{3,})`", sec))
     codes -= {"VALIDATION_FAILED", "MAJOR", "MINOR"}
-    missing = sorted(codes - set(CASES))
+    missing = sorted(codes - set(CASES) - PENDING_1_4)
     assert not missing, f"api.md §7.4 의 코드 중 시험이 없는 것: {missing}"
     assert not (set(CASES) - codes), f"표에 없는 코드: {sorted(set(CASES) - codes)}"
 

@@ -194,6 +194,20 @@ def recipe_zip(*, version: int | None = None, recipe_id: str | None = None, edit
     return folder_zip(RECIPE_DIR, mutate)
 
 
+STP_RECIPE_REF = "bending3p-stp@1"
+
+
+def _stp_manifest(text: str) -> str:
+    """(1.4) stp 를 허용하는 레시피는 symmetry none (recipe.md §4.3, RECIPE_STP_SYMMETRY_INVALID)."""
+    text = text.replace("symmetry: {type: quarter, planes: [x0, y0], force_scale: 4.0}", "symmetry: {type: none, planes: [], force_scale: 1.0}", 1)
+    return text.replace("geometry_kinds: [box, layered_box]", "geometry_kinds: [box, layered_box, stp]", 1)
+
+
+def stp_recipe_zip() -> bytes:
+    """STP 지오메트리를 쓰는 요청용 레시피 bending3p-stp@1 (대칭 없음)."""
+    return recipe_zip(recipe_id="bending3p-stp", edit_manifest=_stp_manifest)
+
+
 # ---------------------------------------------------------------------- 가짜 플러그인 (레지스트리 확장용)
 from matobserver.materials.mat001 import Mat001  # noqa: E402
 from matobserver.solvers.surrogate.adapter import SurrogateBeamAdapter  # noqa: E402

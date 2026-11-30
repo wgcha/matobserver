@@ -16,7 +16,7 @@ deck:
   files: [deck/contact.k]
 symmetry: {type: quarter, planes: [x0, y0], force_scale: 4.0}
 specimen:
-  geometry_kinds: [box, layered_box, stp]
+  geometry_kinds: [box, layered_box]
   element: {topology: hex8, target_size_m: 0.0005, min_elems_through_thickness: 2, stp_topology: tet10}
   part_set_id: 900
   node_sets: {sym_x0: 901, sym_y0: 902}

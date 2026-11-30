@@ -29,8 +29,14 @@ SLOT_RE = re.compile(r"^[a-z][a-z0-9_]{0,15}$")
 PARAM_RE = re.compile(r"^[a-z][a-z0-9_]{0,7}$")
 UNIT_SYSTEM = "mm-N-s-tonne"
 RESERVED_PARAMS = frozenset({"mo_dend", "mo_tend", "mo_dtout", "mo_dtplt", "mo_dtmax", "mo_htop", "mo_hbot", "mo_v0", "mo_mass"})
-FORCE_SCALE = {"none": 1.0, "half": 2.0, "quarter": 4.0}
-SYM_PLANES = {"none": 0, "half": 1, "quarter": 2}
+FORCE_SCALE = {"none": 1.0, "half": 2.0, "quarter": 4.0, "eighth": 4.0}  # axisym 은 선언값 > 0
+SYM_PLANES = {"none": 0, "half": 1, "quarter": 2, "eighth": 3, "axisym": 0}
+#: (1.4) recipe.md §4.3 압축 배치 규약
+COMPRESSION_PLACEMENT = {
+    "eighth": {"load_axis": "-z", "origin": "centroid"},
+    "3d": {"load_axis": "-z", "origin": "center_bottom"},
+    "axisym": {"radial_axis": "x", "load_axis": "-y", "origin": "axis_bottom"},
+}
 #: recipe.md §4.4: topology -> 허용 elform (SECTION_SOLID)
 ELFORMS = {"hex8": {-2, -1, 1, 2}, "tet10": {16, 17}, "tet4": {10, 13}}
 #: recipe.md §3.3: 레시피 파일에 두면 안 되는 출력 키워드(접두)
@@ -115,6 +121,9 @@ class _Checker:
         self.check_kind()
         self.check_params()
         self.check_symmetry()
+        self.check_stp_symmetry()
+        self.check_model_dimension()
+        self.check_friction_param()
         self.check_compliance()
         self.check_sections()
         self.check_manifest_paths()
@@ -186,19 +195,76 @@ class _Checker:
     def check_symmetry(self) -> None:
         sym = self.m["symmetry"]
         t = sym["type"]
-        if float(sym["force_scale"]) != FORCE_SCALE[t]:
+        fs = float(sym["force_scale"])
+        if t == "axisym":
+            if not fs > 0:
+                self.add(E.RECIPE_SYMMETRY_INVALID, f"axisym 의 force_scale 은 0 보다 커야 합니다: {sym['force_scale']}", "symmetry.force_scale")
+        elif fs != FORCE_SCALE[t]:
             self.add(E.RECIPE_SYMMETRY_INVALID, f"force_scale 은 type={t} 일 때 {FORCE_SCALE[t]:g} 여야 합니다: {sym['force_scale']}",
                      "symmetry.force_scale")
+        ds = sym.get("disp_scale")
+        if ds is not None and not float(ds) > 0:
+            self.add(E.RECIPE_SYMMETRY_INVALID, f"disp_scale 은 0 보다 커야 합니다: {ds}", "symmetry.disp_scale")
+        elif t == "eighth" and float(ds if ds is not None else 1.0) != 2.0:
+            self.add(E.RECIPE_SYMMETRY_INVALID, f"eighth 의 disp_scale 은 2 여야 합니다: {ds}", "symmetry.disp_scale")
         planes = sym.get("planes", [])
         if len(planes) != SYM_PLANES[t]:
             self.add(E.RECIPE_SYMMETRY_INVALID, f"type={t} 의 대칭면은 {SYM_PLANES[t]}개여야 합니다: {planes}", "symmetry.planes")
         node_sets = self.m["specimen"].get("node_sets", {})
+        allowed = ("x0", "y0", "z0") if t == "eighth" else ("x0", "y0")
         for p in planes:
-            if p not in ("x0", "y0"):
+            if p not in allowed:
                 self.add(E.RECIPE_SYMMETRY_INVALID, f"알 수 없는 대칭면: {p!r}", "symmetry.planes")
             elif f"sym_{p}" not in node_sets:
                 self.add(E.RECIPE_SYMMETRY_INVALID, f"대칭면 {p} 의 노드 세트 ID(specimen.node_sets.sym_{p}) 가 없습니다.",
                          f"specimen.node_sets.sym_{p}")
+        if t == "axisym" and "axis" not in node_sets:
+            self.add(E.RECIPE_SYMMETRY_INVALID, "axisym 은 노드 세트 specimen.node_sets.axis 가 필요합니다.", "specimen.node_sets.axis")
+
+    def check_stp_symmetry(self) -> None:
+        """(1.4) recipe.md §4.3: geometry_kinds 에 stp 가 있으면 symmetry.type = none (굽힘 포함 모든 시험 종류)."""
+        if "stp" in self.m["specimen"]["geometry_kinds"] and self.m["symmetry"]["type"] != "none":
+            self.add(E.RECIPE_STP_SYMMETRY_INVALID,
+                     f"geometry_kinds 에 stp 가 있으면 symmetry.type 은 none 이어야 합니다: {self.m['symmetry']['type']!r}", "symmetry.type")
+
+    def check_model_dimension(self) -> None:
+        """(1.4) recipe.md §7.1 RECIPE_MODEL_DIMENSION_INVALID."""
+        m = self.m
+        t = m["symmetry"]["type"]
+        topo = m["specimen"]["element"]["topology"]
+        kinds = set(m["specimen"]["geometry_kinds"])
+        axis = t == "axisym"
+        if axis != (topo == "quad4_axisym"):
+            self.add(E.RECIPE_MODEL_DIMENSION_INVALID,
+                     f"quad4_axisym 은 symmetry.type=axisym 과 짝이어야 합니다 (topology={topo}, symmetry={t}).", "specimen.element.topology")
+        if axis and not kinds <= {"cylinder", "frustum"}:
+            self.add(E.RECIPE_MODEL_DIMENSION_INVALID,
+                     f"축대칭 레시피의 geometry_kinds 는 cylinder·frustum 만 가능합니다: {sorted(kinds)}", "specimen.geometry_kinds")
+        compression = m["test_type"] == "compression"
+        if compression and not axis and not kinds <= {"box", "layered_box", "stp"}:
+            self.add(E.RECIPE_MODEL_DIMENSION_INVALID,
+                     f"3D 압축 레시피의 geometry_kinds 는 box·layered_box·stp 만 가능합니다: {sorted(kinds)}", "specimen.geometry_kinds")
+        if compression:
+            want = COMPRESSION_PLACEMENT["axisym" if axis else ("eighth" if t == "eighth" else "3d")]
+            placement = m["specimen"].get("placement", {})
+            bad = {k: placement.get(k) for k, v in want.items() if placement.get(k) != v}
+            if bad:
+                self.add(E.RECIPE_MODEL_DIMENSION_INVALID, f"압축 배치 규약(recipe.md §4.3) 불일치: {bad} (기대 {want})", "specimen.placement")
+        if topo == "quad4_axisym":
+            elforms = {s["section"].get("elform") for s in self.slots}
+            if len(elforms) > 1:
+                self.add(E.RECIPE_MODEL_DIMENSION_INVALID, f"축대칭 슬롯의 elform 은 모두 같아야 합니다: {sorted(map(str, elforms))}",
+                         "material_slots")
+
+    def check_friction_param(self) -> None:
+        """(1.4) 압축 레시피는 fric(range ⊆ [0, 1]) 필수. 덱 접촉 카드의 &fric 참조는 check_decks 에서 본다."""
+        if self.m["test_type"] != "compression":
+            return
+        fr = [p for p in self.params if p["name"] == "fric"]
+        if not fr:
+            self.add(E.RECIPE_FRICTION_PARAM_MISSING, "compression 레시피는 파라미터 fric(dimensionless)이 필수입니다.", "parameters")
+        elif not (0.0 <= fr[0]["range"][0] and fr[0]["range"][1] <= 1.0):
+            self.add(E.RECIPE_FRICTION_PARAM_MISSING, f"fric 의 range 는 [0, 1] 안이어야 합니다: {fr[0]['range']}", "parameters.fric.range")
 
     def check_compliance(self) -> None:
         c = self.m.get("compliance")
@@ -211,7 +277,9 @@ class _Checker:
         for i, s in enumerate(self.slots):
             sec = s["section"]
             f = f"material_slots[{i}].section"
-            if sec["keyword"] not in ("SECTION_SOLID", "SECTION_SHELL"):
+            if topo == "quad4_axisym" and (sec["keyword"] != "SECTION_SHELL" or sec.get("elform") not in (14, 15)):
+                self.add(E.RECIPE_SECTION_INVALID, "quad4_axisym 은 SECTION_SHELL + elform 14·15 만 쓸 수 있습니다.", f"{f}.keyword")
+            elif sec["keyword"] not in ("SECTION_SOLID", "SECTION_SHELL"):
                 self.add(E.RECIPE_SECTION_INVALID, f"지원하지 않는 섹션 키워드: {sec['keyword']!r}", f"{f}.keyword")
             elif sec["keyword"] == "SECTION_SOLID" and topo in ELFORMS and sec["elform"] not in ELFORMS[topo]:
                 self.add(E.RECIPE_SECTION_INVALID,
@@ -311,6 +379,11 @@ class _Checker:
                         self.add(E.RECIPE_PARAM_UNDECLARED, f"&{name} 가 매니페스트·예약·덱 *PARAMETER 어디에도 선언되지 않았습니다.", f"{f}:{no}")
 
         self.check_outputs(cards_by_file)
+        if m["test_type"] == "compression" and any(p["name"] == "fric" for p in self.params):
+            refs = any(c.keyword.startswith("CONTACT_") and any("&fric" in line.lower() for _, line in c.data)
+                       for cards in cards_by_file.values() for c in cards)
+            if not refs:
+                self.add(E.RECIPE_FRICTION_PARAM_MISSING, "덱의 접촉 카드가 &fric 을 참조하지 않습니다.", m["deck"]["main"])
         facts = self.collect_ids(cards_by_file)
         self.check_slot_ids(facts)
         self.check_id_ranges(facts)

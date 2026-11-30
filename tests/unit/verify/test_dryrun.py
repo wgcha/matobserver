@@ -62,7 +62,7 @@ def test_parametric_recipe_passes(tmp_path, monkeypatch, registry):
     codes = _codes(rep)
     for code in (E.VERIFY_TERMINATION, E.VERIFY_RESPONSE, E.VERIFY_UNITS, E.VERIFY_PENETRATION, E.VERIFY_MESH_CONVERGENCE):
         assert codes[code] == "pass", code
-    assert rep["solver"] == {"name": "lsdyna", "adapter_version": "1.0.0", "version": "R13.1.1"}
+    assert rep["solver"] == {"name": "lsdyna", "adapter_version": "1.0.0", "version": "R13.1.1 SMP d"}  # plugins.md RunStatus.solver_version 예
     assert rep["verification_id"] == "ver_fixture" and rep["started_at"] and rep["finished_at"]
     assert rep["artifacts"] == [{"artifact_id": "art_1", "kind": "verification_bundle"}]
     with zipfile.ZipFile(svc.artifacts[0][0]) as z:

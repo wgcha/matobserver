@@ -61,11 +61,11 @@ def test_initial_penetration_max_in_mm():
 NAMED_VERSION_PATTERN = r"(?:(?P<mode>(?i:smp|mpp))\s+(?P<prec>[sd])\s+)?(?P<ver>R\d+(?:\.\d+)*[^\s|]*)"
 
 
-def test_r16_mpp_double_header_default_pattern_reads_release_only():
+def test_r16_mpp_double_header_default_pattern_keeps_mode_precision():
     text = (LOGS / "normal_mpp_r16.txt").read_text()
     info = _judge(d3hsp=text)
     assert info.verdict == "normal"
-    assert info.version == "R16.1.0"  # 기본 패턴: 릴리스만(mpp·d 는 버전 앞에 소문자로 와서 안 잡힌다)
+    assert info.version == "R16.1.0 MPP d"  # 기본 패턴(이름 그룹): 모드·정밀도까지
 
 
 @pytest.mark.parametrize("text, expected", [

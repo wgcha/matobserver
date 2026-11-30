@@ -30,7 +30,7 @@ def test_e1_health(env):
     r = env.client.get("/v1/health")
     assert r.status_code == 200
     check(r.json(), {"status": str, "version": str, "schema_version": str})
-    assert r.json()["status"] == "ok" and r.json()["schema_version"] == "1.3"
+    assert r.json()["status"] == "ok" and r.json()["schema_version"] == "1.4"
 
 
 # ---------------------------------------------------------------- E2
@@ -196,7 +196,7 @@ def test_e11_recipe_public(active_env):
     check(body["material_slots"][0], {"slot": str, "region": list})
     check(body["responses"][0], {"response_key": str, "test_channel": str})
     check(body["compliance"], {"available": bool, "value_m_per_n": "any"})
-    assert body["specimen"]["geometry_kinds"] == ["box", "layered_box", "stp"] and body["status"] == "active"
+    assert body["specimen"]["geometry_kinds"] == ["box", "layered_box"] and body["status"] == "active"
     text = r.text
     assert "deck/main.k" not in text and "extractor" not in text  # 덱·파일 비노출
     assert active_env.get("/v1/recipes/bending3p-param/versions/9").status_code == 404

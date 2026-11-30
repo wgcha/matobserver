@@ -123,3 +123,36 @@ def test_field_max_reader_is_used(tmp_path):
     ex = extract_case(DictSource({}), case, tmp_path, "implicit", ExtractSettings(),
                       field_reader=lambda d, c: {"body": {"eff_plastic_strain": 0.031}})
     assert ex.field_max == {"body": {"eff_plastic_strain": 0.031}}
+
+
+# ---------------------------------------------------------------- (1.4) S-21 / 계약 S18·S15: 대칭 배율 출처 = 메시
+def _sym_src():
+    t = np.array([0.0, 1.0, 2.0])
+    z = np.array([[0, 0], [10, -10], [20, -20]], dtype=float)
+    return DictSource({"rcforc": {"ids": [1, 1], "side": [0, 1], "time": t, "z_force": z},
+                       "nodout": {"ids": [5, 6], "time": t,
+                                  "z_displacement": np.array([[0, 0], [-1, -0.1], [-2, -0.2]], dtype=float)}})
+
+
+def test_s21_stp_mesh_none_overrides_manifest_quarter(tmp_path):
+    """1.3 굽힘 quarter 레시피(force_scale 4) + stp 메시(symmetry none) → 배율 1."""
+    from matobserver.solvers.lsdyna.extract import nodout_disp, symmetry_scale
+
+    case = ss.make_case("bending3p-param", tmp_path)
+    assert case.manifest["symmetry"]["type"] == "quarter" and "stp" in case.manifest["specimen"]["geometry_kinds"]
+    stp = dataclasses.replace(case, specimen_mesh=dataclasses.replace(case.specimen_mesh, symmetry="none"))
+    args = {"contact_id": 1, "side": "master", "component": "z", "sign": -1, "scale": "symmetry"}
+    _, f_q = rcforc_resultant(_sym_src(), args, case, ExtractSettings())
+    _, f_n = rcforc_resultant(_sym_src(), args, stp, ExtractSettings())
+    np.testing.assert_allclose(f_q, [0, 40, 80], rtol=0, atol=1e-9)
+    np.testing.assert_allclose(f_n, [0, 10, 20], rtol=0, atol=1e-9)
+    assert symmetry_scale(stp, "force_scale") == 1.0 and symmetry_scale(case, "force_scale") == 4.0
+    # 변위 배율 disp_scale(기본 1; 메시 none 이면 매니페스트 2 여도 1)
+    man2 = {**case.manifest, "symmetry": {**case.manifest["symmetry"], "disp_scale": 2.0}}
+    d_args = {"node": {"id": 5}, "component": "z", "sign": -1, "scale": "symmetry"}
+    _, u_q = nodout_disp(_sym_src(), d_args, dataclasses.replace(case, manifest=man2))
+    _, u_n = nodout_disp(_sym_src(), d_args, dataclasses.replace(stp, manifest=man2))
+    _, u_1 = nodout_disp(_sym_src(), d_args, case)
+    np.testing.assert_allclose(u_q, [0, 2e-3, 4e-3], rtol=0, atol=1e-12)
+    np.testing.assert_allclose(u_n, [0, 1e-3, 2e-3], rtol=0, atol=1e-12)
+    np.testing.assert_allclose(u_1, u_n, rtol=0, atol=1e-12)

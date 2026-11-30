@@ -77,7 +77,7 @@ def test_normal_error_diverged(prepared, monkeypatch, tmp_path):
     s = a.runner_settings()
     ss.set_behavior(monkeypatch, tmp_path, {"implicit": "normal"})
     r = run_batch(s, prep.main_file, 2, 30, Never(), "implicit")
-    assert r.state is RunState.NORMAL and r.version == "R13.1.1" and "N o r m a l" in r.message
+    assert r.state is RunState.NORMAL and r.version == "R13.1.1 SMP d" and "N o r m a l" in r.message
     ss.set_behavior(monkeypatch, tmp_path, {"implicit": "error"})
     assert run_batch(s, prep.main_file, 2, 30, Never(), "implicit").state is RunState.ERROR
     ss.set_behavior(monkeypatch, tmp_path, {"implicit": "diverge"})
@@ -279,7 +279,7 @@ def test_mpp_outputs_judged_and_extracted(prepared, monkeypatch, tmp_path):
     st = a.run(prep, 2, 30, Never())
     names = {p.name for p in prep.workdir.iterdir()}
     assert {"d3hsp", "mes0000", "mes0001", "binout0000"} <= names and not names & {"messag", "binout"}
-    assert st.state is RunState.NORMAL and st.solver_version == "R16.1.0"
+    assert st.state is RunState.NORMAL and st.solver_version == "R16.1.0 MPP d"
     ex = a.extract(prep, st)
     assert len(ex.curves) > 0
     assert a.initial_penetration_m(prep, st) == pytest.approx(2.0e-6)

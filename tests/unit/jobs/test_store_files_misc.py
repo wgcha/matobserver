@@ -76,8 +76,11 @@ def test_file_path_cannot_leave_root(env):
 
 def test_stp_file_is_copied_into_job_inputs(active_env):
     e = active_env
+    from be_support import STP_RECIPE_REF, stp_recipe_zip
+
+    e.activate_recipe(stp_recipe_zip())
     fid = upload(e, data=(Path(__file__).parents[2] / "fixtures" / "backend" / "stp" / "block.stp").read_bytes()).json()["file_id"]
-    r = e.post_job(calibration_body(geometry={"kind": "stp", "file_id": fid}))
+    r = e.post_job(calibration_body(recipe=STP_RECIPE_REF, geometry={"kind": "stp", "file_id": fid}))
     assert r.status_code == 201, r.text
     jid = r.json()["job_id"]
     assert (Path(e.config.get("paths.work_dir")) / jid / "inputs" / "stp" / f"{fid}.stp").is_file()

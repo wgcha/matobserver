@@ -166,7 +166,10 @@ def d04(cfg: Config, env: OpsEnv) -> Check:
             return Check("D04", WARN, f"version_command 실행 실패: {type(e).__name__} ({note})")
         m = pattern.search(text)
         if m:
-            return Check("D04", OK, m.group(1) if m.groups() else m.group(0), {"source": "version_command", "version": m.group(1) if m.groups() else m.group(0)})
+            from ..solvers.lsdyna.termination import _version  # 이름 그룹(ver/mode/prec) 패턴 지원
+
+            v = _version(m)
+            return Check("D04", OK, v, {"source": "version_command", "version": v})
         return Check("D04", WARN, f"버전 문자열 추출 실패 ({note})")
     if sys.platform == "win32":  # pragma: no cover - Windows
         try:

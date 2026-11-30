@@ -147,8 +147,10 @@ solver:
     # api.md §7.3 LICENSE_TIMEOUT: 대기 상한(s) (계약 값 없음 — 초기값, 환경/운영에서 조정)
     max_wait_s: 1800.0
   lsdyna:
-    # module-boundaries.md §6: 인자 템플릿 리스트. 치환 키 {script} {main} {ncpu}
-    batch_command: ['{script}', -i, '{main}', -n, '{ncpu}']
+    # module-boundaries.md §6: 인자 템플릿 리스트(LS-DYNA 직접 인자 문법 i=; -i/-n 은 그런 옵션을 파싱하는 래퍼 전용). 치환 키 {script} {main} {main_name} {workdir} {ncpu} {mode} {precision} {analysis}
+    batch_command: ['{script}', 'i={main}']
+    # module-boundaries.md §6(1.4): 배치 스크립트 자식 프로세스 환경변수 맵. 값에 batch_command 와 같은 치환 키
+    batch_env: {MO_NCPU: '{ncpu}'}
     # deploy.md §2.2 D04(1.3): 파일 버전 정보를 읽을 LS-DYNA 실행 파일 (선택)
     executable: null
     # deploy.md §2.2 D04(1.3): 해석 없이 버전을 출력하는 명령 인자 리스트 (선택)
@@ -165,8 +167,8 @@ solver:
     termination_patterns: {normal: [N o r m a l    t e r m i n a t i o n, Normal termination], error: [E r r o r    t e r m i n a t i o n, Error termination]}
     # 라이선스 오류 로그 문구 (대소문자 구분) (계약 값 없음 — 초기값, 환경/운영에서 조정)
     license_error_patterns: [license, LICENSE, lmgrd, FlexNet, Unable to checkout]
-    # d3hsp/messag에서 버전 문자열을 뽑는 정규식(첫 그룹) (계약 값 없음 — 초기값, 환경/운영에서 조정)
-    version_pattern: (R\d+(?:\.\d+)*\S*(?:\s+(?:SMP|MPP))?(?:\s+[sd])?)
+    # d3hsp/messag에서 버전 문자열을 뽑는 정규식. 이름 그룹 ver/mode/prec ("mpp d R16.1.0" -> "R16.1.0 MPP d") (계약 값 없음 — 초기값, 환경/운영에서 조정)
+    version_pattern: (?:(?P<mode>(?i:smp|mpp))\s+(?P<prec>[sd])\s+)?(?P<ver>R\d+(?:\.\d+)*[^\s|]*)
 
 mesh:
   # plugins.md §4.4 MeshOptions.max_elements (계약 값 없음 — 초기값, 환경/운영에서 조정)
@@ -188,6 +190,8 @@ mesh:
     rigid_poisson: 0.3
     # module-boundaries.md §2 지그 *MAT_RIGID RO (kg/m^3)
     rigid_density_kg_m3: 7850.0
+    # plugins.md §5(1.4): 압축 압반 한 변 = 계수 x 시편 최대 횡치수
+    platen_size_factor: 2.0
 
 geometry:
   # api.md §4.4 layered_box 두께 합 상대오차
@@ -216,11 +220,14 @@ engine:
       max_evaluations: null
       # plugins.md §4.1(1.2): joint 단계 E 범위 ±상대폭
       e_bound_rel: 0.05
-  # 1.0 별칭: 값이 있으면 engine.stages.elastic.optimizer 가 기본일 때 그 값을 쓴다
+    friction_check:
+      # testspec.md §13(1.4): 탄성 직후 마찰 민감도 체크
+      enabled: true
   elastic_stage:
+    # 1.0 별칭: 값이 있으면 engine.stages.elastic.optimizer 가 기본일 때 그 값을 쓴다
     optimizer: null
-  # 1.0 별칭: 값이 있으면 engine.stages.plastic.optimizer 가 기본일 때 그 값을 쓴다
   plastic_stage:
+    # 1.0 별칭: 값이 있으면 engine.stages.plastic.optimizer 가 기본일 때 그 값을 쓴다
     optimizer: null
   stagnation:
     # plugins.md §4.1: 연속 k회 정체 (계약 값 없음 — 초기값, 환경/운영에서 조정)
@@ -229,6 +236,13 @@ engine:
     rel_tol: 0.001
   # api.md §7.3 ALL_INITIAL_RUNS_FAILED
   abort_if_initial_all_failed: true
+  multi_test:
+    # testspec.md §8.4(1.4): 시험 간 변형률 속도비 경고
+    rate_ratio_warn: 10.0
+    # testspec.md §8.4(1.4): 시험 간 온도 차 허용(K)
+    temperature_tol_k: 5.0
+    # testspec.md §8.5(1.4): 미보정 압축 탄성 구간 가중 0
+    zero_uncalibrated_compression_elastic: true
 
 budget:
   # api.md §4.6. 미결(U-2): 자리표시값, plan 해석 예산 결정 대기
@@ -284,6 +298,12 @@ alignment:
   elastic_dev_tol: 0.01
   # testspec.md §5.1 / CURVE_NO_ELASTIC_REGION
   elastic_min_raw_points: 5
+  # testspec.md §5.2(1.4): 토우 맞춤 방법  [force_window | max_slope]
+  toe_method: force_window
+  # testspec.md §5.2(1.4): 허용 범위 0.001-0.05 (G3-8)
+  max_slope_window_frac: 0.02
+  # testspec.md §5.2(1.4): k >= band * k_max (G3-8)
+  max_slope_band: 0.9
 
 objective:
   # testspec.md §8: 구간 가중 w_k
@@ -294,6 +314,8 @@ objective:
   failed_run_J: 10.0
   # testspec.md §8 스칼라 하한
   scalar_floor: 1.0e-12
+  # testspec.md §8(1.4): 스칼라 기준값 하한(상대)
+  scalar_baseline_floor_rel: 0.01
   # testspec.md §11 (n차 예약): l2 | iso18571  [l2 | iso18571]
   similarity: l2
 
@@ -318,6 +340,10 @@ identifiability:
   min_sensitivity: 0.001
   # testspec.md §9.3
   max_condition: 100000000.0
+  # testspec.md §9(1.4): μ 상관 임계
+  friction_corr_threshold: 0.9
+  # testspec.md §9(1.4): μ VIF R^2 임계
+  friction_vif_r2_threshold: 0.95
 
 testspec:
   bending:
@@ -333,6 +359,49 @@ testspec:
     min_eps_p0: 0.01
     # testspec.md §10.6
     rate_from_time_channel: true
+    # api.md §4.5.1(1.4): 치수 출처 (1.3 동작)  [specimen | run_effective]
+    dimension_source: specimen
+  compression:
+    # testspec.md §13: 변형률 채널 우선
+    prefer_strain: false
+    # testspec.md §13 h0/D0 하한
+    min_aspect_ratio: 0.2
+    # testspec.md §13 좌굴 경고 h0/D0
+    buckling_aspect_ratio: 2.5
+    # testspec.md §13 frustum 반각 상한(도)
+    frustum_max_half_angle_deg: 30
+    # testspec.md §13 단면적 검사 상대오차
+    area_check_rel_tol: 0.02
+    # testspec.md §13 mo_dend
+    overtravel_ratio: 0.05
+    # testspec.md §13 공칭 변형률 상한
+    max_nominal_strain: 0.6
+    # testspec.md §5.2·§13 토우 맞춤  [force_window | max_slope]
+    toe_method: max_slope
+    # testspec.md §13 μ 범위 [lo, hi]
+    mu_bounds: [0.0, 0.5]
+    # testspec.md §13 μ 초기값
+    mu_initial: 0.1
+    # testspec.md §13 μ 민감도 체크 값
+    mu_check_values: [0.0, 0.3]
+    # testspec.md §13 μ 민감도 임계 하한
+    mu_sensitivity_tol_floor: 0.005
+    # testspec.md §13 μ 민감도 잡음 배수
+    mu_sensitivity_noise_factor: 3.0
+    # testspec.md §13 barrel 가중
+    barrel_weight: 0.5
+    # testspec.md §13 eps_p_max0 하한
+    min_eps_p0: 0.01
+    # testspec.md §13 흐름 힌트 점 수
+    flow_hint_points: 16
+    # testspec.md §13 시간 채널로 속도 산출
+    rate_from_time_channel: true
+    # api.md §4.5.1(1.4): 치수 출처  [specimen | run_effective]
+    dimension_source: run_effective
+    # testspec.md §13 유효범위 부피 백분위
+    valid_range_volume_percentile: 90
+    # testspec.md §13 C 식별 범위 [lo, hi] (m/N)
+    compliance_bounds_m_per_n: [1.0e-09, 1.0e-05]
 
 material:
   # api.md §4.3 DENSITY_DEFAULTED (기본 1000)
@@ -350,10 +419,13 @@ material:
   mat024_table:
     # plugins.md §4.3 옵션 table_nodes
     nodes: 8
-    # plugins.md §4.3(1.1): 테이블 첫 노드 소성변형률
-    first_node_strain: 0.002
     # plugins.md §4.3(1.2): 테이블 인접 기울기 정칙화 가중
     smoothing_weight: 0.01
+    # plugins.md §4.3(1.1): 테이블 첫 노드 소성변형률
+    first_node_strain: 0.002
+  mode_b:
+    # plugins.md R11(1.4): 모드 B plastic 변수 슬롯 상한
+    max_plastic_slots: 2
 
 result:
   # result.md §3.2 / plugins.md §4.3

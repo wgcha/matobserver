@@ -44,9 +44,10 @@ class _Deck(_M):
 
 
 class _Symmetry(_M):
-    type: Literal["none", "half", "quarter"]
+    type: Literal["none", "half", "quarter", "eighth", "axisym"]  # (1.4) eighth·axisym
     planes: list[StrictStr] = Field(default_factory=list)
     force_scale: Number
+    disp_scale: Number | None = None  # (1.4) 선택. 기본 1, eighth = 2
 
 
 class _Element(_M):

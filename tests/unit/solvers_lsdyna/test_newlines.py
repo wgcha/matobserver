@@ -60,6 +60,6 @@ def test_fake_run_with_crlf_logs(tmp_path, monkeypatch):
     ss.set_behavior(monkeypatch, tmp_path, {"crlf_logs": True})
     r = run_batch(a.runner_settings(), prep.main_file, 1, 30, Never(), "implicit")
     assert b"\r\n" in (prep.workdir / "d3hsp").read_bytes()
-    assert r.state is RunState.NORMAL and r.version == "R13.1.1"
+    assert r.state is RunState.NORMAL and r.version == "R13.1.1 SMP d"
     ss.set_behavior(monkeypatch, tmp_path, {"crlf_logs": True, "implicit": "license"})
     assert run_batch(a.runner_settings(), prep.main_file, 1, 30, Never(), "implicit").state is RunState.LICENSE_TIMEOUT

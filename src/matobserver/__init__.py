@@ -2,4 +2,4 @@
 
 __version__ = "0.4.1"
 #: 계약 묶음(docs/contracts)의 schema_version. `/v1/health`·`--version`·결과가 이 값 (deploy.md §3.1)
-CONTRACT_SCHEMA_VERSION = "1.3"
+CONTRACT_SCHEMA_VERSION = "1.4"
