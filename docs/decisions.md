@@ -38,3 +38,6 @@
 - 2026-11-09 · 설치 스크립트 기본 릴리스 저장소 wgcha/matobserver(public) — 인증 없이 릴리스 설치 가능
 - 2026-11-09 · Windows CI 전 잡 통과(eacf9b3): windows/ubuntu × py3.11·3.12 테스트, install.ps1 설치 스모크, pwsh 구문 — CRLF(.gitattributes·읽기 허용·쓰기 LF), Python 3.11–3.13 선택, zip 백슬래시 거절, taskkill /T
 - 2026-11-09 · 저장소 wgcha/matobserver 공개 유지(사용자 승인), v* 태그 푸시 시 릴리스 워크플로가 CI 통과 확인 후 wheel·SHA256SUMS를 GitHub 릴리스로 게시, 첫 릴리스 v0.4.0 — install.ps1이 인증 없이 릴리스 설치
+- 2026-11-30 · 솔버는 LS-DYNA 기본 유지, CalculiX 보조 솔버는 보류 — 고무·EPS(crushable foam)·점착 cohesive 등 향후 재료군은 LS-DYNA만 충분히 지원
+- 2026-11-30 · 2차 압축 착수: MatNexus가 제공하는 시편 치수·하중 곡선 기준(원기둥·육면체 우선, 원뿔대·STP는 요청 입력 경로), 계약 MINOR 1.4 — 재료모델 인터페이스는 비-J2(초탄성·크러시블 폼·cohesive) 확장 지점만 예약
+- 2026-11-30 · 단계 후보: 3차 점착·접착(lap shear·peel, cohesive) 또는 고속(EPS·낙하), 이후 고무 — 방수 점착 테이프 과제 일정에 따라 확정
