@@ -12,3 +12,4 @@ __pycache__/
 # 개발 clone 최상위 업데이트 배치(사용자 로컬 사본). 저장소 것은 scripts/windows/dev_update.bat
 /update.bat
 /work/
+/.claude/
