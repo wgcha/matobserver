@@ -355,7 +355,7 @@ Verifier 기능을 결과 확정 단계에서 자동 실행: 슬롯별 `card_blo
   "run_data_hashes": {"6f1c...": "sha256:..."},
   "recipes": [{"recipe_ref": "flex3p-d790-utm01@3", "content_hash": "sha256:9a1f..."}],
   "solver": {"name": "lsdyna", "adapter_version": "1.0.0", "solver_version": "R13.1.1", "precision": "double", "parallel": "smp", "ncpu": 4},
-  "plugins": {"optimizer": {"bo": "1.0.0", "lsq": "1.0.0"}, "material_model": {"mat024_table": "1.0.0"},
+  "plugins": {"optimizer": {"bo": "1.0.0", "lsq": "1.1.0"}, "material_model": {"mat024_table": "1.0.0"},
               "geometry_mesher": {"box": "1.0.0", "jig.bending3p_rollers": "1.0.0"}, "test_spec": {"bending": "1.0.0"}},
   "matobserver_version": "0.1.0",
   "config_hash": "sha256:...",
@@ -546,3 +546,4 @@ LS-DYNA 카드(.k)는 `card_blocks`에서 파생한 2차 산출물이다(artifac
 | 1.4 → 1.5 | 2026-11-30 | 배포 개정(deploy.md §1.9–§1.13: 릴리스 패키지 zip·`update.bat`·`rollback.bat`·`dev_update.bat`). 이 문서는 버전 값만 바뀜 |
 | 1.5 → 1.6 | 2026-11-30 | TestSummary `window.x_toe_window_m`(§4.1, `max_slope` 창 폭), `window.x_toe_fit_hi`의 run 평균 명시, 경고 `ALIGN_TOE_WINDOW_CAPPED`(§4.10). 필드 의미 불변. 정렬 1단계 순서·`max_slope` 창·s_ref 개정(testspec.md 1.6)으로 같은 요청의 결과 수치가 바뀔 수 있다(굽힘은 C가 있을 때와 `mat024_table` 정칙화) — 「같은 input_hash → 같은 결과」는 1.6의 `config_hash`가 1.5와 달라 유지된다 |
 | 1.6 → 1.7 | 2026-12-01 | TestSummary `window.x_toe_search_hi`·`toe_search_reductions`·`noise_ratio`, `runs[].curve_source`, `cases[].output_steps`(§4.1), `termination.per_stage.*`의 `reason_detail`·`optimizer_stats`·`evaluations_failed/penalized/fallback`·`best_objective_sq`, `per_stage.plastic.phases`, `per_stage.joint.reserved_evaluations`, `budget_recommended`(§4.8 — `reason` 값 집합 불변), 경고 `ALIGN_TOE_SEARCH_REDUCED`·`ALIGN_TOE_FIT_NONLINEAR`·`CURVE_NOISE_NOT_WHITE`·`CURVE_DOWNSAMPLED_INPUT`·`OUTPUT_INTERVAL_CAPPED`·`BUDGET_BELOW_RECOMMENDED`·`OPTIMIZER_STOP_DEGRADED`(§4.10), `traceability.plugins.optimizer.lsq` 값 `1.1.0`. 필드 의미 불변. 출력 간격·`lsq` 1.1.0·선택 목적 Φ(testspec.md·plugins.md 1.7)로 같은 요청의 결과 수치가 1.6과 달라진다 |
+| 1.6 → 1.7 | 2026-12-01 | (조정 반영) §4.11 예시 `plugins.optimizer.lsq` 값 `1.1.0` |
