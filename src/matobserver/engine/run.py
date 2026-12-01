@@ -172,6 +172,17 @@ def _better(a: EvalRecord, b: EvalRecord | None) -> bool:
     return (not a.valid, a.objective) < (not b.valid, b.objective)
 
 
+def _opt_stop_detail(opt: Any) -> str:
+    """최적화기 내부 종료 사유(로그 전용, 계약 밖). `stop_detail()`이 없는 플러그인은 `suggest_stop().reason`. 실패해도 단계는
+    그대로 끝난다("-")."""
+    try:
+        f = getattr(opt, "stop_detail", None)
+        v = f() if callable(f) else opt.suggest_stop().reason
+        return log_text(v, 40).replace(" ", "_") or "-"
+    except Exception:  # noqa: BLE001
+        return "-"
+
+
 def run_stage(stage: str, space: ParamSpace, opt_spec: tuple[str, Mapping[str, Any]], base_theta: dict[str, float],
               cap: int, ev: Evaluator, services: Any, spec: CalibrationSpec, t_start: float, wall: float,
               first_stage: bool, total_offset: int, total_budget: int, *, record_stage: str | None = None,
@@ -235,8 +246,10 @@ def run_stage(stage: str, space: ParamSpace, opt_spec: tuple[str, Mapping[str, A
             if math.isfinite(old) and old > 0 and (old - hist[-1]) / old < rel_tol:
                 reason = "stagnation"
                 break
-    log.info("%sstage %s end: reason=%s evals=%d failed=%d best_eval=%s best_J=%s best_valid=%s elapsed_s=%.1f", tag,
-             hstage, reason, n, failed, f"{best.eval_index:05d}" if best is not None else "-",
+    # reason = 엔진 사유(결과 JSON per_stage.reason, 계약 1.6 그대로). opt_stop = 최적화기 내부 사유(로그 전용 — lsq:
+    # converged·max_iter·frozen, 최적화기가 스스로 멈추기 전에 엔진이 멈췄으면 none)
+    log.info("%sstage %s end: reason=%s opt_stop=%s evals=%d failed=%d best_eval=%s best_J=%s best_valid=%s elapsed_s=%.1f",
+             tag, hstage, reason, _opt_stop_detail(opt), n, failed, f"{best.eval_index:05d}" if best is not None else "-",
              f"{best.J:.6e}" if best is not None else "-", int(best.valid) if best is not None else "-",
              time.monotonic() - t_start)
     if first_stage and abort_cfg and 0 < n <= n_check and first_failed == n:

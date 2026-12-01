@@ -154,7 +154,7 @@ class LeastSquares(BaseOptimizer):
         return [comp[k] for k in keys]
 
     def _fallback(self, index: int) -> bool:
-        """explicit 폴백으로 얻은 평가인가(`components[fallback_key]` > 0)."""
+        """explicit 폴백으로 얻은 평가인가(`components[fallback_key]` > 0 — 엔진은 평가 단위 OR: 케이스 하나라도 폴백이면 1)."""
         return self._comp[index].get(self.fallback_key, 0.0) > 0.0
 
     def _tainted(self, e: Mapping[str, Any]) -> bool:
@@ -526,6 +526,11 @@ class LeastSquares(BaseOptimizer):
         if self._phase == "done" and not self._pending_initial:
             return StopSignal(stop=True, reason="converged" if self._stop_reason == "converged" else "exhausted")
         return StopSignal(stop=False, reason="none")
+
+    def stop_detail(self) -> str:
+        """내부 종료 사유(로그 전용): `converged`·`max_iter`·`frozen`, 아직 끝나지 않았으면 `none`(엔진이 예산·시간·정체로
+        먼저 멈춤). 1.1.0 이전 상태의 `exhausted`는 `max_iter`와 같다."""
+        return "max_iter" if self._stop_reason == "exhausted" else str(self._stop_reason)
 
     # ---- 상태 ----
     def _state_impl(self) -> dict[str, Any]:

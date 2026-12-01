@@ -30,20 +30,26 @@ def _spec(tmp: Path, solver, *, noise=0.003, n_eval=12):
 
 
 def _run(tmp: Path, sub: str, solver, monkeypatch):
-    """식별 실행 + lsq.tell 감시. 반환: (결과, 서비스, 탄성 단계 tell 기록 [(theta, components, robust, model)])."""
+    """식별 실행 + lsq.tell 감시. 반환: (결과, 서비스, 탄성 단계 tell 기록 [(theta, components, robust, model)]).
+
+    단계마다 새 최적화기 인스턴스다. 인스턴스 구분은 처음 tell 할 때 붙이는 일련번호로 한다 — `id()`는 앞 단계 인스턴스가
+    해제된 뒤 같은 값으로 재사용될 수 있어 단계 기록이 섞인다."""
     tells: list[tuple[int, dict, dict, dict, object]] = []
     orig = LeastSquares.tell
+    count = iter(range(1_000_000))
 
     def spy(self, thetas, outcomes):
         orig(self, thetas, outcomes)
-        tells.append((id(self), dict(thetas[0]), dict(outcomes[0].components), dict(self._robust),
+        if "_spy_no" not in self.__dict__:
+            self._spy_no = next(count)
+        tells.append((self._spy_no, dict(thetas[0]), dict(outcomes[0].components), dict(self._robust),
                       json.loads(json.dumps(self._model)) if self._model else None, [list(u) for u in self._X]))
 
     monkeypatch.setattr(LeastSquares, "tell", spy)
     svc = D.FakeServices(tmp / sub, D.make_registry(D.double_entries()), Config({}))
     res = run_calibration(_spec(tmp, solver), svc)
-    first = tells[0][0]
-    return res, svc, [t[1:] for t in tells if t[0] == first]  # 첫 최적화기 = 탄성 단계
+    assert tells and tells[0][0] == 0
+    return res, svc, [t[1:] for t in tells if t[0] == 0]  # 첫 최적화기(일련번호 0) = 탄성 단계
 
 
 def _resid(comp) -> np.ndarray:
@@ -60,7 +66,8 @@ def test_fallback_flag_reaches_lsq_and_column_is_isolated(tmp_path, monkeypatch)
     # 폴백 스텐실 점은 벌점이 아니지만(상태 ok) 열에 쓰이지 않고, 반대 방향으로 1회 재평가된다
     assert svc.evals[1]["status"] == "ok"
     assert rb1["retries"] == 1 and rb2 == {"retries": 1, "frozen_columns": 0, "frozen_stalls": 0, "scalar_fallbacks": 0,
-                                           "rejected_trials": 0, "fallback_center_iterations": 0}
+                                           "rejected_trials": 0, "fallback_center_iterations": 0,
+                                           "center_switches": 0}
     assert t2["body.E"] < t0["body.E"] < t1["body.E"]
     # 야코비안 열 = 깨끗한 재평가 점의 차분. 폴백 점의 차분(편차 5%/간격 → 전혀 다른 값)은 섞이지 않았다
     assert model["kind"] == "gn" and model["frozen"] == []
@@ -95,7 +102,7 @@ def test_all_evaluations_fallback_runs_like_no_fallback(tmp_path, monkeypatch):
 
     def spy(self, thetas, outcomes):
         orig(self, thetas, outcomes)
-        if not hasattr(self, "_spy_no"):  # 단계마다 새 인스턴스(id()는 해제 뒤 재사용될 수 있어 쓰지 않는다)
+        if "_spy_no" not in self.__dict__:  # 단계마다 새 인스턴스(id()는 해제 뒤 재사용될 수 있어 쓰지 않는다)
             self._spy_no = next(count)
         seen.append((self._spy_no, outcomes[0].components[FALLBACK_KEY], dict(self._robust)))
 

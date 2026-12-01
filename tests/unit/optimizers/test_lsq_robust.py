@@ -173,7 +173,7 @@ def test_both_sides_penalized_freezes_variable_for_that_iteration():
     assert abs(t["E"] / e_opt - 1) < 1e-4
     assert o._robust["frozen_columns"] >= 1 and o._robust["scalar_fallbacks"] == 0
     # 고정이 끝내 풀리지 않음 → 수렴이 아니라 별도 사유(frozen)로 끝난다. 정체마다 d 만 줄인 간격으로 다시 잰다(E 열 재사용)
-    assert o._stop_reason == "frozen" and o.suggest_stop().reason == "exhausted"
+    assert o._stop_reason == "frozen" and o.suggest_stop().reason == "exhausted" and o.stop_detail() == "frozen"
     assert o._robust["frozen_stalls"] == o.frozen_max_stalls + 1 and len(log) < 120
     probes = [abs(th["d"] - d_init) for th, oc in log if oc.penalized]
     assert probes[-1] == pytest.approx(probes[0] / 16, rel=1e-6) and all(b <= a * (1 + 1e-9) for a, b in zip(probes, probes[1:]))
@@ -485,6 +485,19 @@ def test_state_roundtrip_during_frozen_reprobe_is_deterministic():
     part += _drive(c, fn)
     assert [t for t, _ in part] == [t for t, _ in ref]
     assert c.state()["impl"] == a.state()["impl"]
+
+
+def test_stop_detail_names_internal_reason():
+    """`stop_detail()`(엔진 `stage end` 로그 전용): 끝나기 전 none, max_iter 소진 max_iter, 수렴 converged."""
+    o = LeastSquares({"max_iter": 1})
+    o.setup(SP_WIDE, 0, [{"E": 5e8, "d": 6e6}])
+    assert o.stop_detail() == "none"
+    _drive(o, _ok)
+    assert o.suggest_stop().reason == "exhausted" and o.stop_detail() == "max_iter"
+    o = LeastSquares({})
+    o.setup(SP_WIDE, 0, [{"E": 5e8, "d": 6e6}])
+    _drive(o, _ok)
+    assert o.suggest_stop().reason == "converged" and o.stop_detail() == "converged"
 
 
 def test_yaml_defaults_match_code_defaults_and_engine_key():

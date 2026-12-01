@@ -98,9 +98,11 @@ def test_stage_and_eval_log_content(tmp_path, caplog):
         assert sum(f"stage {st} end:" in m for m in msgs) == 1, st
     stage_evals = {}
     for m in msgs:
-        mt = re.search(r"stage (\w+) end: reason=(\w+) evals=(\d+) failed=(\d+) best_eval=(\d+) best_J=(\S+)", m)
+        mt = re.search(r"stage (\w+) end: reason=(\w+) opt_stop=(\w+) evals=(\d+) failed=(\d+) best_eval=(\d+) "
+                       r"best_J=(\S+)", m)
         if mt:
-            stage_evals[mt.group(1)] = int(mt.group(3))
+            stage_evals[mt.group(1)] = int(mt.group(4))
+            assert mt.group(3) in ("none", "converged", "max_iter", "frozen"), m  # elastic lsq 내부 사유, plastic bo
     hist_stages = [h["stage"] for h in svc.evals]
     for st, n in stage_evals.items():
         assert n == hist_stages.count(st)
@@ -122,6 +124,26 @@ def test_stage_and_eval_log_content(tmp_path, caplog):
         for k, v in h["theta"].items():
             assert float(th[k]) == pytest.approx(v, rel=1e-5)
     assert not _msgs(caplog, logging.ERROR)
+
+
+def test_stage_end_logs_optimizer_stop_reason(tmp_path, caplog):
+    """`stage end` 줄의 opt_stop = 최적화기 내부 종료 사유(lsq: converged·max_iter·frozen, 엔진이 먼저 멈추면 none).
+    결과 JSON per_stage.reason 은 엔진 사유(계약 1.6) 그대로다."""
+    import dataclasses
+
+    spec = dataclasses.replace(_spec(tmp_path, n_eval=60), elastic_optimizer=("lsq", {"max_iter": 2}))
+    svc = _svc(tmp_path, "a")
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        res = run_calibration(spec, svc)
+    ends = {}
+    for m in _msgs(caplog):
+        mt = re.search(r"stage (\w+) end: reason=(\w+) opt_stop=(\w+) evals=", m)
+        if mt:
+            ends[mt.group(1)] = (mt.group(2), mt.group(3))
+    assert ends["elastic"] == ("converged", "max_iter"), ends  # max_iter 2 → lsq 스스로 끝냄, 엔진 사유는 converged
+    assert all(o in ("none", "converged", "max_iter", "frozen") for _, o in ends.values()), ends
+    per = res["metadata"]["termination"]["per_stage"]
+    assert per["elastic"]["reason"] == "converged" and "opt_stop" not in per["elastic"]
 
 
 def test_failed_evaluations_are_logged_with_state(tmp_path, caplog):

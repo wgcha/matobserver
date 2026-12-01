@@ -150,12 +150,18 @@ class EvalRecord:
 
     @property
     def fallback_used(self) -> bool:
-        """어느 케이스든 implicit 실패 뒤 explicit 폴백으로 얻은 평가인가(솔버 `RunStatus.fallback_used`)."""
+        """어느 케이스든 implicit 실패 뒤 explicit 폴백으로 얻은 평가인가(솔버 `RunStatus.fallback_used`).
+
+        평가 단위 OR: 케이스(시험·런) 하나라도 폴백이면 그 평가 전체가 폴백이다 — 잔차 벡터는 케이스를 이어 붙인 한 벡터라
+        lsq 는 평가 단위로만 격리할 수 있다(폴백 케이스가 다른 평가와 섞인 차분은 그 케이스의 잔차 성분만 틀려도 열을 오염시킨다).
+        케이스 구성이 같은 두 평가라도 폴백 케이스가 다르면(예: 케이스 A만 폴백 vs 케이스 B만 폴백) 둘 다 1이라 lsq 는 같은
+        방식으로 본다 — 케이스별 구분은 하지 않는다."""
         return any(c.status is not None and bool(c.status.fallback_used) for c in self.cases.values())
 
     def outcome(self) -> EvalOutcome:
         """최적화기에 넘기는 결과. `components`는 최적화기 전용(결과 파일·이력에는 싣지 않는다):
-        `J_data`·`J_reg`·`residual:NNNNNNN`·`fallback_used`(0/1 — lsq 가 폴백 평가를 야코비안에서 격리, `fallback_key`)."""
+        `J_data`·`J_reg`·`residual:NNNNNNN`·`fallback_used`(0/1, 케이스별 폴백의 OR = `self.fallback_used` — lsq 가 중심점과
+        폴백 여부가 다른 평가를 야코비안에서 격리, `fallback_key`)."""
         comp: dict[str, float] = {"J_data": float(self.J), "J_reg": self.J_reg,
                                   FALLBACK_KEY: 1.0 if self.fallback_used else 0.0}
         for i, v in enumerate(np.concatenate([self.residual, self.reg_residual])):
