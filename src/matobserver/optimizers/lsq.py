@@ -8,7 +8,19 @@
   J와 J² 둘에 맞춰 신뢰 영역 Newton 후보 1–2개를 평가한다(J가 이차 함수이든 노름(√이차)이든 빠르게 수렴).
 
 옵션: `fd_step_rel`(0.01, 단위 좌표 차분 간격), `max_iter`(50), `ftol`(1e-6, 상대 개선 수렴 판정),
-`xtol`(1e-7), `initial_radius`(0.25), `full_quadratic_max_d`(3), `residual_prefix`("residual:").
+`xtol`(1e-7), `initial_radius`(0.25), `full_quadratic_max_d`(3), `residual_prefix`("residual:"),
+`fd_step_min_phys_rel`(0.01), `fd_step_max_unit`(0.25), `fallback_key`("fallback_used").
+
+실제 솔버(잡음·실패 가능 응답) 대비(설계 검토 H4):
+
+* **차분 간격 물리 하한**: 변수별 단위 간격 = max(`fd_step_rel`, 물리 상대 간격 `fd_step_min_phys_rel`에 해당하는 단위 간격),
+  상한 `fd_step_max_unit`. 범위가 좁은 변수(joint 단계 E ±5% → `fd_step_rel`만으로는 물리 0.1%)의 차분이 솔버 잡음에
+  묻히지 않게 한다. 0이면 하한 없음(하한 도입 전 동작). 설정: `config/plugins.d/optim.yaml`의 lsq `defaults`.
+* **오염된 평가의 격리(잔차 모드)**: `EvalOutcome.penalized`(해석 실패·시간 초과·범위 부족)이거나 `components[fallback_key]` > 0
+  (implicit 실패 뒤 explicit 폴백으로 얻은 평가)인 점은 야코비안 열에 쓰지 않는다. 그 스텐실 점은 반대 방향으로 1회
+  재평가하고, 그래도 오염이면 그 변수를 그 반복에서 고정(열 0)한다. 쓸 수 있는 열이 하나도 없거나 중심점 자체가 오염이면
+  그 반복은 스칼라 모드로 명시적으로 전환한다(벌점 포함 J만 신뢰). 오염된 시험점은 깨끗한 중심을 대체하지 못한다.
+  횟수는 `state()["impl"]["robust"]`에 남는다.
 """
 
 from __future__ import annotations
@@ -41,6 +53,9 @@ class LeastSquares(BaseOptimizer):
         self.full_qd = int(o.get("full_quadratic_max_d", 3))
         self.prefix = str(o.get("residual_prefix", "residual:"))
         self.damping_floor = float(o.get("damping_floor", 1e-4))
+        self.h_min_phys = max(0.0, float(o.get("fd_step_min_phys_rel", 0.01)))
+        self.h_max = float(o.get("fd_step_max_unit", 0.25))
+        self.fallback_key = str(o.get("fallback_key", "fallback_used"))
         self._reset_impl()
 
     def _reset_impl(self) -> None:
@@ -49,7 +64,9 @@ class LeastSquares(BaseOptimizer):
         self._center: dict[str, Any] | None = None  # {"u","J","f","r"}
         self._radius = self.radius0
         self._mu = 1e-3
-        self._mode: str | None = None  # "gn" | "scalar"
+        self._mode: str | None = None  # "gn" | "scalar" (반복마다 정한다)
+        self._gn_off = False  # 잔차가 없거나 길이가 달라 잔차 모드를 영구히 끈 상태
+        self._robust = {"retries": 0, "frozen_columns": 0, "scalar_fallbacks": 0, "rejected_trials": 0}
         self._model: dict[str, Any] | None = None
         self._iter = 0
         self._small_steps = 0
@@ -94,6 +111,7 @@ class LeastSquares(BaseOptimizer):
         if target is not None:
             target["J"] = J
             target["r"] = r
+            target["bad"] = self._tainted(index)
         if self._plan and all(e["J"] is not None for e in self._plan):
             self._advance()
 
@@ -104,13 +122,18 @@ class LeastSquares(BaseOptimizer):
             return None
         return [comp[k] for k in keys]
 
+    def _tainted(self, index: int) -> bool:
+        """벌점 평가이거나 explicit 폴백으로 얻은 평가 — 깨끗한 평가와 차분·비교하면 안 되는 점."""
+        return bool(self._pen[index]) or self._comp[index].get(self.fallback_key, 0.0) > 0.0
+
     # ---- 상태 기계 ----
-    def _entry(self, u: np.ndarray) -> dict[str, Any]:
+    def _entry(self, u: np.ndarray, var: int | None = None, retry: bool = False) -> dict[str, Any]:
         u = np.clip(np.asarray(u, dtype=float), 0.0, 1.0)
         if self.codec.has_constraints and self._center is not None:
             u = self.codec.repair(u, np.asarray(self._center["u"]))
         theta = self.codec.from_unit(u)
-        return {"u": [float(v) for v in self.codec.to_unit(theta)], "theta": theta, "asked": False, "J": None, "r": None}
+        return {"u": [float(v) for v in self.codec.to_unit(theta)], "theta": theta, "asked": False, "J": None, "r": None,
+                "bad": False, "var": var, "retry": retry}
 
     def _advance(self) -> None:
         if self._phase == "done":
@@ -127,7 +150,7 @@ class LeastSquares(BaseOptimizer):
             return
         if self._phase == "center":
             e = self._plan[0]
-            self._center = {"u": e["u"], "J": e["J"], "r": e["r"]}
+            self._center = {"u": e["u"], "J": e["J"], "r": e["r"], "bad": bool(e.get("bad", False))}
             self._plan_stencil()
             return
         if self._phase == "stencil":
@@ -139,34 +162,52 @@ class LeastSquares(BaseOptimizer):
             return
 
     def _set_center_from_history(self, bi: int) -> None:
-        self._center = {"u": list(self._X[bi]), "J": self._y[bi], "r": self._residuals(bi)}
+        self._center = {"u": list(self._X[bi]), "J": self._y[bi], "r": self._residuals(bi), "bad": self._tainted(bi)}
 
     def _objective(self, J: float, r: list[float] | None) -> float:
         if self._mode == "gn" and r is not None:
             return float(np.dot(r, r))
         return J
 
+    def _steps(self, c: np.ndarray) -> np.ndarray:
+        """변수별 단위 좌표 차분 간격: `fd_step_rel`과 물리 상대 하한(`fd_step_min_phys_rel`) 중 큰 쪽, 상한 `fd_step_max_unit`."""
+        hs = np.full(self.codec.d, self.h)
+        if self.h_min_phys > 0.0 and self.codec.d:
+            need = np.minimum(self.codec.unit_step_for_rel(c, self.h_min_phys), max(self.h_max, self.h))
+            hs = np.maximum(hs, need)
+        return hs
+
     # 차분점 계획
-    def _plan_stencil(self) -> None:
+    def _plan_stencil(self, force_scalar: bool = False) -> None:
         assert self._center is not None
         if self._iter >= self.max_iter:
             self._finish("exhausted")
             return
         c = np.asarray(self._center["u"], dtype=float)
         d = self.codec.d
-        if self._mode is None:
-            self._mode = "gn" if self._center["r"] is not None else "scalar"
-        h = self.h
-        pts: list[np.ndarray] = []
+        if self._center["r"] is None:
+            self._gn_off = True
+        if self._gn_off:
+            self._mode = "scalar"
+        elif force_scalar or self._center.get("bad"):
+            # 오염된 중심(벌점·폴백)의 잔차로는 차분하지 않는다: 이 반복만 스칼라 모드(벌점 포함 J)
+            self._mode = "scalar"
+            self._robust["scalar_fallbacks"] += 1
+        else:
+            self._mode = "gn"
+        hs = self._steps(c)
+        pts: list[tuple[np.ndarray, int | None]] = []
         if self._mode == "gn":
             for i in range(d):
+                h = float(hs[i])
                 s = 1.0 if c[i] + h <= 1.0 else -1.0
                 p = c.copy()
                 p[i] += s * h
-                pts.append(p)
+                pts.append((p, i))
         else:
-            sgn = np.where(c + h <= 1.0, 1.0, -1.0)
+            sgn = np.where(c + hs <= 1.0, 1.0, -1.0)
             for i in range(d):
+                h = float(hs[i])
                 if c[i] + h <= 1.0 and c[i] - h >= 0.0:
                     offs = (h, -h)
                 elif c[i] + h > 1.0:
@@ -176,15 +217,15 @@ class LeastSquares(BaseOptimizer):
                 for o in offs:
                     p = c.copy()
                     p[i] += o
-                    pts.append(p)
+                    pts.append((p, i))
             if d <= self.full_qd:
                 for i in range(d):
                     for j in range(i + 1, d):
                         p = c.copy()
-                        p[i] += sgn[i] * h
-                        p[j] += sgn[j] * h
-                        pts.append(p)
-        self._plan = [self._entry(p) for p in pts]
+                        p[i] += sgn[i] * float(hs[i])
+                        p[j] += sgn[j] * float(hs[j])
+                        pts.append((p, None))
+        self._plan = [self._entry(p, var) for p, var in pts]
         self._phase = "stencil"
         if not self._plan:  # d == 0
             self._finish("converged")
@@ -196,19 +237,49 @@ class LeastSquares(BaseOptimizer):
         P = np.array([np.asarray(e["u"]) - c for e in self._plan])
         if self._mode == "gn":
             rc = np.asarray(self._center["r"], dtype=float)
-            rs = [e["r"] for e in self._plan]
-            if any(r is None or len(r) != len(rc) for r in rs):
-                self._mode = "scalar"
+            var = [e["var"] if e.get("var") is not None else int(np.argmax(np.abs(P[k]))) for k, e in enumerate(self._plan)]
+            # (1) 오염된 스텐실 점(벌점·폴백)은 반대 방향으로 1회 재평가
+            retry: list[dict[str, Any]] = []
+            for k, e in enumerate(self._plan):
+                if not e.get("bad") or e.get("retry") or e.get("retried"):
+                    continue
+                e["retried"] = True
+                i, step = var[k], float(P[k, var[k]])
+                q = c.copy()
+                q[i] -= step
+                if abs(step) < 1e-15 or q[i] < -1e-12 or q[i] > 1.0 + 1e-12:
+                    continue  # 반대쪽이 범위 밖
+                ne = self._entry(q, i, retry=True)
+                if abs(ne["u"][i] - c[i]) >= 1e-15:  # 제약 repair로 중심에 붙으면 쓸 수 없다
+                    retry.append(ne)
+            if retry:
+                self._robust["retries"] += len(retry)
+                self._plan = self._plan + retry
+                return False
+            # (2) 깨끗한 점만으로 열 구성. 잔차 길이가 다르면(계약 밖) 잔차 모드를 끈다
+            clean = [k for k, e in enumerate(self._plan) if not e.get("bad")]
+            if any(self._plan[k]["r"] is None or len(self._plan[k]["r"]) != len(rc) for k in clean):
+                self._gn_off = True
                 self._plan_stencil()
                 return False
             Jac = np.zeros((len(rc), d))
-            for k, e in enumerate(self._plan):
-                i = int(np.argmax(np.abs(P[k])))
-                step = P[k, i]
-                if abs(step) < 1e-15:
+            done: set[int] = set()
+            for k in clean:
+                i, step = var[k], float(P[k, var[k]])
+                if i in done:
                     continue
-                Jac[:, i] = (np.asarray(e["r"]) - rc) / step
-            self._model = {"kind": "gn", "Jac": Jac.tolist(), "rc": rc.tolist()}
+                if abs(step) < 1e-15:
+                    done.add(i)  # 1.0.0과 같음: 움직일 수 없는 변수는 열 0
+                    continue
+                Jac[:, i] = (np.asarray(self._plan[k]["r"]) - rc) / step
+                done.add(i)
+            frozen = sorted(set(var) - done)  # 양쪽 다 오염 → 이 반복에서 고정(열 0 → 단계 성분 0)
+            if frozen and len(frozen) == len(set(var)):
+                # 쓸 수 있는 열이 없다 → 이 반복은 스칼라 모드로 명시적 전환
+                self._plan_stencil(force_scalar=True)
+                return False
+            self._robust["frozen_columns"] += len(frozen)
+            self._model = {"kind": "gn", "Jac": Jac.tolist(), "rc": rc.tolist(), "frozen": frozen}
             return True
         # 스칼라: J 와 J² 2차 회귀
         Jc = float(self._center["J"])
@@ -281,14 +352,22 @@ class LeastSquares(BaseOptimizer):
 
     def _evaluate_trial(self) -> None:
         assert self._center is not None
-        best = min(self._plan, key=lambda e: self._objective(e["J"], e["r"]))
-        f_new = self._objective(best["J"], best["r"])
+        # 깨끗한 중심은 오염된(벌점·폴백) 시험점으로 대체하지 않는다
+        guard = not self._center.get("bad")
+
+        def _f(e: Mapping[str, Any]) -> float:
+            return math.inf if (guard and e.get("bad")) else self._objective(e["J"], e["r"])
+
+        best = min(self._plan, key=_f)
+        f_new = _f(best)
         f_old = self._objective(self._center["J"], self._center["r"])
+        if guard and all(e.get("bad") for e in self._plan):
+            self._robust["rejected_trials"] += 1
         c = np.asarray(self._center["u"])
         step = float(np.linalg.norm(np.asarray(best["u"]) - c))
         if f_new < f_old:
             rel = (f_old - f_new) / max(abs(f_old), 1e-300)
-            self._center = {"u": best["u"], "J": best["J"], "r": best["r"]}
+            self._center = {"u": best["u"], "J": best["J"], "r": best["r"], "bad": bool(best.get("bad", False))}
             self._iter += 1
             if self._mode == "gn":
                 self._mu = max(self._mu / 3.0, 1e-10)
@@ -328,6 +407,7 @@ class LeastSquares(BaseOptimizer):
             "phase": self._phase, "plan": _plain(self._plan), "center": _plain(self._center),
             "radius": self._radius, "mu": self._mu, "mode": self._mode, "model": _plain(self._model),
             "iter": self._iter, "small_steps": self._small_steps, "stop_reason": self._stop_reason,
+            "gn_off": self._gn_off, "robust": dict(self._robust),
         }
 
     def _restore_impl(self, data: Mapping[str, Any]) -> None:
@@ -344,6 +424,8 @@ class LeastSquares(BaseOptimizer):
         self._iter = int(data["iter"])
         self._small_steps = int(data["small_steps"])
         self._stop_reason = data["stop_reason"]
+        self._gn_off = bool(data.get("gn_off", self._mode == "scalar"))  # 1.0.0 상태: scalar 는 영구였다
+        self._robust.update({k: int(v) for k, v in dict(data.get("robust", {})).items()})
 
 
 def _plain(obj: Any) -> Any:

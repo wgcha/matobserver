@@ -92,6 +92,16 @@ class SpaceCodec:
                 u[i] = self.to_unit({**{n: self.space.params[j].lower for j, n in enumerate(self.names)}, p.name: p.initial})[i]
         return u
 
+    def unit_step_for_rel(self, u: np.ndarray, rel: float) -> np.ndarray:
+        """물리값 상대 변화 `rel`에 해당하는 변수별 단위 좌표 간격(u 위치 기준).
+
+        log 변수: ln(1+rel)/(ln upper − ln lower), linear 변수: rel·|값|/(upper − lower) (값 0이면 0).
+        """
+        u = np.clip(np.asarray(u, dtype=float), 0.0, 1.0)
+        t = self._lo + u * (self._hi - self._lo)
+        span = self._hi - self._lo
+        return np.where(self._log, math.log1p(rel), rel * np.abs(t)) / span
+
     # ---- 제약 ----
     def in_bounds(self, theta: Mapping[str, float]) -> bool:
         for p in self.space.params:
