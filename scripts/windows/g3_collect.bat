@@ -4,12 +4,14 @@ rem For a git clone on the LS-DYNA PC. Runs scripts\g3_collect.py with the clone
 rem JSON report to data\g3\g3_report_<UTC>.json. Arguments are passed through, e.g. --skip-dense, --only bending,
 rem --timeout 600, --label no-license, --mask WORD, --log-excerpts.
 rem ASCII only: the console code page may be cp949. activate.bat is not used.
+rem No path is echoed inside a ( ) block: a folder name with ( ) would break the block.
 rem Exit codes: 0 report written (also when LS-DYNA is not configured), 2 bad arguments or config,
-rem 3 the residue check found sensitive-looking strings (nothing written), 32 .venv missing.
+rem 3 the pre-write check stopped the report (nothing written; the screen lists fields and kinds,
+rem never values), 32 .venv missing.
 setlocal EnableExtensions
 set "MO_RC=0"
 pushd "%~dp0..\.." || (
-  echo FAILED: repository folder not found: %~dp0..\..
+  echo FAILED: repository folder not found. Run this file from scripts\windows of a git clone.
   set "MO_RC=32"
   goto :finish
 )

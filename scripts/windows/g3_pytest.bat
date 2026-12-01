@@ -5,12 +5,13 @@ rem   data\g3\pytest_lsdyna_raw.txt   raw output (contains local paths - do NOT 
 rem   data\g3\pytest_lsdyna.txt       masked copy (post this one)
 rem Extra arguments are passed to pytest, e.g. -k s16.
 rem ASCII only: the console code page may be cp949. activate.bat is not used.
+rem No path is echoed inside a ( ) block: a folder name with ( ) would break the block.
 rem The previous masked copy is deleted first, so a failed run never leaves an old file to post by mistake.
 rem Exit codes: pytest exit code (0 all passed, 1 failures, 5 nothing ran), 3 masking failed, 32 .venv missing.
 setlocal EnableExtensions
 set "MO_RC=0"
 pushd "%~dp0..\.." || (
-  echo FAILED: repository folder not found: %~dp0..\..
+  echo FAILED: repository folder not found. Run this file from scripts\windows of a git clone.
   set "MO_RC=32"
   goto :finish
 )

@@ -10,13 +10,15 @@
   LS-DYNA 버전, 정상/오류 종료 문구, binout 블록·변수 목록, 평가 1회 스텝 수·소요 시간(굽힘·압축 최소 케이스),
   implicit 수렴 실패·explicit 폴백 여부, 라이선스 대기 관찰용 타임스탬프, 디스크 사용량, 로그 발췌.
 
-결과 파일은 공개 게시(GitHub 이슈 댓글)를 전제로 한다. 보고서에는 구조화된 값(버전, 판정, 키 이름, 숫자, 불리언)만
-싣고, 로그 줄은 어휘 허용 목록을 통과한 낱말만 남긴다. 환경변수 값·명령줄·경로·라이선스 관련 줄은 싣지 않는다.
-쓰기 전에 Masker 와 독립된 잔류 검사(`find_leaks`)를 하고, 걸리면 보고서를 쓰지 않는다(종료 코드 3).
-그래도 스크립트가 알 수 없는 이름(회사명, 환경에 드러나지 않는 서버 이름)이 있을 수 있으니 게시 전에 직접 확인할 것.
+결과 파일은 공개 게시(GitHub 이슈 댓글)를 전제로 한다. 보고서의 모든 문자열은 필드별 규칙표(`FIELD_RULES`)의
+「닫힌 어휘(이 파일의 고정 목록) / 닫힌 형식(버전·시각 같은 정규식 전체 일치)」 중 하나여야 하고, 숫자·불리언 외에는
+싣지 않는다. 로그 예시 줄은 고정 어휘의 낱말·숫자만 남긴다(낱말+숫자를 붙인 이름 꼴은 `<redacted>`). 환경변수 값,
+명령줄, 경로, 모르는 파일명·환경변수 이름, 라이선스 관련 줄은 싣지 않는다. 쓰기 전에 규칙표 검사와 독립 잔류 검사
+(`find_leaks`)를 하고, 걸리면 보고서를 쓰지 않는다(종료 코드 3, 걸린 필드와 종류만 화면에 알린다).
+남는 한계는 docs/lsdyna-checklist.md §3 참고.
 
 LS-DYNA가 없거나 배치 스크립트가 설정되지 않은 PC에서는 "LS-DYNA 없음"을 보고하고 종료 코드 0으로 끝난다.
-종료 코드: 0 = 보고서 작성(LS-DYNA 없음 포함), 2 = 인자·설정 오류, 3 = 잔류 검사에 걸려 아무것도 쓰지 않음.
+종료 코드: 0 = 보고서 작성(LS-DYNA 없음 포함), 2 = 인자·설정 오류, 3 = 쓰기 전 검사에 걸려 아무것도 쓰지 않음.
 출력은 이 clone 의 data/g3/ 아래에만 쓴다(기존 파일은 --overwrite 가 있어야 덮어쓴다).
 
 시험용 덱·메시는 tests/fixtures/solver/(개발 clone에만 있음)를 쓴다. `src/`는 읽기만 한다.
@@ -60,12 +62,13 @@ DENSE_ELASTIC_FRACTION = 0.03
 
 # ======================================================================================
 # 마스킹 — 원칙
-#   1. 보고서는 허용 목록: 구조화된 값(숫자·불리언·열거·식별자)만 싣는다. 자유 텍스트는 `sanitize_line`(어휘 허용 목록)을
-#      통과한 것만.
-#   2. 그 위에 `Masker`(경로·주소·식별 문자열·토큰 치환)를 한 번 더 건다. pytest 출력 같은 자유 텍스트에도 같은 규칙.
-#   3. 마지막에 `find_leaks`(Masker 와 다른 방식: 환경에서 모은 민감 값의 부분 문자열 검사 + 토큰 분류)로 잔류를 검사한다.
+#   1. 보고서(JSON)는 허용 목록으로만 만든다: 모든 문자열 필드가 닫힌 어휘·닫힌 형식(`FIELD_RULES`)이고, 로그에서 온 줄은
+#      `sanitize_line`(고정 어휘)을 거친다. 보고서 문자열에는 Masker 를 걸지 않는다(치환으로 고치지 않고, 처음부터 싣지 않는다).
+#      로그에서 온 줄에 한해 이 PC의 이름과 같은 토큰을 `<redacted>`로 바꾼다(`redact_known_in_logs`).
+#   2. `Masker`(경로·주소·식별 문자열·토큰 치환)는 pytest 출력 같은 자유 텍스트(`--mask-file`)에 쓴다.
+#   3. 마지막에 `find_leaks`(Masker 와 다른 방식: 환경에서 모은 민감 값 검사 + 토큰 분류)로 잔류를 검사한다.
 # ======================================================================================
-FILE_EXTS = frozenset("k key dyn py json yaml yml log txt csv bat ps1 exe toml md cfg ini".split())
+FILE_EXTS = frozenset("k key dyn py pyc json yaml yml log txt csv bat ps1 exe toml md cfg ini out".split())
 #: 2글자 국가 도메인은 전부 호스트로 본다. 그 밖의 흔한 최상위 도메인·사내망 접미사
 GTLDS = frozenset("""com net org edu gov mil int biz info dev app cloud local localdomain corp lan internal intra home
     site online tech xyz example invalid test group company global world systems solutions""".split())
@@ -113,7 +116,9 @@ VOCAB = frozenset("""
     """.split())
 _NUM = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eEdD][-+]?\d+)?%?")
 _DATE_TIME = re.compile(r"\d{1,4}([/-])\d{1,2}\1\d{1,4}|\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?")
-_VERSION_TOKEN = re.compile(r"[Rr]\d+(?:\.\d+){0,3}")
+_VERSION_TOKEN = re.compile(r"R\d+(?:\.\d+){0,3}")
+#: 로그 줄에서 남기는 버전 토큰: 점이 하나 이상 있는 꼴만(`R2` 같은 짧은 토큰은 이름일 수 있다)
+_LOG_VERSION_TOKEN = re.compile(r"R\d+(?:\.\d+){1,3}")
 _REVISION = re.compile(r"R\d+(?:\.\d+){0,3}-\d+-g[0-9a-f]{6,12}")
 _DOTNUM = re.compile(r"\d+(?:\.\d+){0,2}")
 _ISO = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
@@ -124,19 +129,19 @@ _MAX_INT_DIGITS = 8  # 이보다 긴 정수(일련번호 꼴)는 로그 예시�
 
 
 def _closed_log_token(tok: str) -> bool:
-    """로그 줄의 공백 단위 토큰 하나가 닫힌 어휘·닫힌 형식인가. 낱말과 숫자가 붙은 토큰(이름+번호 꼴)이나 `-`·`_`로
-    이은 토큰은 어휘 목록에 그 모양 그대로 있을 때만 통과한다."""
+    """로그 줄의 공백 단위 토큰 하나가 닫힌 어휘·닫힌 형식인가. 낱말과 숫자가 붙은 토큰(이름+번호 꼴: `cpu-12`,
+    `node-07`, `KEY+234`)이나 `-`·`_`·`=`로 이은 토큰은 어휘 목록에 그 모양 그대로 있을 때만 통과한다."""
     if _PLACEHOLDER_TOKEN.fullmatch(tok):
         return True
     core = tok.strip(_EDGE)
     if not core:
         return True
-    if core.isdigit():
-        return len(core) <= _MAX_INT_DIGITS
+    if re.search(r"\d{%d,}" % (_MAX_INT_DIGITS + 1), core):
+        return False  # 긴 숫자열(일련번호·사번 꼴)
     if len(core) == 1:
-        return core.isascii() and core.isalpha()
+        return core.isascii() and (core.isalpha() or core.isdigit())
     return (core.lower() in VOCAB or bool(_NUM.fullmatch(core)) or bool(_DATE_TIME.fullmatch(core))
-            or bool(_VERSION_TOKEN.fullmatch(core)))
+            or bool(_LOG_VERSION_TOKEN.fullmatch(core)))
 
 
 def sanitize_line(line: str) -> str:
@@ -166,10 +171,14 @@ ENV_STATES = frozenset({"set", "empty", "placeholder"})
 PLACEHOLDER_KEYS = frozenset({"script", "main", "main_name", "workdir", "ncpu", "mode", "precision", "analysis"})
 KNOWN_LAUNCHERS = frozenset("cmd cmd.exe call python python.exe python3 py py.exe powershell powershell.exe pwsh pwsh.exe "
                             "bash sh mpiexec mpiexec.exe mpirun".split())
-#: batch_env 에서 이름을 싣는 변수(그 밖은 개수만)
-KNOWN_ENV_NAMES = frozenset("""MO_NCPU MATOBSERVER_CONFIG LSTC_LICENSE LSTC_LICENSE_SERVER LSTC_LICENSE_SERVER_PORT
-    LSTC_FILE LSTC_MEMORY LSTC_INTERNAL_CLIENT ANSYSLMD_LICENSE_FILE ANSYSLI_SERVERS LM_LICENSE_FILE OMP_NUM_THREADS
-    OMP_DYNAMIC OMP_STACKSIZE KMP_AFFINITY KMP_STACKSIZE MKL_NUM_THREADS I_MPI_PIN I_MPI_FABRICS""".split())
+#: batch_env 에서 이름을 싣는 변수(고정 목록: 이 도구의 MO_·MATOBSERVER_ 변수, LS-DYNA·라이선스·OpenMP·MPI 표준 변수).
+#: 그 밖의 이름은 싣지 않고 개수만(`other_count`) — 접두사로 열어 두지 않는다(`MO_ACME_SITE` 같은 이름이 새지 않게)
+KNOWN_ENV_NAMES = frozenset("""MO_NCPU MO_MODE MATOBSERVER_CONFIG MATOBSERVER_RUN_MODE
+    LSTC_LICENSE LSTC_LICENSE_SERVER LSTC_LICENSE_SERVER_PORT LSTC_LICENSE_SERVER_HOST LSTC_FILE LSTC_MEMORY
+    LSTC_INTERNAL_CLIENT LSTC_ROOT LSTC_PROGRAM LSTC_DB_FORMAT ANSYSLMD_LICENSE_FILE ANSYSLI_SERVERS ANSYS_LICENSE_FILE
+    LM_LICENSE_FILE OMP_NUM_THREADS OMP_DYNAMIC OMP_STACKSIZE OMP_PROC_BIND OMP_PLACES KMP_AFFINITY KMP_STACKSIZE
+    KMP_BLOCKTIME MKL_NUM_THREADS MKL_DYNAMIC I_MPI_PIN I_MPI_PIN_DOMAIN I_MPI_FABRICS I_MPI_DEBUG I_MPI_ROOT
+    I_MPI_HYDRA_BOOTSTRAP MSMPI_BIN MPI_ROOT TMP TEMP TMPDIR""".split())
 EXC_NAMES = frozenset("""SolverUnavailable SolverRunFailed BinoutUnavailable FileNotFoundError PermissionError OSError
     KeyError ValueError TypeError IndexError RuntimeError TimeoutError AttributeError ImportError ModuleNotFoundError
     UnicodeDecodeError ZeroDivisionError AssertionError NotImplementedError IncompatibleOverride IncompatibleMaterial
@@ -198,10 +207,16 @@ NAME_WORDS = frozenset("""
     deforc rbdout nodfor abstat swforc jntforc ncforc rwforc gceout sbtout trhist types systems rel abs angular linear
     momentum percent increase friction frictional normal tangential peak eff barrel diameter disp history var
     """.split())
+#: 파일명 고정 목록 ① 이 도구가 만드는 정확한 이름(덱 조립기 mo_*.k, G3 시험 레시피 tests/fixtures/solver/recipes 의
+#: 파일, 오류 덱 main.k, 실행 로그, 실행 폴더 표식) ② LS-DYNA 표준 출력 이름. 그 밖은 `<other>` + 확장자
 _SAFE_FILE_EXACT = frozenset("""main.k contact.k jig.k controls_implicit.k controls_explicit.k mo_run.log mo_params.k
-    mo_output.k mo_specimen.k mo_jig.k mo_mat_body.k d3hsp messag glstat rcforc nodout matsum runrsf adptmp
-    .matobserver_g3_work""".split())
-_SAFE_FILE_NUMBERED = re.compile(r"(?:mes\d{4}|binout\d{0,4}|d3plot\d{0,4}|d3dump\d{0,4}|d3full\d{0,4}|scr\d{4})")
+    mo_output.k mo_specimen.k mo_jig.k mo_controls.k mo_mat_body.k .matobserver_g3_work
+    d3hsp messag glstat rcforc nodout matsum elout sleout spcforc secforc bndout deforc rbdout nodfor abstat swforc
+    jntforc ncforc rwforc gceout sbtout trhist dcfail dbsensor runrsf adptmp d3thdt d3drlf d3part d3eigv
+    d3mode d3iff d3crack d3prop intfor dynain eigout status.out bg_switch kill_by_pid load_profile.csv cont_profile.csv
+    lspost.cfm lspost.db""".split())
+_SAFE_FILE_NUMBERED = re.compile(r"(?:mes\d{4}|scr\d{4}|(?:binout|d3plot|d3dump|d3full|runrsf|d3thdt|d3drlf|d3part|"
+                                 r"intfor|d3eigv|d3mode)\d{0,4})")
 _OTHER_FILE = re.compile(r"<other>(?:\.(?:%s))?" % "|".join(sorted(FILE_EXTS)))
 _VERSION_FULL = re.compile(r"R\d+(?:\.\d+){0,3}(?: (?:SMP|MPP))?(?: [sd])?")
 _OS_RX = re.compile(r"(?:Windows|Linux|Darwin|other)(?: \d+(?:\.\d+){0,2})?")
@@ -288,10 +303,19 @@ def closed_text(s: str) -> bool:
         t = tok.strip(".-+%")
         if not t or (len(t) == 1 and t.isascii()) or t.casefold() in closed:
             continue
+        if re.search(r"\d{%d,}" % (_MAX_INT_DIGITS + 4), t):
+            return False  # 숫자 토큰도 지나치게 긴 것(일련번호 꼴)은 받지 않는다(바이트 수는 12자리까지)
         if _NUM.fullmatch(t) or _VERSION_TOKEN.fullmatch(t) or _REVISION.fullmatch(t) or _DOTNUM.fullmatch(t) or closed_name(t):
             continue
         return False
     return True
+
+
+def _loose_tokens(s: str) -> set[str]:
+    """닫힌 어휘가 아닌 토큰(숫자·버전·이름 문법 꼴) — 엄격 잔류 검사가 민감 값과 비교하는 대상. 한 글자 토큰은 뺀다."""
+    closed = _closed_tokens()
+    return {t for t in (tok.strip(".-+%").casefold() for tok in _V_SPLIT.split(normalize_text(s)))
+            if len(t) > 1 and t not in closed}
 
 
 def _term_form(s: str) -> bool:
@@ -325,7 +349,7 @@ FIELD_RULES: tuple[tuple[str, Callable[[str], bool]], ...] = (
     ("config/solver.lsdyna.precision", _in({"single", "double", "other"})),
     ("config/solver.keep_d3plot", _in({"all", "best", "none", "other"})),
     ("config/solver.keep_all_files", _in({"other"})),
-    ("lsdyna/reason", _in(REASONS)), ("lsdyna/version", _rx(_VERSION_FULL)),
+    ("lsdyna/reason", _in(REASONS)), ("lsdyna/version", lambda s: s == "other" or bool(_VERSION_FULL.fullmatch(s))),
     ("cases/*/describe", closed_text), ("cases/*/state", _in(STATES)), ("cases/*/mode_used", _in(MODES)),
     ("cases/*/solver_version", lambda s: s == "other" or bool(_VERSION_FULL.fullmatch(s))),
     ("cases/*/warning_codes/#", lambda s: s == "other" or s in error_codes()),
@@ -506,17 +530,18 @@ _DOTTED = re.compile(r"(?<![\w.@/\\<-])[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?![\w-]
 _HEX = re.compile(r"(?<![A-Za-z0-9])[A-Fa-f0-9]{24,}(?![A-Za-z0-9])")
 _PREFIXED_TOKEN = re.compile(r"\b(?:(?:ghp|gho|ghu|ghs|github_pat|sk|pat|mnx|glpat)[_-][A-Za-z0-9_-]{16,}"
                              r"|[a-z]{2,10}_[A-Za-z0-9]{20,})\b")
-#: 점 표기 토큰의 첫 마디가 이것이면 코드(모듈·속성·설정 키)로 본다
+#: 점이 2개 이상인 점 표기 토큰의 첫 마디가 이것이면 코드(모듈·속성 경로, 설정 키)로 보고 호스트로 가리지 않는다.
+#: pytest 출력에 나오는 패키지·표준 라이브러리·설정 최상위 키·시험 코드의 흔한 변수 이름(호스트 이름으로 흔하지 않은 것만)
 CODE_HEADS = frozenset("""matobserver numpy np scipy pytest lasso gmsh pluggy yaml httpx fastapi pydantic uvicorn
-    starlette importlib pathlib os sys json re subprocess collections typing dataclasses tests self cls solver alignment
-    budget engine verify testspec matnexus api paths jobstore auth files artifacts worker runtime logging doctor registry
-    recipes cli mesh geometry objective cases identifiability material result uncertainty""".split())
-_ZERO_WIDTH = re.compile("[\u200b-\u200f\u2060-\u2064\ufeff\u00ad]")
-
-
-def normalize_text(s: str) -> str:
-    """전각·호환 문자 변형과 제로폭 문자를 없앤다(NFKC) — 마스킹과 검사 전에."""
-    return _ZERO_WIDTH.sub("", unicodedata.normalize("NFKC", s))
+    starlette anyio h5py pandas matplotlib psutil packaging setuptools tomllib ruamel
+    importlib pathlib os sys json re subprocess collections typing dataclasses functools itertools threading
+    concurrent multiprocessing asyncio unittest contextlib shutil tempfile inspect traceback ast builtins warnings
+    abc enum math statistics urllib encodings codecs struct zipfile tarfile datetime argparse ipaddress unicodedata
+    tests self cls solver alignment budget engine verify testspec matnexus api paths jobstore auth files artifacts
+    worker runtime logging doctor registry recipes cli mesh geometry objective cases identifiability material result
+    uncertainty spec prep prepared case settings ref info tok rep res cfg ss st ex rec raw report adapter mod obj
+    exc excinfo monkeypatch capsys tmp_path request""".split())
+_ZERO_WIDTH = re.compile("[\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff\u00ad\u034f\u180e]")
 _LONG_TOKEN = re.compile(r"[A-Za-z0-9+=]{24,}")
 _SECRET_KV = re.compile(
     r"(?i)([\w.-]*(?:token|secret|passw(?:or)?d|pwd|api[_-]?key|credential|auth)[\w.-]*)([\"']?\s*[:=]\s*[\"']?)([^\s\"',;<][^\s\"',;]*)")
@@ -525,6 +550,11 @@ _SENSITIVE_KEY = re.compile(
     r"(?i)\b(licensed to|issued by|issued to|serial number|serial no|customer(?: id| name)?|host ?name|node ?name|"
     r"user ?name|login(?: name)?|company|organi[sz]ation|license server|license file|servers?)\b(\s*[:=])?")
 _LICENSE_LINE = re.compile(r"(?i)licen[sc]|lmgrd|flexnet|flexlm|lstc_|ansyslmd|checkout")
+
+
+def normalize_text(s: str) -> str:
+    """전각·호환 문자 변형(NFKC)과 제로폭·방향 제어 문자를 없앤다 — 마스킹과 검사 전에(전각 kc, 사이에 제로폭 공백이 든 kc → kc)."""
+    return _ZERO_WIDTH.sub("", unicodedata.normalize("NFKC", s))
 
 
 def _ext_of(path: str) -> str:
@@ -731,9 +761,6 @@ SAFE_DOTTED = frozenset({"solver.lsdyna.script", "solver.lsdyna.mode", "solver.l
                          "solver.lsdyna.executable"})
 
 
-
-
-
 def _repo_path_exists(rel: str) -> bool:
     if ".." in rel.split("/") or any(ch in rel for ch in "\\:*?\"<>|"):
         return False
@@ -743,21 +770,25 @@ def _repo_path_exists(rel: str) -> bool:
         return False
 
 
+def known_value_labels(s: str, sensitive: Sequence[tuple[str, str]]) -> list[str]:
+    """보고서(엄격) 문자열에서 민감 값과 같은 토큰의 라벨(user·host·domain·masked·redacted). 값은 돌려주지 않는다.
+    닫힌 어휘 낱말과 한 글자 토큰은 이 도구의 낱말이지 이 PC의 이름이 아니므로 보지 않는다 — 사용자명·도메인이
+    `run`·`lsdyna`·`SMP`·`an`·`in`·`ok`·한 글자여도 정상 보고서를 막지 않는다. 닫힌 어휘가 아닌 토큰(숫자·버전·이름
+    문법 꼴)만 민감 값과 통째로 같은지 본다(부분 일치는 `validate_report`의 형식 검사가 막는다)."""
+    loose = _loose_tokens(s)
+    return sorted({label for label, v in sensitive if normalize_text(v).casefold() in loose})
+
+
 def _leaks_in(s: str, sensitive: Sequence[tuple[str, str]], strict: bool) -> list[str]:
     kinds: list[str] = []
     s = normalize_text(s)
     low = s.casefold()
     if strict:
-        # 보고서: 규칙표(`validate_report`)가 모든 토큰을 닫힌 어휘·닫힌 형식으로 묶는다. 닫힌 어휘 낱말은 이 도구의
-        # 낱말이지 사용자의 이름이 아니므로(사용자명이 run·smp·an 이어도 막지 않는다), 민감 값은 닫힌 어휘가 아닌
-        # 토큰(숫자·버전·해시 꼴)과 같은지만 본다.
-        closed = _closed_tokens()
-        loose = {t.strip(".-+%") for t in _V_SPLIT.split(low)} - closed - {""}
-        if any(v.casefold() in loose for _label, v in sensitive):
+        if known_value_labels(s, sensitive):
             kinds.append("known_value")
     else:
         for label, v in sensitive:
-            vl = v.casefold()
+            vl = normalize_text(v).casefold()
             if label != DERIVED:
                 hit = vl in low if len(vl) > 2 or not vl.isascii() else vl in re.split(r"[^0-9a-z]+", low)
             else:
@@ -923,7 +954,7 @@ def disk_free(path: Path) -> dict[str, Any]:
         u = shutil.disk_usage(probe)
         return {"free_bytes": int(u.free), "total_bytes": int(u.total)}
     except OSError as e:
-        return {"error": type(e).__name__}
+        return {"error": exc_name(e)}
 
 
 class Watcher:
@@ -1106,22 +1137,30 @@ PROBES = {  # 로그에서 세고 예시 줄을 남길 문구(판정이 아니�
 PROBES_COUNT_ONLY = frozenset({"license", "queue_or_wait"})
 
 
-_VER_CAPTURE = re.compile(r"(?i)(?<![A-Za-z0-9.])(?:(smp|mpp)\s+([sd])\s+)?(R\d+(?:\.\d+){0,3})(?![A-Za-z0-9])")
-_REV_CAPTURE = re.compile(r"(?<![A-Za-z0-9.])R\d+(?:\.\d+){0,3}-\d+-g[0-9a-f]{6,12}(?![A-Za-z0-9])")
+#: 버전 후보: 대문자 R + 숫자 마디. 앞뒤가 영숫자·`-`·`_`·`.`에 붙어 있으면(`R740-01`, `xR16`) 이름의 일부로 보고 버린다
+_VER_CAPTURE = re.compile(r"(?i:(?<![A-Za-z0-9._-])(smp|mpp)\s+([sd])\s+)?(?<![A-Za-z0-9._-])(R\d+(?:\.\d+){0,3})"
+                          r"(?![A-Za-z0-9_-]|\.\d)")
+_VER_CONTEXT = re.compile(r"(?i)(?:version|revision|ls-dyna|lsdyna|dyna)\s*[:=]?\s*$")
+_REV_CAPTURE = re.compile(r"(?<![A-Za-z0-9._-])R\d+(?:\.\d+){0,3}-\d+-g[0-9a-f]{6,12}(?![A-Za-z0-9_-])")
 _PREC_CAPTURE = re.compile(r"(?i)\b(double|single)\s+precision\b")
-_MODE_CAPTURE = re.compile(r"(?i)\b(smp|mpp)\b")
+_MODE_CAPTURE = re.compile(r"(?i)(?<![A-Za-z0-9_-])(smp|mpp)(?![A-Za-z0-9_-])")
 _FORM_PROBES = frozenset({"normal_termination", "error_termination"})
 
 
 def version_captures(line: str) -> dict[str, str]:
-    """버전 줄에서 닫힌 형식만 뽑는다: 버전(R16.1.0 꼴), 리비전(R16.1-117-g… 꼴), smp/mpp, 정밀도. 원문 줄은 싣지 않는다."""
+    """버전 줄에서 닫힌 형식만 뽑는다: 버전(R16.1.0 꼴), 리비전(R16.1-117-g… 꼴), smp/mpp, 정밀도. 원문 줄은 싣지 않는다.
+    버전 후보가 여럿이면 `smp d`·`mpp s` 바로 뒤 → `Version :`·`LS-DYNA` 바로 뒤 → 마지막 후보 순으로 고른다."""
     out: dict[str, str] = {}
     rev = _REV_CAPTURE.search(line)
     if rev:
         out["revision"] = rev.group(0)
-    m = _VER_CAPTURE.search(_REV_CAPTURE.sub(" ", line))
+    rest = _REV_CAPTURE.sub(" ", line)
+    cands = list(_VER_CAPTURE.finditer(rest))
+    m = (next((c for c in cands if c.group(1)), None)
+         or next((c for c in cands if _VER_CONTEXT.search(rest[:c.start(3)])), None)
+         or (cands[-1] if cands else None))
     if m:
-        out["version"] = m.group(3).upper() if m.group(3)[0] == "r" else m.group(3)
+        out["version"] = m.group(3)
         if m.group(1):
             out["mode"], out["precision"] = m.group(1).lower(), m.group(2).lower()
     if "mode" not in out:
@@ -1616,7 +1655,7 @@ def collect(cfg: Any, work_root: Path, *, only: Sequence[str] | None = None, den
         return report
     try:
         ss = load_support()
-    except Exception as e:  # noqa: BLE001
+    except Exception:  # noqa: BLE001
         report["lsdyna"].update(available=False, reason="test fixtures unavailable")
         report["judgement"] = judge_report(report)
         return report
@@ -1680,41 +1719,92 @@ def prepare_workdir(work_root: Path) -> None:
     (work_root / WORK_MARKER).write_text("created by scripts/g3_collect.py; safe to delete\n", encoding="ascii")
 
 
+#: 로그에서 온 줄이 들어가는 필드(규칙표 경로 꼴). 여기서만 이 PC의 이름과 같은 토큰을 `<redacted>`로 바꾼다
+LOG_LINE_FIELDS = ("cases/*/*log_probes/*/examples/#", "cases/*/*logs/*/head/#", "cases/*/*logs/*/tail/#")
+LABEL_WORDS = {"user": "user name", "host": "host name", "domain": "domain name", "masked": "--mask word",
+               DERIVED: "piece of a path or server/token variable"}
+
+
+def _is_log_field(path: Sequence[str]) -> bool:
+    return any(len(segs) == len(path) and all(fnmatch.fnmatchcase(p, s) for p, s in zip(path, segs))
+               for segs in (f.split("/") for f in LOG_LINE_FIELDS))
+
+
+def redact_known_in_logs(report: Any, sensitive: Sequence[tuple[str, str]]) -> Any:
+    """로그에서 온 줄(예시·앞뒤 줄)에서 이 PC의 사용자·호스트·도메인·`--mask` 단어·환경 조각과 같은 낱말을 `<redacted>`로.
+    이 줄들은 `sanitize_line`이 고정 어휘로 걸렀지만, 이름이 우연히 어휘 낱말(`master`, `run`)이나 숫자(사번)와 같으면
+    거기서 이름이 드러날 수 있다. 낱말 경계로만 바꾼다(`run`이 이름이어도 `running`은 그대로)."""
+    pats = [re.compile(rf"(?<![0-9A-Za-z가-힣]){re.escape(normalize_text(v))}(?![0-9A-Za-z가-힣])",
+                       re.IGNORECASE) for _label, v in sorted(sensitive, key=lambda t: -len(t[1])) if v.strip()]
+
+    def fix(line: str) -> str:
+        line = normalize_text(line)
+        for rx in pats:
+            line = rx.sub("<redacted>", line)
+        return re.sub(r"<redacted>(?:\s*<redacted>)+", "<redacted>", line)
+
+    def walk(o: Any, path: tuple[str, ...]) -> Any:
+        if isinstance(o, Mapping):
+            return {k: walk(v, path + (str(k),)) for k, v in o.items()}
+        if isinstance(o, (list, tuple)):
+            return [walk(v, path + ("#",)) for v in o]
+        if isinstance(o, str) and _is_log_field(path):
+            return fix(o)
+        return o
+
+    return walk(report, ())
+
+
 def check_report(report: Any, sensitive: Sequence[tuple[str, str]]) -> list[tuple[str, str]]:
     """쓰기 전 검사 결과 (경로, 종류). ① 규칙표 위반(`validate_report`) ② 문자열별 일반 패턴·민감 값(`find_leaks`, 엄격).
-    경로는 이 도구의 키로만 이루어지고, 걸린 값은 싣지 않는다."""
+    `known_value`는 `known_value:<라벨>`(user·host·domain·masked·redacted)로 돌려준다. 경로는 이 도구의 키로만
+    이루어지고(규칙에 안 맞는 키는 `?`), 걸린 값은 싣지 않는다."""
     out = list(validate_report(report))
+
+    def kinds_of(s: str) -> list[str]:
+        kinds = [k for _i, k in find_leaks([s], sensitive, strict=True)]
+        return [f"known_value:{lab}" for lab in known_value_labels(s, sensitive)] + [k for k in kinds if k != "known_value"]
 
     def walk(o: Any, shown: tuple[str, ...]) -> None:
         if isinstance(o, Mapping):
             for k, v in o.items():
                 k = str(k)
                 name = k if closed_text(k) else "?"
-                for _i, kind in find_leaks([k], sensitive, strict=True):
-                    out.append(("/".join(shown) or "(top)", kind))
+                out.extend(("/".join(shown) or "(top)", kind) for kind in kinds_of(k))
                 walk(v, shown + (name,))
         elif isinstance(o, (list, tuple)):
             for v in o:
                 walk(v, shown + ("#",))
         elif isinstance(o, str):
-            for _i, kind in find_leaks([o], sensitive, strict=True):
-                out.append(("/".join(shown), kind))
+            out.extend(("/".join(shown), kind) for kind in kinds_of(o))
 
     walk(report, ())
     return list(dict.fromkeys(out))
 
 
 def finalize(report: Mapping[str, Any], masker: Masker) -> tuple[str, list[str]]:
-    """규칙표 검증 + 잔류 검사 → JSON 텍스트. 반환 (텍스트, 걸린 종류 목록). 걸린 것이 있으면 호출자는 쓰지 않는다.
-    보고서 문자열은 치환하지 않는다(허용 목록으로만 만들어졌어야 한다). 자세한 위치는 `check_report`."""
-    out = json.loads(json.dumps(report, default=str))
+    """로그 줄의 이 PC 이름 가리기(`redact_known_in_logs`) → 규칙표 검증 + 잔류 검사 → JSON 텍스트.
+    반환 (텍스트, 걸린 종류 목록). 걸린 것이 있으면 호출자는 쓰지 않는다. 그 밖의 보고서 문자열은 치환하지 않는다
+    (허용 목록으로만 만들어졌어야 한다). 자세한 위치는 `check_report`."""
+    out = redact_known_in_logs(json.loads(json.dumps(report, default=str)), masker.sensitive)
     problems = check_report(out, masker.sensitive)
-    leaks = sorted({kind for _, kind in problems})
+    leaks = sorted({kind.split(":")[0] for _, kind in problems})
     out["masking"] = {"applied": True, "leak_check": leaks}
     out["judgement"] = list(out.get("judgement") or []) + [
         {"id": "G3-M", "title": "report masking check", "status": "fail" if leaks else "pass",
          "detail": ", ".join(leaks) or "clean"}]
     return json.dumps(out, indent=1, ensure_ascii=False), leaks
+
+
+def explain_block(report: Mapping[str, Any], masker: Masker, limit: int = 30) -> list[str]:
+    """쓰기 전 검사에 걸렸을 때 화면 안내 줄: 필드 경로(이 도구의 키)와 종류, 민감 값이면 그 종류(사용자명 등)만.
+    값 자체는 출력하지 않는다."""
+    out = redact_known_in_logs(json.loads(json.dumps(report, default=str)), masker.sensitive)
+    lines = []
+    for where, kind in check_report(out, masker.sensitive)[:limit]:
+        base, _, label = kind.partition(":")
+        lines.append(f"  field {where}: {base}" + (f" (equals this PC's {LABEL_WORDS.get(label, label)})" if label else ""))
+    return lines
 
 
 # ======================================================================================
@@ -1750,10 +1840,6 @@ def resolve_workdir(arg: str | None, out_root: Path, out: Path) -> Path:
     if work == root or root.is_relative_to(work) or out.is_relative_to(work):
         raise UsageError("--workdir is wiped before the run; it must not be or contain the output folder or the report")
     return work
-
-
-def _say(msg: str) -> None:
-    print(msg, flush=True)
 
 
 def _mask_file(path: Path, out_arg: str | None, masker: Masker, out_root: Path, overwrite: bool) -> int:
@@ -1846,12 +1932,15 @@ def main(argv: Sequence[str] | None = None, out_root: Path | None = None) -> int
     text, leaks = finalize(report, masker)
     if leaks:
         _say(f"FAILED: the pre-write check stopped the report ({', '.join(leaks)}); report NOT written.")
-        for where, kind in check_report(json.loads(json.dumps(report, default=str)), masker.sensitive)[:20]:
-            _say(f"  field {where}: {kind}")
-        _say("Meaning: 'format' / 'unlisted_field' / 'key' = a value outside the fixed report vocabulary (tool problem - "
-             "post these lines, they contain no values); 'known_value' = a number or version in the report equals a "
-             "name on this PC (user, host, domain or a --mask word); other kinds = a path, address or token-like string.")
-        _say("Try again without --log-excerpts or with --only to find the case. Do not post anything from this run.")
+        for line in explain_block(report, masker):
+            _say(line)
+        _say("The lines above name report fields and kinds only (no values); they may be posted.")
+        _say("Meaning: 'format' / 'unlisted_field' / 'key' = a value outside the fixed report vocabulary (a tool problem: "
+             "please post the lines above). 'known_value' = a number, version or name-like token in that field equals "
+             "the name shown in brackets (words of this tool's fixed vocabulary and single letters are never counted, "
+             "so short names such as 'run' or 'SMP' do not stop the report; a number that equals a name is usually a "
+             "coincidence - run again). Other kinds = a path, address or token-like string.")
+        _say("Do not post anything else from this run.")
         return 3
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(text + "\n", encoding="utf-8", newline="\n")
@@ -1869,8 +1958,9 @@ def main(argv: Sequence[str] | None = None, out_root: Path | None = None) -> int
         _say("run folder kept for inspection: data/g3/work (or the --workdir you gave)")
     _say("")
     _say(f"report written: data/g3/{out.relative_to(out_root.resolve()).as_posix()}")
-    _say("The report holds only fixed vocabulary, fixed-format values and numbers (no paths, names, command lines or log text).")
-    _say("Read it once before posting.")
+    _say("The report holds only fixed vocabulary, fixed-format values (versions, times) and numbers: no paths, file or "
+         "variable names of yours, command lines or messages; log lines only as fixed-vocabulary words and numbers.")
+    _say("Read it once before posting (docs/lsdyna-checklist.md section 3 lists what can still slip through).")
     return 0
 
 
