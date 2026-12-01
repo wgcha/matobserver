@@ -1,4 +1,4 @@
-schema_version: 1.7 · 상태: 초안(MINOR 1.7 — `window` 탐색·잡음 필드, `runs[].curve_source`, `cases[].output_steps`, `termination` 세부 사유·plastic 2구간, 경고 9종) · 2026-12-01
+schema_version: 1.7 · 상태: 초안(MINOR 1.7 — `window` 탐색·잡음 필드, `runs[].curve_source`, `cases[].output_steps`, `termination` 세부 사유·plastic 2구간, 경고 7종) · 2026-12-01
 
 # 결과 스키마 계약
 
