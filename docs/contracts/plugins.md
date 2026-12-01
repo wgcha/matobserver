@@ -636,7 +636,8 @@ class RunRecord:                     # MatNexus run 또는 inline run을 Backend
     # (1.7) "curve_source"("original"|"downsampled"|None): 곡선 표본의 원천(api.md §4.5·§4.5.1, testspec.md §5.4).
     #       경고·결과 기록 전용이며 수치 규칙에 쓰이지 않는다. fetched_hash에 넣지 않는다
     # (1.7, 2026-12-02) "curve_fetch"("source"|"curve", inline은 키 없음): MatNexus에서 받은 경로(api.md §4.5.2),
-    #       "source_fallback"({"reason": 오류 코드}, 대체가 없으면 키 없음): `auto`에서 원본을 못 읽고 /curve로 대체한 사유.
+    #       "source_fallback"({"reason": SOURCE_* 코드 | "UPSTREAM_UNAVAILABLE", "cause": ..., ...} — api.md §4.5.2 경고 context와
+#       같은 객체, 대체가 없으면 키 없음): `auto`에서 원본을 못 읽었거나(내용) 못 받아(전송) /curve로 대체한 사유.
     #       둘 다 경고·결과 기록 전용, fetched_hash 밖. /source로 받은 run의 channels는 원본 행 그대로(SI, testspec.md §5.5)
 
 @dataclass(frozen=True)
