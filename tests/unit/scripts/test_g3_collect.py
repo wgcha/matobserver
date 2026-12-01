@@ -287,6 +287,9 @@ def test_external_names_versions_and_files_are_allowlisted():
         assert not g.closed_name(bad), bad
     assert g.safe_version("R16.1.0 MPP d") == "R16.1.0 MPP d" and g.safe_version("R13.1.1 SMP d") == "R13.1.1 SMP d"
     assert g.safe_version("R16 built on licbox9") == "other" and g.safe_version(None) is None
+    # 3차 Verifier N2: 점 없는 R+숫자는 SMP/MPP 가 붙었을 때만, 점 3개(IPv4 꼴)는 버전이 아니다
+    for v, out in (("R740", "other"), ("R10.20.30.40", "other"), ("R16 MPP d", "R16 MPP d"), ("R16.1", "R16.1")):
+        assert g.safe_version(v) == out, v
     assert g.safe_filename("explicit/mo_specimen.k") == "explicit/mo_specimen.k" and g.safe_filename("mes0003") == "mes0003"
     for std in ("d3hsp", "messag", "glstat", "binout", "binout0003", "d3plot", "d3plot12", "d3dump01", "mo_controls.k"):
         assert g.safe_filename(std) == std, std
@@ -317,13 +320,21 @@ def test_probe_logs_counts_and_sanitized_examples():
     (" host R740-01 runs ls-dyna version R13.1.1 smp", {"version": "R13.1.1", "mode": "smp"}),
     (" ls-dyna version R9.3.1 on host R2 double precision", {"version": "R9.3.1", "precision": "double"}),
     (" version unknown on node-07", {}),
+    # 3차 Verifier N2: 점 없는 R+숫자는 Version·Revision·smp/mpp 문맥 뒤에서만, IPv4 꼴(점 3개)은 받지 않는다
+    (" Hostname R740 version", {}),
+    (" addr R10.20.30.40 version", {}),
+    (" version R10.20.30.40", {}),
+    (" LS-DYNA R740 node", {}),
+    (" Revision R16 on host R2", {"version": "R16"}),
+    (" LS-DYNA version: smp R13 build", {"version": "R13", "mode": "smp"}),
+    (" build R16.1 on host R740 (version)", {"version": "R16.1"}),
 ])
 def test_version_line_keeps_only_closed_format_captures(line, cap):
     """2차 Verifier: 버전 줄은 원문을 싣지 않고 닫힌 형식(버전·리비전·smp/mpp·정밀도)만 뽑는다."""
     assert g.version_captures(line) == cap
     p = g.probe_logs({"d3hsp": line + "\n"})["version_line"]
     assert "examples" not in p and p["captures"] == ([cap] if cap else [])
-    for bad in ("cpu-12", "master-3", "node-07", "R740", "R2\"", "host"):
+    for bad in ("cpu-12", "master-3", "node-07", "R740", "R2\"", "host", "R10.20"):
         assert bad not in json.dumps(p), bad
 
 
@@ -409,7 +420,8 @@ def test_validate_report_rejects_values_outside_the_table(patch, kind):
 def test_tool_vocabulary_has_no_example_names():
     """닫힌 어휘(보고서 검증)와 이 도구의 낱말(민감 조각 제외)은 독스트링을 빼고 만든다 — 설명용 예시 이름이
     닫힌 어휘가 되거나, 같은 이름의 실제 환경 조각이 민감 값에서 빠지지 않게."""
-    for name in ("cpu-12", "node-07", "master-3", "acme", "srv01", "kimcs", "hong", "licsrv01", "hanbit", "kc"):
+    for name in ("cpu-12", "node-07", "master-3", "acme", "srv01", "kimcs", "hong", "licsrv01", "hanbit", "kc", "zetacorp",
+                 "r750", "rnd", "zetaplant", "lic7"):
         assert name not in g._closed_tokens() and name not in g._own_words(), name
     assert {"normal", "termination", "bending", "known_value"} <= g._closed_tokens()
 
@@ -470,6 +482,7 @@ def test_judge_all_pass():
 
 @pytest.mark.parametrize("item, cases", [
     ("G3-V", {"bending": _case(solver_version=None)}),
+    ("G3-V", {"bending": _case(solver_version="other")}),                 # 버전 꼴이 아닌 문자열만 잡힘
     ("G3-T1", {"bending": _case(state="error", judge={"verdict": "unknown"})}),
     ("G3-T2", {"error_deck": {"state": "error", "judge": {"verdict": "unknown"}}, "bending": _case()}),
     ("G3-B", {"bending": _case(binout={"required_missing": {"rcforc": ["side"]}})}),
@@ -920,3 +933,173 @@ def test_g3_pytest_bat_never_leaves_an_old_masked_file():
     run = text.index("-m pytest -m lsdyna")
     mask = text.index("--mask-file")
     assert delete < run < mask and "--overwrite" in text[mask:]
+
+
+# ================================================================ 3차 Verifier: 점 표기 가운데 마디·호스트 자리·날짜·버전 꼴·예외
+#: B1 재현 환경: NetBIOS 도메인 + DNS 도메인(가운데 마디가 회사명) + `포트@호스트`(호스트가 버전 꼴)
+B1_ENV = {"USERDOMAIN": "RND", "USERDNSDOMAIN": "RND.ZETACORP.LOCAL", "LSTC_LICENSE_SERVER": "31010@r750"}
+B1_LINES = ["connect to zetacorp refused", "ok ZETACORP build", "connect to r750 refused"]
+#: 드문 꼴: 낱말 중간 ANSI 색 코드, 보이지 않는 문자(U+3164·U+17B4·U+200B), JSON \u 이스케이프
+RARE_LINES = ["build zeta\x1b[31mcorp\x1b[0m done", "ok ZETA\u3164CORP x", "ok zeta\u17b4corp y", "ok r\u200b750 z",
+              'json "\\u007aetacorp" and "\\u0072750" end']
+B1_ABSENT = ("zetacorp", "r750")
+#: N1 날짜·시각(한국어 Windows %DATE%·%TIME% 포함)과 N2 버전 꼴 오인 줄
+DATE_LINES = ["2026-12-02 (수) 10:00:00.12 started", " Date: 2026.12.02  Time: 오후 3:04:05",
+              " started at 2026-12-02T10:00:00+09:00, Wed Dec 02 10:00:00 2026"]
+VERSIONISH_LINES = [" Hostname R740 version", " addr R10.20.30.40 version"]
+
+
+def _set_env(monkeypatch, env):
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+
+
+def test_collect_sensitive_dotted_middle_labels_and_host_positions():
+    """B1: 점 표기 값은 통째로·첫 마디와 3자 이상 마디 모두(일반 접미사 제외), `포트@호스트`의 호스트는 버전 꼴이어도."""
+    vals = {v.lower(): label for label, v in g.collect_sensitive(B1_ENV, probe_machine=False)}
+    assert vals["rnd.zetacorp.local"] == vals["zetacorp"] == vals["rnd"] == "domain"
+    assert vals["r750"] == g.DERIVED and "local" not in vals and "31010" not in vals
+    assert g._pieces("27000@lic7.cae.zetacorp.co.kr") == ["lic7.cae.zetacorp.co.kr", "lic7", "cae", "zetacorp"]
+    assert g._pieces("r750:1055") == ["r750"] and g._pieces("https://r750:8443/api") == ["r750"]
+    assert "r750" not in g._pieces(r"D:\LSDYNA\R16.1.0\v241\r750\x.k")  # 경로 속 버전 꼴은 호스트 자리가 아니면 뺀다(한계)
+
+
+def test_collect_sensitive_whole_values_of_license_server_key_variables():
+    """N4: 이름에 LIC·SERVER·HOST·TOKEN·KEY·SECRET·PASS가 든 환경변수(표준 밖 이름 포함)는 값 전체도 넣는다."""
+    env = {"LSDYNA_LIC": "27000@lic7.cae.zetacorp.co.kr", "SITE_KEY": "zk-9f8e", "LIC_SRV": "r750:1055",
+           "MY_PASS": "hunter2", "X_SERVER_PORT": "31010", "LSTC_LICENSE": "network", "SITE_NAME": "zetaplant",
+           "LIC_HEAD": "31010@head"}
+    vals = {v.lower() for _label, v in g.collect_sensitive(env, probe_machine=False)}
+    assert {"27000@lic7.cae.zetacorp.co.kr", "lic7", "cae", "zetacorp", "zk-9f8e", "r750:1055", "r750", "hunter2",
+            "31010@head"} <= vals
+    # 포트·흔한 낱말·2자 마디는 넣지 않고, 이름이 목록에 없는 변수(SITE_NAME)와 도구 어휘 조각(head)은 한계로 남는다
+    assert not vals & {"31010", "network", "co", "kr", "1055", "27000", "zetaplant", "head"}
+
+
+@pytest.mark.parametrize("raw, norm", [
+    ("zeta\x1b[31mcorp\x1b[0m", "zetacorp"), ("\x1b]0;title\x07ok", "ok"), ("a\x9b1mb", "ab"),
+    ("ZETA\u3164CORP", "ZETACORP"), ("zeta\u17b4corp", "zetacorp"), ("\uffa0kc\u115f\u2800", "kc"), ("k\ufe0fc", "kc"),
+    ("\\u007aeta\\u0063orp", "zetacorp"), ("\\ud83d\\ude00 x", "\U0001f600 x"), ("\\ud800 x", " x"),
+    ("a\\u000ab", "a b"), ("\\u005cu007a", "z"), ("\\u001b[31mred", "red"),
+])
+def test_normalize_text_removes_ansi_invisible_and_unescapes_u(raw, norm):
+    assert g.normalize_text(raw) == norm
+    assert g.normalize_text(norm) == norm
+
+
+@pytest.mark.parametrize("raw", DATE_LINES)
+def test_dates_kept_by_sanitize_line_are_closed_text(raw):
+    """N1: sanitize_line 이 남기는 날짜·시각은 closed_text 도 받는다(로그 줄이 보고서를 막지 않게)."""
+    assert g.sanitize_line(raw) == raw and g.closed_text(raw)
+    assert g.find_leaks([raw], [], strict=True) == []
+
+
+@pytest.mark.parametrize("raw", ["10.1.2.3", "at 10.1.2.3 x", "2026-12-02acme", "acme-2026-12-02", "10:00:00/acme",
+                                 "cpu-12 2026-12-02", "2026-12-02T10:00:00 node-07"])
+def test_closed_text_date_forms_do_not_open_names_or_ipv4(raw):
+    assert not g.closed_text(raw)
+
+
+def test_cli_mask_file_verifier3_inputs(tmp_path, capsys, monkeypatch):
+    """B1 재현(--mask-file 경로): 도메인 가운데 마디·버전 꼴 서버 이름이 낱말로 나와도 남지 않는다. 드문 꼴도."""
+    _set_env(monkeypatch, B1_ENV)
+    root = tmp_path / "g3"
+    src = tmp_path / "raw.txt"
+    raw_lines = B1_LINES + RARE_LINES
+    src.write_text("\n".join(raw_lines) + "\n", encoding="utf-8")
+    m = g.default_masker()
+    for ln in raw_lines:  # 독립 잔류 검사도 원문을 잡는다(줄 모드·보고서 모드)
+        assert g.find_leaks([ln], m.sensitive) and g.find_leaks([ln], m.sensitive, strict=True), ln
+    assert g.main(["--mask-file", str(src), "--out", str(root / "m.txt")], out_root=root) == 0
+    text = (root / "m.txt").read_text(encoding="utf-8")
+    for bad in B1_ABSENT:
+        assert bad not in text.lower(), text
+    lines = text.split("\n")
+    assert lines[:3] == ["connect to <domain> refused", "ok <domain> build", "connect to <redacted> refused"], lines
+    assert lines[3] == "build <domain> done" and "\x1b" not in text and "\u3164" not in text and "\u17b4" not in text
+    assert str(tmp_path) not in capsys.readouterr().out
+
+
+def test_cli_report_with_verifier3_inputs_writes_a_closed_report(tmp_path, capsys, monkeypatch):
+    """B1·N1·N2 재현(보고서 경로): 같은 환경과 로그 줄(날짜·버전 꼴 이름 포함)로 --log-excerpts 실행 → 종료 코드 0,
+    이름은 하나도 없고 날짜는 그대로, 버전 캡처에 R740·IPv4 꼴이 없다."""
+    _set_env(monkeypatch, B1_ENV)
+    root = tmp_path / "g3"
+    cfg = _wrapped_fake_cfg(tmp_path, B1_LINES + RARE_LINES + DATE_LINES + VERSIONISH_LINES, {}, {"MO_NCPU": "{ncpu}"})
+    rc = g.main(["--config", str(cfg), "--only", "error,bending", "--log-excerpts", "--keep-workdir",
+                 "--out", str(root / "r.json")], out_root=root)
+    printed = capsys.readouterr().out
+    assert rc == 0, printed
+    text = (root / "r.json").read_text(encoding="utf-8")
+    for bad in B1_ABSENT + ("r740", "10.20.30", "\\u00", "\x1b"):
+        assert bad not in text.lower(), bad
+        assert bad not in printed.lower(), bad
+    rep = json.loads(text)
+    assert g.validate_report(rep) == [] and _table_violations(rep) == [] and rep["masking"]["leak_check"] == []
+    head = rep["cases"]["bending"]["logs"]["d3hsp"]["head"]
+    for ln in DATE_LINES:
+        assert ln in head, head
+    caps = [c for case in rep["cases"].values() for c in case["log_probes"]["version_line"]["captures"]]
+    assert caps and {c.get("version") for c in caps} <= {None, "R13.1.1"}, caps
+
+
+def test_cli_without_lsdyna_exits_zero_with_verifier3_environment(tmp_path, capsys, monkeypatch):
+    """민감 값이 늘어도(B1·N4 환경) LS-DYNA 없는 PC에서는 "LS-DYNA 없음" 보고 후 종료 코드 0."""
+    _set_env(monkeypatch, {**B1_ENV, "LSDYNA_LIC": "27000@lic7.cae.zetacorp.co.kr", "SITE_KEY": "zk-9f8e"})
+    monkeypatch.delenv("MATOBSERVER_CONFIG", raising=False)
+    cfg = tmp_path / "empty.yaml"
+    cfg.write_text("{}\n", encoding="utf-8")
+    root = tmp_path / "g3"
+    assert g.main(["--config", str(cfg), "--out", str(root / "r.json")], out_root=root) == 0
+    assert "LS-DYNA not available (LS-DYNA 없음)" in capsys.readouterr().out
+    rep = json.loads((root / "r.json").read_text(encoding="utf-8"))
+    assert rep["lsdyna"]["available"] is False and rep["masking"]["leak_check"] == []
+
+
+def test_cli_unexpected_exception_shows_kind_and_stage_only(tmp_path, capsys, monkeypatch):
+    """N3: 처리되지 않은 예외(실행 폴더 권한 오류)는 트레이스백·경로 없이 예외 종류와 단계 이름만, 종료 코드 1."""
+    secret = tmp_path / "zetacorp_dept" / "work"
+
+    def denied(_work_root):
+        raise PermissionError(13, "Access is denied", str(secret))
+
+    monkeypatch.setattr(g, "prepare_workdir", denied)
+    root = tmp_path / "g3"
+    rc = g.main(["--config", str(_fake_cfg_file(tmp_path)), "--out", str(root / "r.json")], out_root=root)
+    cap = capsys.readouterr()
+    shown = cap.out + cap.err
+    assert rc == 1 and "FAILED: unexpected PermissionError during stage 'collect'" in cap.out
+    assert "zetacorp" not in shown and str(tmp_path) not in shown and "Traceback" not in shown
+    assert not (root / "r.json").exists()
+
+
+@pytest.mark.parametrize("exc", [OSError(5, "I/O error", "C:/Users/kc/zetacorp/raw.txt"), KeyboardInterrupt()])
+def test_cli_mask_file_unexpected_exception_exits_1(tmp_path, capsys, monkeypatch, exc):
+    def boom(_text, _masker):
+        raise exc
+
+    monkeypatch.setattr(g, "mask_text_checked", boom)
+    root = tmp_path / "g3"
+    src = tmp_path / "raw.txt"
+    src.write_text("ok\n", encoding="utf-8")
+    rc = g.main(["--mask-file", str(src), "--out", str(root / "m.txt")], out_root=root)
+    out = capsys.readouterr().out
+    assert rc == 1 and f"unexpected {type(exc).__name__} during stage 'mask'" in out
+    assert "zetacorp" not in out and "kc" not in out and str(tmp_path) not in out and not (root / "m.txt").exists()
+
+
+def test_cli_unexpected_error_while_writing_removes_the_partial_file(tmp_path, capsys, monkeypatch):
+    root = tmp_path / "g3"
+    src = tmp_path / "raw.txt"
+    src.write_text("ok\n", encoding="utf-8")
+    orig = Path.write_text
+
+    def half_written(self, *a, **k):
+        orig(self, "partial", encoding="utf-8")
+        raise OSError(28, "No space left on device", str(self))
+
+    monkeypatch.setattr(Path, "write_text", half_written)
+    rc = g.main(["--mask-file", str(src), "--out", str(root / "m.txt")], out_root=root)
+    out = capsys.readouterr().out
+    assert rc == 1 and "during stage 'write'" in out and str(tmp_path) not in out
+    assert not (root / "m.txt").exists()

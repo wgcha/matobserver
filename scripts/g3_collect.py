@@ -127,10 +127,11 @@ _DT_ZONE = r"(?:Z|[+-]\d{2}(?::?\d{2})?)?"
 _DATE_TIME = re.compile(rf"{_DT_DATE}(?:[T_]{_DT_TIME}{_DT_ZONE})?|{_DT_TIME}{_DT_ZONE}", re.ASCII)
 #: 문장 속 날짜·시각(앞뒤가 영숫자에 붙지 않은 것) — `closed_text`가 토큰으로 나누기 전에 지운다
 _DATE_TIME_IN_TEXT = re.compile(rf"(?<![0-9A-Za-z.:/-])(?:{_DATE_TIME.pattern})(?![0-9A-Za-z]|[-/.:]\d)", re.ASCII)
-_VERSION_TOKEN = re.compile(r"R\d+(?:\.\d+){0,3}", re.ASCII)
-#: 로그 줄에서 남기는 버전 토큰: 점이 하나 이상 있는 꼴만(`R2` 같은 짧은 토큰은 이름일 수 있다)
-_LOG_VERSION_TOKEN = re.compile(r"R\d+(?:\.\d+){1,3}", re.ASCII)
-_REVISION = re.compile(r"R\d+(?:\.\d+){0,3}-\d+-g[0-9a-f]{6,12}", re.ASCII)
+#: LS-DYNA 버전 꼴은 점 0–2개(R16, R16.1, R16.1.0). 점 3개(`R10.20.30.40`, IPv4 꼴)는 버전으로 보지 않는다
+_VERSION_TOKEN = re.compile(r"R\d+(?:\.\d+){0,2}", re.ASCII)
+#: 로그 줄에서 남기는 버전 토큰: 점이 1–2개 있는 꼴만(`R2`·`R740` 같은 점 없는 토큰은 이름일 수 있다)
+_LOG_VERSION_TOKEN = re.compile(r"R\d+(?:\.\d+){1,2}", re.ASCII)
+_REVISION = re.compile(r"R\d+(?:\.\d+){0,2}-\d+-g[0-9a-f]{6,12}", re.ASCII)
 _DOTNUM = re.compile(r"\d+(?:\.\d+){0,2}", re.ASCII)
 _ISO = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", re.ASCII)
 #: 이 도구가 쓰는 자리표시(고정 목록). `<module>`·`<kimcs>`처럼 꺾쇠에 든 다른 낱말은 자리표시로 보지 않는다
@@ -234,7 +235,7 @@ _SAFE_FILE_EXACT = frozenset("""main.k contact.k jig.k controls_implicit.k contr
 _SAFE_FILE_NUMBERED = re.compile(r"(?:mes\d{4}|scr\d{4}|(?:binout|d3plot|d3dump|d3full|runrsf|d3thdt|d3drlf|d3part|"
                                  r"intfor|d3eigv|d3mode)\d{0,4})")
 _OTHER_FILE = re.compile(r"<other>(?:\.(?:%s))?" % "|".join(sorted(FILE_EXTS)))
-_VERSION_FULL = re.compile(r"R\d+(?:\.\d+){0,3}(?: (?:SMP|MPP))?(?: [sd])?", re.ASCII)
+_VERSION_FULL = re.compile(r"R\d+(?:\.\d+){0,2}(?: (?:SMP|MPP))?(?: [sd])?", re.ASCII)
 _OS_RX = re.compile(r"(?:Windows|Linux|Darwin|other)(?: \d+(?:\.\d+){0,2})?", re.ASCII)
 _HEX12 = re.compile(r"[0-9a-f]{12}")
 _V_SPLIT = re.compile(r"[\s\"'()\[\]{},;:=|*<>/!?#]+")
@@ -268,11 +269,17 @@ def is_safe_filename(name: str) -> bool:
     return bool(_OTHER_FILE.fullmatch(name)) or safe_filename(name) == name
 
 
+def version_form(s: str) -> bool:
+    """`R16.1.0 MPP d` 꼴인가. 점 없는 `R740`은 SMP/MPP 가 붙었을 때만(설정 `version_pattern`이 `Hostname R740` 같은
+    호스트 이름을 잡은 경우를 버전으로 싣지 않게)."""
+    return bool(_VERSION_FULL.fullmatch(s)) and ("." in s.split(" ")[0] or " SMP" in s or " MPP" in s)
+
+
 def safe_version(v: Any) -> str | None:
-    """버전 문자열: `R16.1.0 MPP d` 꼴만 그대로 싣는다."""
+    """버전 문자열: `version_form` 꼴만 그대로 싣고 나머지는 `other`."""
     if not v:
         return None
-    return str(v) if _VERSION_FULL.fullmatch(str(v)) else "other"
+    return str(v) if version_form(str(v)) else "other"
 
 
 def pkg_version(v: Any) -> str | None:
@@ -379,14 +386,14 @@ FIELD_RULES: tuple[tuple[str, Callable[[str], bool]], ...] = (
     ("config/solver.lsdyna.precision", _in({"single", "double", "other"})),
     ("config/solver.keep_d3plot", _in({"all", "best", "none", "other"})),
     ("config/solver.keep_all_files", _in({"other"})),
-    ("lsdyna/reason", _in(REASONS)), ("lsdyna/version", lambda s: s == "other" or bool(_VERSION_FULL.fullmatch(s))),
+    ("lsdyna/reason", _in(REASONS)), ("lsdyna/version", lambda s: s == "other" or version_form(s)),
     ("cases/*/describe", closed_text), ("cases/*/state", _in(STATES)), ("cases/*/mode_used", _in(MODES)),
-    ("cases/*/solver_version", lambda s: s == "other" or bool(_VERSION_FULL.fullmatch(s))),
+    ("cases/*/solver_version", lambda s: s == "other" or version_form(s)),
     ("cases/*/warning_codes/#", lambda s: s == "other" or s in error_codes()),
     ("cases/*/exception", _in(EXC_NAMES)), ("cases/*/skipped", _in(STOP_REASONS)),
     ("cases/*/started_utc", _rx(_ISO)), ("cases/*/ended_utc", _rx(_ISO)),
     ("cases/*/*judge/verdict", _in(VERDICTS)),
-    ("cases/*/*judge/version", lambda s: s == "other" or bool(_VERSION_FULL.fullmatch(s))),
+    ("cases/*/*judge/version", lambda s: s == "other" or version_form(s)),
     ("cases/*/*log_probes/*/examples/#", closed_text),
     ("cases/*/*log_probes/*/forms/#", _term_form),
     ("cases/*/*log_probes/version_line/captures/#/version", _rx(_VERSION_TOKEN)),
@@ -1730,8 +1737,11 @@ def judge_report(report: Mapping[str, Any]) -> list[dict[str, str]]:
         add("G3-0", "LS-DYNA available", "info", str((report.get("lsdyna") or {}).get("reason") or "not available"))
         return items
     versions = sorted({str(v.get("solver_version")) for v in cases.values() if v.get("solver_version")})
-    add("G3-V", "version string matched by solver.lsdyna.version_pattern", "pass" if versions else "fail",
-        ", ".join(versions) or "no version found in d3hsp/messag - check the d3hsp head in logs and fix version_pattern")
+    add("G3-V", "version string matched by solver.lsdyna.version_pattern",
+        "pass" if any(v != "other" for v in versions) else "fail",
+        ("other: the matched text is not in the R16.1.0 form - check log_probes.version_line.captures and fix "
+         "version_pattern" if versions == ["other"] else ", ".join(versions))
+        or "no version found in d3hsp/messag - check the d3hsp head in logs and fix version_pattern")
     normal = [k for k, v in structural.items() if (v.get("judge") or {}).get("verdict") == "normal"]
     add("G3-T1", "normal termination phrase matched", "pass" if normal else "fail",
         f"cases with normal verdict: {normal or 'none'}")

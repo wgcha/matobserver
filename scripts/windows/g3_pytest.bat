@@ -7,7 +7,8 @@ rem Extra arguments are passed to pytest, e.g. -k s16.
 rem ASCII only: the console code page may be cp949. activate.bat is not used.
 rem No path is echoed inside a ( ) block: a folder name with ( ) would break the block.
 rem The previous masked copy is deleted first, so a failed run never leaves an old file to post by mistake.
-rem Exit codes: pytest exit code (0 all passed, 1 failures, 5 nothing ran), 3 masking failed, 32 .venv missing.
+rem Exit codes: pytest exit code (0 all passed, 1 failures, 5 nothing ran), 3 masking failed (the masking step
+rem exited with 1 unexpected error, 2 bad arguments or 3 residue found), 32 .venv missing.
 setlocal EnableExtensions
 set "MO_RC=0"
 pushd "%~dp0..\.." || (

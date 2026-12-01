@@ -5,7 +5,8 @@ rem JSON report to data\g3\g3_report_<UTC>.json. Arguments are passed through, e
 rem --timeout 600, --label no-license, --mask WORD, --log-excerpts.
 rem ASCII only: the console code page may be cp949. activate.bat is not used.
 rem No path is echoed inside a ( ) block: a folder name with ( ) would break the block.
-rem Exit codes: 0 report written (also when LS-DYNA is not configured), 2 bad arguments or config,
+rem Exit codes: 0 report written (also when LS-DYNA is not configured), 1 unexpected error (only the
+rem exception kind and the stage are shown; a half-written output file is deleted), 2 bad arguments or config,
 rem 3 the pre-write check stopped the report (nothing written; the screen lists fields and kinds,
 rem never values), 32 .venv missing.
 setlocal EnableExtensions
