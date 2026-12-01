@@ -111,7 +111,7 @@ Assert-That (Test-Path $cfg) 'config file written'
 Assert-That ((Test-Path (Join-Path $r1 'secrets\service.token')) -and (Test-Path (Join-Path $r1 'secrets\admin.token'))) 'token files written'
 Assert-That (Test-Path $db) 'jobstore.sqlite created by db migrate'
 $info = Get-Content -LiteralPath (Join-Path $r1 'install.json') -Raw | ConvertFrom-Json
-Assert-That ($info.contract_schema_version -eq '1.5' -and $info.scheduled -eq $false -and $info.layout -eq 'venv') 'install.json content'
+Assert-That ($info.contract_schema_version -eq '1.6' -and $info.scheduled -eq $false -and $info.layout -eq 'venv') 'install.json content'
 $cfgText = Get-Content -LiteralPath $cfg -Raw
 Assert-That (($cfgText -notmatch 'service\.token') -and ($cfgText -match 'sha256')) 'config holds token hashes only'
 
