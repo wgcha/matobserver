@@ -44,6 +44,7 @@ REPO = Path(__file__).resolve().parents[1]
 DEFAULT_OUT_DIR = Path("data") / "g3"  # /data/ 는 .gitignore 대상
 LOG_HEAD_LINES = 45
 LOG_TAIL_LINES = 60
+ERROR_DECK_TIMEOUT_S = 300.0  # 오류 덱 케이스의 기본 시간 상한(--timeout 을 주면 그 값)
 STARTUP_DELAY_WARN_S = 120.0  # 첫 로그가 이보다 늦게 생기면 라이선스 대기열 의심(G3-L)
 #: 공칭 Ω1(탄성 구간) 비율 — 엔진 출력 간격 규칙을 흉내 내는 「조밀」 압축 케이스용 (설계 검토 H3: 압축 1–5%)
 DENSE_ELASTIC_FRACTION = 0.03
@@ -357,12 +358,11 @@ def binout_inventory(rundir: Path) -> dict[str, Any]:
             if shape is not None:
                 info = {"shape": list(shape), "dtype": str(getattr(v, "dtype", ""))}
                 try:
-                    if n in ("ids", "side", "cycle") or "ids" in n:
-                        flat = v.reshape(-1)
-                        info["values"] = [int(x) for x in flat[:16]] if n != "cycle" else None
-                        if n == "cycle" and flat.size:
-                            info["first"], info["last"] = int(flat[0]), int(flat[-1])
-                        info.pop("values") if info.get("values") is None else None
+                    flat = v.reshape(-1)
+                    if n == "cycle" and flat.size:
+                        info["first"], info["last"] = int(flat[0]), int(flat[-1])
+                    elif n == "side" or "ids" in n:
+                        info["values"] = [int(x) for x in flat[:16]]
                 except Exception:  # noqa: BLE001
                     pass
             entry[n] = info
@@ -815,9 +815,7 @@ def collect(cfg: Any, work_root: Path, *, only: Sequence[str] | None = None, den
     adapter = LsDynaAdapter({"config": cfg})
     ncpu = int(ncpu or cfg.get("solver.lsdyna.ncpu"))
     timeout = float(timeout_s if timeout_s else min(float(cfg.get("solver.run_timeout_s")), 1800.0))
-    if work_root.exists():
-        shutil.rmtree(work_root, ignore_errors=True)
-    work_root.mkdir(parents=True, exist_ok=True)
+    prepare_workdir(work_root)
     specs = build_cases(ss, cfg, work_root, only, dense)
     stop_reason = None
     if error_deck and (not only or "error" in only or "error_deck" in only):
@@ -827,10 +825,12 @@ def collect(cfg: Any, work_root: Path, *, only: Sequence[str] | None = None, den
         if stop_reason:
             report["cases"][name] = {"skipped": stop_reason}
             continue
-        progress(f"running case '{name}' (timeout {timeout:g} s) ...")
+        # 오류 덱은 몇 초면 끝나야 한다: 상한을 짧게 두어 라이선스 대기·기동 멈춤을 먼저 드러낸다
+        limit = min(timeout, ERROR_DECK_TIMEOUT_S) if spec.get("error") and not timeout_s else timeout
+        progress(f"running case '{name}' (timeout {limit:g} s) ...")
         try:
             if spec.get("error"):
-                rec = run_error_deck(adapter, work_root, ncpu, timeout, log_excerpts)
+                rec = run_error_deck(adapter, work_root, ncpu, limit, log_excerpts)
             else:
                 rec = run_structural_case(adapter, spec, work_root, ncpu, timeout, log_excerpts)
         except Exception as e:  # noqa: BLE001 - 한 케이스의 실패가 수집 전체를 막지 않게
@@ -842,6 +842,8 @@ def collect(cfg: Any, work_root: Path, *, only: Sequence[str] | None = None, den
         progress(f"  -> state={rec.get('state', rec.get('exception'))}, elapsed={rec.get('elapsed_s')} s")
         if rec.get("state") == "license_timeout":
             stop_reason = "license not available in the previous case"
+        elif spec.get("error") and rec.get("state") == "timeout":
+            stop_reason = "the error deck did not finish in time (license queue or batch start problem?)"
     report["lsdyna"]["version"] = next((v.get("solver_version") for v in report["cases"].values()
                                         if v.get("solver_version")), None)
     report["disk"]["work"] = disk_free(work_root)
@@ -849,6 +851,23 @@ def collect(cfg: Any, work_root: Path, *, only: Sequence[str] | None = None, den
     report["ended_utc"] = utc_now()
     report["judgement"] = judge_report(report)
     return report
+
+
+WORK_MARKER = ".matobserver_g3_work"
+
+
+class WorkdirNotOwned(RuntimeError):
+    """지우면 안 되는 폴더를 실행 폴더로 지정했다."""
+
+
+def prepare_workdir(work_root: Path) -> None:
+    """실행 폴더를 비운다. 이 도구가 만든 폴더(표식 파일 있음)나 빈 폴더만 지운다."""
+    if work_root.exists():
+        if not work_root.is_dir() or (any(work_root.iterdir()) and not (work_root / WORK_MARKER).is_file()):
+            raise WorkdirNotOwned("the run folder exists and was not created by this tool; choose another --workdir")
+        shutil.rmtree(work_root, ignore_errors=True)
+    work_root.mkdir(parents=True, exist_ok=True)
+    (work_root / WORK_MARKER).write_text("created by scripts/g3_collect.py; safe to delete\n", encoding="ascii")
 
 
 def finalize(report: Mapping[str, Any], masker: Masker) -> tuple[str, list[str]]:
@@ -926,8 +945,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     only = [s.strip() for s in args.only.split(",") if s.strip()] if args.only else None
 
     _say(f"matobserver G3 collect - started {utc_now()}")
-    report = collect(cfg, work, only=only, dense=not args.skip_dense, timeout_s=args.timeout, ncpu=args.ncpu,
-                     log_excerpts=not args.no_log_excerpts, label=args.label, progress=_say)
+    try:
+        report = collect(cfg, work, only=only, dense=not args.skip_dense, timeout_s=args.timeout, ncpu=args.ncpu,
+                         log_excerpts=not args.no_log_excerpts, label=args.label, progress=_say)
+    except WorkdirNotOwned as e:
+        _say(f"FAILED: {e}")
+        return 2
     text, leaks = finalize(report, masker)
     if leaks:
         _say(f"FAILED: sensitive strings remain after masking ({', '.join(leaks)}); report NOT written. "

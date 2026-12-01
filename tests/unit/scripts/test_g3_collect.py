@@ -302,3 +302,41 @@ def test_windows_wrappers_are_ascii_and_use_clone_venv(name):
     text = raw.decode("ascii")
     assert r".venv\Scripts\python.exe" in text and r"scripts\g3_collect.py" in text and "MATOBSERVER_NO_PAUSE" in text
     assert "activate" not in text.replace("activate.bat is not used", "")
+
+
+# ---------------------------------------------------------------- 실행 폴더 보호·오류 덱 시간 상한
+def test_workdir_is_wiped_only_when_owned_or_empty(tmp_path, capsys):
+    own = tmp_path / "own"
+    g.prepare_workdir(own)
+    (own / "old.bin").write_bytes(b"x")
+    g.prepare_workdir(own)  # 표식이 있으면 비운다
+    assert sorted(p.name for p in own.iterdir()) == [g.WORK_MARKER]
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    g.prepare_workdir(empty)
+    assert (empty / g.WORK_MARKER).is_file()
+    foreign = tmp_path / "foreign"
+    foreign.mkdir()
+    (foreign / "thesis.docx").write_bytes(b"keep")
+    with pytest.raises(g.WorkdirNotOwned):
+        g.prepare_workdir(foreign)
+    assert (foreign / "thesis.docx").read_bytes() == b"keep"
+    ss = g.load_support()
+    cfg = tmp_path / "c.yaml"
+    cfg.write_text("solver:\n  lsdyna:\n    script: '" + ss.FAKE_SCRIPT.as_posix() + "'\n    batch_command: ['"
+                   + Path(sys.executable).as_posix() + "', '{script}', 'i={main}']\n", encoding="utf-8")
+    assert g.main(["--config", str(cfg), "--workdir", str(foreign), "--out", str(tmp_path / "r.json")]) == 2
+    assert "FAILED" in capsys.readouterr().out and not (tmp_path / "r.json").exists()
+    assert (foreign / "thesis.docx").is_file()
+
+
+def test_error_deck_timeout_stops_remaining_cases(tmp_path, monkeypatch):
+    """오류 덱이 시간 안에 끝나지 않으면(라이선스 대기열 모사) 뒤 케이스를 돌리지 않고 G3-L 을 실패로 남긴다."""
+    ss = g.load_support()
+    monkeypatch.setattr(g, "run_error_deck", lambda *a, **k: {"state": "timeout", "elapsed_s": 300.0, "license_waits": 0,
+                                                              "judge": {"verdict": "unknown"}, "first_file_s": {}})
+    raw = g.collect(ss.fake_config(), tmp_path / "work", dense=False)
+    assert raw["cases"]["error_deck"]["state"] == "timeout"
+    assert "skipped" in raw["cases"]["bending"] and "skipped" in raw["cases"]["compression"]
+    st = {i["id"]: i["status"] for i in raw["judgement"]}
+    assert st["G3-L"] == "fail" and st["G3-T2"] == "fail"

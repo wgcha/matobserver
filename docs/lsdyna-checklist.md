@@ -51,12 +51,13 @@ MPP 결과는 분할 수에 따라 미세하게 달라지므로 한 잡 안에�
 | --- | --- |
 | `--skip-dense` | 조밀 간격 압축 케이스(가장 오래 걸림)를 뺀다 |
 | `--only bending` / `compression` / `compression_dense` / `error` | 일부 케이스만 (쉼표로 여러 개) |
-| `--timeout 600` | 케이스당 시간 상한(초). 기본 = min(`solver.run_timeout_s`, 1800) |
+| `--timeout 600` | 케이스당 시간 상한(초). 기본 = min(`solver.run_timeout_s`, 1800), 오류 덱은 300 |
 | `--ncpu 2` | 코어 수(기본 `solver.lsdyna.ncpu`) |
 | `--label 문구` | 보고서에 남길 메모(예: `no-license`) |
 | `--mask 단어` | 추가로 가릴 단어(회사명·과제명 등). 여러 번 지정 가능, 환경변수 `MATOBSERVER_G3_MASK`(쉼표 구분)도 됨 |
 | `--no-log-excerpts` | d3hsp·messag 발췌(앞 45줄·끝 60줄)를 넣지 않는다 |
 | `--keep-workdir` | 실행 폴더 `data\g3\work`를 지우지 않는다(기본: 전 항목 통과 시 삭제, 실패 시 보존) |
+| `--workdir 폴더` | 실행 폴더 변경. 시작할 때 비우므로, 이 도구가 만든 폴더나 빈 폴더만 받는다 |
 
 선택 — 라이선스가 없는 상태 관찰(§5 G3-L): 라이선스를 쓸 수 없는 상태에서 아래를 한 번 실행한다. 오류 덱 1회만 돌려 로그 문구와 대기 시간을 남긴다.
 
@@ -115,6 +116,7 @@ GitHub 이슈 댓글에 아래를 붙인다. 게시 전에 한 번 훑어본다.
 | 종료 코드 2 | 설정 파일 없음·YAML 오류·인자 오류 | 메시지대로 수정 |
 | 종료 코드 3 (마스킹 후 민감 문자열 남음) | 보고서를 쓰지 않음 | `--mask 단어` 추가 또는 `--no-log-excerpts`로 재실행 |
 | 케이스 `state=timeout` | 케이스 상한 초과 | `--timeout`을 늘리거나 `--skip-dense`. 경과 시간·`first_file_s`를 그대로 게시 |
+| `error_deck`이 `state=timeout`, 뒤 케이스 `skipped` | 몇 초면 끝날 덱이 300초 안에 끝나지 않음 — 라이선스 대기열이거나 배치 기동이 멈춤 | 보고서 게시(`first_file_s`·`logs` 확인용). 라이선스 상태 확인 후 재실행 |
 | 케이스 `state=license_timeout`, 뒤 케이스 `skipped` | 라이선스를 받지 못함 | 라이선스 상태 확인 후 재실행. 보고서는 게시(문구 확인용) |
 | G3-V FAIL | 버전 문구가 정규식과 다름 | 게시 → `version_pattern` 수정안 회신(설정만) |
 | G3-T1 FAIL | 정상 종료 문구 불일치, 또는 정상 문구가 있는데 배치 종료 코드 ≠ 0 | 게시 → `termination_patterns` 또는 배치 스크립트 종료 코드 처리 회신 |
