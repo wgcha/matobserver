@@ -488,7 +488,8 @@ def test_state_roundtrip_during_frozen_reprobe_is_deterministic():
 
 
 def test_yaml_defaults_match_code_defaults_and_engine_key():
-    """`fd_step_max_unit`·`fallback_key` 배포 기본값(optim.yaml)은 코드 기본값과 같고, 폴백 키는 엔진과 한 상수를 쓴다."""
+    """`fd_step_max_unit`·`fallback_key`·`frozen_max_stalls` 배포 기본값(optim.yaml)은 코드 기본값과 같고, 폴백 키는 엔진과
+    한 상수를 쓴다."""
     from pathlib import Path
 
     import yaml
@@ -503,6 +504,7 @@ def test_yaml_defaults_match_code_defaults_and_engine_key():
     assert dflt["fd_step_max_unit"] == code.h_max == 0.25
     assert dflt["fallback_key"] == code.fallback_key == FALLBACK_KEY == FALLBACK_COMPONENT_KEY
     assert dflt["fd_step_min_phys_rel"] == code.h_min_phys and dflt["fd_step_rel"] == code.h
+    assert dflt["frozen_max_stalls"] == code.frozen_max_stalls == 8
 
 
 # ---------------------------------------------------------------- 4. 폴백 영역 안 최적점 도달 (설계 검토 J1)

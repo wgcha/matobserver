@@ -27,6 +27,8 @@ plugins:
       fd_step_max_unit: 0.25
       # 폴백 평가 표시 키 — 엔진이 EvalOutcome.components에 싣는 키(core.types.FALLBACK_COMPONENT_KEY)와 같아야 한다
       fallback_key: fallback_used
+      # 고정 열(양쪽 차분점이 모두 오염된 변수)이 풀리지 않은 채 이어진 정체 허용 횟수. 넘으면 사유 frozen으로 단계 종료
+      frozen_max_stalls: 8
   - type: optimizer
     name: random
     class: "matobserver.optimizers.random_search:RandomSearch"

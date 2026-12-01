@@ -278,6 +278,39 @@ def test_log_text_hides_unc_forward_long_names_and_unicode_spaces(raw, expect):
     assert log_text(raw) == expect
 
 
+# ---------------------------------------------------------------- (J) 경로 가림: 꺾쇠·확장자 없는 마지막 요소·두 경로 사이 문구·앞 글자
+@pytest.mark.parametrize("raw, expect", [
+    # 꺾쇠로 싼 경로(공백 포함 가능): 꺾쇠까지 통째로
+    ("open </data/x/y.k> failed", "open <path> failed"),
+    (r"open <C:\Users\Wan Gi Cha\x.k> failed", "open <path> failed"),
+    ("open </data/my dir/x.k>", "open <path>"),
+    ("open </data/x/y.k", "open <<path>"),  # 닫는 꺾쇠가 없어도 경로는 가린다
+    ("redirect >/tmp/x/log", "redirect ><path>"),
+    # 공백 든 마지막 요소 뒤에 구분자가 없음(확장자 없는 폴더·사용자 이름): 뒤따르는 일반 단어까지
+    (r"home C:\Users\Wan Gi Cha", "home <path>"),
+    (r"home C:\Users\Wan Gi Cha: access denied", "home <path>: access denied"),
+    (r"home C:\Users\Wan Gi Cha (code 5)", "home <path> (code 5)"),
+    (r"home C:\Users\Wan Gi Cha, retrying", "home <path>, retrying"),
+    (r"home=\\srv\share\Wan Gi Cha; next", "home=<path>; next"),
+    ("home /home/Wan Gi Cha", "home <path>"),
+    ("home C:\\Users\\차 완기", "home <path>"),
+    # 두 경로 사이 문구는 남는다(새 절대 경로로 시작하는 토큰은 앞 경로에 잇지 않는다)
+    (r"open C:\a\b.k because the license server at C:\c.lic is down",
+     "open <path> because the license server at <path> is down"),
+    (r"open C:\a\b.k because the server at D:/c.lic is down", "open <path> because the server at <path> is down"),
+    (r"open \\srv\a\b.k because the server at \\srv\c.lic is down", "open <path> because the server at <path> is down"),
+    ("open /a/b.k because the server at /c/d.lic is down", "open <path> because the server at <path> is down"),
+    (r"copy C:\a\b.k /data/x/y.k", "copy <path> <path>"),
+    # 드라이브 문자는 단어 중간에서 시작하지 않는다(앞 글자를 먹지 않는다)
+    ("err:/x", "err:/x"),
+    ("err:/data/x/y.k", "err:<path>"),
+    (r"err:C:\x\y.k", "err:<path>"),
+    (r"bar:\x not a path", r"bar:\x not a path"),
+])
+def test_log_text_angle_brackets_bare_last_element_and_word_boundaries(raw, expect):
+    assert log_text(raw) == expect
+
+
 _LONG = {
     "win_words": lambda n: "C:\\x" + " word" * n,
     "posix_words": lambda n: "/a/b" + " word" * n,
@@ -291,6 +324,17 @@ _LONG = {
     "slash_token": lambda n: "/x/y a/" + "b" * n,
     "slashes": lambda n: "/" * n,
     "drives": lambda n: "C:\\" * n,
+    # (J) 꺾쇠·확장자 없는 꼬리·새 경로 앞 멈춤·단어 중간 드라이브 문자
+    "win_tail_then_path": lambda n: "C:\\x" + " a" * n + " C:\\y.k",
+    "win_ext_words_then_path": lambda n: "C:\\x.k" + " a" * n + " C:\\y.k",
+    "angle_unclosed_win": lambda n: "<C:\\" + "x " * n,
+    "angle_unclosed_posix": lambda n: "</a/" + "x " * n,
+    "angle_many": lambda n: "</a/b>" * n,
+    "angle_lt_many": lambda n: "<" * n + "/a/b",
+    "err_colon": lambda n: "err:" * n + "/x",
+    "posix_tail_paren": lambda n: "/x/y" + " a" * n + " (b",
+    "tail_colon_words": lambda n: "C:\\x" + " a:" * n,
+    "drive_letters_words": lambda n: "C:\\x" + " a C" * n + ":\\",
 }
 
 
