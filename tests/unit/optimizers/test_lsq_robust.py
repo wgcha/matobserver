@@ -9,6 +9,7 @@ import json
 import math
 
 import numpy as np
+import pytest
 
 from matobserver.core.types import EvalOutcome, ParamSpace, ParamSpec
 from matobserver.optimizers.lsq import LeastSquares
@@ -164,13 +165,18 @@ def test_both_sides_penalized_freezes_variable_for_that_iteration():
     assert [oc.penalized for _, oc in log[:4]] == [False, False, True, True]
     assert o._model["frozen"] == [1] and not np.any(_columns(o)[:, 1])
     assert log[4][0]["d"] == d_init and log[4][0]["E"] > 5e8  # 시험점은 d 고정, E 만 이동
-    _drive(o, fn)
+    log += _drive(o, fn)
     t, _ = o.best()
     assert o.suggest_stop().stop and t["d"] == d_init
     # d 고정 조건의 최적 E: min ‖(E/E0−1)G + (d−D0)/1e7·G²‖
     e_opt = E0 * (1.0 - (d_init - D0) / 1e7 * float(G**2 @ G) / float(G @ G))
     assert abs(t["E"] / e_opt - 1) < 1e-4
     assert o._robust["frozen_columns"] >= 1 and o._robust["scalar_fallbacks"] == 0
+    # 고정이 끝내 풀리지 않음 → 수렴이 아니라 별도 사유(frozen)로 끝난다. 정체마다 d 만 줄인 간격으로 다시 잰다(E 열 재사용)
+    assert o._stop_reason == "frozen" and o.suggest_stop().reason == "exhausted"
+    assert o._robust["frozen_stalls"] == o.frozen_max_stalls + 1 and len(log) < 120
+    probes = [abs(th["d"] - d_init) for th, oc in log if oc.penalized]
+    assert probes[-1] == pytest.approx(probes[0] / 16, rel=1e-6) and all(b <= a * (1 + 1e-9) for a, b in zip(probes, probes[1:]))
 
 
 def test_no_usable_column_switches_to_scalar_mode_explicitly():
@@ -183,8 +189,9 @@ def test_no_usable_column_switches_to_scalar_mode_explicitly():
     o = LeastSquares({})
     o.setup(SP_WIDE, 0, [c0])
     log = _drive(o, fn, n_max=5)  # 중심 + 스텐실 2 + 반대 방향 2
-    assert o._mode == "scalar" and o._robust == {"retries": 2, "frozen_columns": 0, "scalar_fallbacks": 1,
-                                                 "rejected_trials": 0}
+    assert o._mode == "scalar" and o._robust == {"retries": 2, "frozen_columns": 0, "frozen_stalls": 0,
+                                                 "scalar_fallbacks": 1, "rejected_trials": 0,
+                                                 "fallback_center_iterations": 0}
     log += _drive(o, fn)
     assert o.suggest_stop().stop and len(log) < 40
     assert o._center["u"] == [float(v) for v in o.codec.to_unit(c0)] and not o._center["bad"]
@@ -211,13 +218,14 @@ def test_explicit_fallback_evaluation_is_not_mixed_into_jacobian():
     _drive(o, fn)
     assert abs(o.best()[0]["E"] / E0 - 1) < 1e-4
 
-    # 키 이름은 옵션 `fallback_key`
+    # 키 이름은 옵션 `fallback_key`. 폴백 중심 자체는 오염이 아니다(벌점일 때만) → 잔차 모드 유지, 폴백 반복으로 센다
     o2 = LeastSquares({"fallback_key": "fb"})
     o2.setup(SP_WIDE, 0, [{"E": 5e8, "d": 6e6}])
     th = o2.ask(1)[0]
     o2.tell([th], [_ok(th, {"fb": 1.0})])
     o2.ask(1)  # 중심 확정 + 스텐실 계획
-    assert o2._center["bad"] and o2._mode == "scalar"
+    assert o2._center["fb"] and not o2._center["bad"] and o2._mode == "gn"
+    assert o2._robust["fallback_center_iterations"] == 1 and o2._robust["scalar_fallbacks"] == 0
 
 
 def test_tainted_trial_never_replaces_clean_center():
@@ -303,12 +311,175 @@ def test_restore_accepts_1_0_0_state_without_new_keys():
     st = json.loads(json.dumps(o.state()))
     for k in ("gn_off", "robust"):
         st["impl"].pop(k)
+    for k in ("fd_scale", "frozen_streak", "reuse"):
+        st["impl"].pop(k)
     for e in st["impl"]["plan"]:
-        for k in ("bad", "var", "retry"):
+        for k in ("bad", "pen", "fb", "var", "retry"):
             e.pop(k, None)
     st["impl"]["center"].pop("bad")
+    st["impl"]["center"].pop("fb")
     st["impl"]["model"].pop("frozen", None)
     n = LeastSquares({})
     n.restore(st)
     _drive(n, _ok)
     assert n.suggest_stop().stop and abs(n.best()[0]["E"] / E0 - 1) < 1e-4
+
+
+# ---------------------------------------------------------------- 3. 중심점 상대 오염 판정·고정 열 처리 (I2)
+_RNG6 = np.random.default_rng(0)
+B6 = _RNG6.normal(size=(12, 6))
+X6 = _RNG6.uniform(0.2, 0.8, 6)
+SP6 = ParamSpace(tuple(ParamSpec(f"x{i}", "1", 0.0, 1.0, None, "linear", "elastic") for i in range(6)))
+
+
+def _quad6(flag):
+    """6변수 linear [0,1], r = B(x−x*) + 0.2(B(x−x*))², J = ‖r‖². `flag`: 모든 평가의 fallback_used(None = 키 없음)."""
+    def fn(t):
+        z = B6 @ (np.array([t[f"x{i}"] for i in range(6)]) - X6)
+        r = z + 0.2 * z * z
+        comp = {f"residual:{i:07d}": float(v) for i, v in enumerate(r)}
+        if flag is not None:
+            comp["fallback_used"] = flag
+        return EvalOutcome(float(r @ r), False, comp)
+    return fn
+
+
+def test_all_fallback_recipe_keeps_residual_mode_and_converges():
+    """I2(a): implicit 이 늘 실패해 모든 평가가 explicit 폴백인 레시피. 중심·스텐실이 모두 폴백이면 같은 방식끼리의 차분이라
+    유효하다 → 폴백 표시가 없는 실행과 같은 수열로 1.0.0 수준까지 수렴(수정 전: 중심도 오염으로 보아 매 반복 스칼라 모드,
+    300평가에 미수렴. 1.0.0: 42평가 J ≈ 1e-18)."""
+    runs = {}
+    for key, flag in (("all_fb", 1.0), ("clean", 0.0), ("no_key", None)):
+        o = LeastSquares({})
+        o.setup(SP6, 0, [])
+        runs[key] = (o, _drive(o, _quad6(flag), n_max=300))
+    o, log = runs["all_fb"]
+    assert o.suggest_stop().stop and o._stop_reason == "converged"
+    assert len(log) <= 60 and o.best()[1] < 1e-12, (len(log), o.best()[1])
+    for key in ("clean", "no_key"):
+        assert [t for t, _ in log] == [t for t, _ in runs[key][1]], key
+    rb = o._robust
+    assert rb["scalar_fallbacks"] == 0 and rb["retries"] == 0 and rb["frozen_columns"] == 0
+    assert rb["fallback_center_iterations"] == o._iter + 1  # 모든 반복의 중심이 폴백
+    assert runs["clean"][0]._robust["fallback_center_iterations"] == 0
+
+
+def _biased_fallback(boundary, bias, below=True):
+    """E 가 경계 한쪽이면 implicit 실패 → explicit 폴백(벌점 아님, 잔차에 계통 편차 `bias`·G)."""
+    def fn(t):
+        fb = t["E"] < boundary if below else t["E"] > boundary
+        if not fb:
+            return _ok(t, {"fallback_used": 0.0})
+        r = _model(t) - TRUTH + bias * G
+        comp = {f"residual:{i:07d}": float(v) for i, v in enumerate(r)}
+        return EvalOutcome(float(np.linalg.norm(r)), False, {**comp, "fallback_used": 1.0})
+    return fn
+
+
+def test_fallback_center_accepts_implicit_trial_then_isolates_fallback_points():
+    """폴백 중심(출발점 주변이 폴백 영역)에서는 폴백 스텐실로 잔차 모드를 돌고, 벌점 없는 implicit 시험점은 채택한다.
+    implicit 중심이 된 뒤에는 폴백 점(편차 있음)을 열·채택에서 뺀다 → implicit 참값으로 수렴."""
+    fn = _biased_fallback(1.2e9, 0.02)
+    o = LeastSquares({})
+    o.setup(SP_WIDE, 0, [{"E": 5e8, "d": 6e6}])
+    log = _drive(o, fn, n_max=3)  # 폴백 중심 + 폴백 스텐실 2점
+    assert all(oc.components["fallback_used"] == 1.0 for _, oc in log)
+    assert o._mode == "gn" and o._center["fb"] and not o._center["bad"] and o._robust["retries"] == 0
+    log += _drive(o, fn)
+    t, _ = o.best()
+    assert o.suggest_stop().stop and o._stop_reason == "converged"
+    assert not o._center["fb"] and abs(t["E"] / E0 - 1) < 1e-4 and abs(t["d"] / D0 - 1) < 1e-3
+    first_implicit = next(k for k, (_, oc) in enumerate(log) if oc.components["fallback_used"] == 0.0)
+    assert o._robust["fallback_center_iterations"] >= 1 and o._robust["scalar_fallbacks"] == 0
+    assert first_implicit >= 3
+
+
+def test_implicit_center_rejects_fallback_trial():
+    """implicit 중심은 폴백 시험점으로 대체하지 않는다 — 폴백 영역의 잔차가 우연히(편차로) 더 작아 보여도."""
+    def fn(t):
+        if t["E"] > 1.5e9:  # 참값 쪽 영역 전체가 폴백, 잔차 0 으로 위장(벌점 아님)
+            return EvalOutcome(0.0, False, {**{f"residual:{i:07d}": 0.0 for i in range(len(G))}, "fallback_used": 1.0})
+        return _ok(t, {"fallback_used": 0.0})
+
+    o = LeastSquares({})
+    o.setup(SP_WIDE, 0, [{"E": 5e8, "d": 6e6}])
+    _drive(o, fn)
+    assert o.suggest_stop().stop
+    assert not o._center["fb"] and o.codec.from_unit(np.asarray(o._center["u"]))["E"] <= 1.5e9
+    assert o._robust["rejected_trials"] >= 1 and o._robust["fallback_center_iterations"] == 0
+
+
+def test_temporarily_blocked_variable_is_not_declared_converged():
+    """I2(b): 처음 30평가 동안 d 를 움직이면 해석 실패(벌점). 고정 열이 있는 반복에서는 수렴을 선언하지 않고 d 를 다시 재어,
+    막힘이 풀린 뒤 참값으로 수렴한다(수정 전: 24평가에 J 0.14로 거짓 수렴. 1.0.0: 98평가 J 4e-7)."""
+    n = {"k": 0}
+
+    def fn(t):
+        n["k"] += 1
+        return _failed() if (n["k"] < 30 and abs(t["d"] - 6e6) > 1.0) else _ok(t)
+
+    o = LeastSquares({})
+    o.setup(SP_WIDE, 0, [])  # 시작 E 5e8, d 6e6 (ParamSpec.initial)
+    log = _drive(o, fn, n_max=300)
+    t, J = o.best()
+    assert o.suggest_stop().stop and o._stop_reason == "converged"
+    assert J < 1e-5 and abs(t["E"] / E0 - 1) < 1e-4 and abs(t["d"] / D0 - 1) < 1e-3, (len(log), J, o._robust)
+    assert 30 < len(log) <= 100 and o._robust["frozen_stalls"] >= 1
+    assert o._fd_scale == [1.0, 1.0]  # 고정이 풀린 뒤 간격 배율 복귀
+
+
+def test_frozen_iteration_never_counts_small_steps():
+    """고정 열이 있는 반복의 작은 개선은 수렴 근거(small_steps)가 아니다 — 정체로만 센다."""
+    d_init = 6e6
+    o = LeastSquares({})
+    o.setup(SP_WIDE, 0, [{"E": 5e8, "d": d_init}])
+    seen = []
+
+    def fn(t):
+        seen.append((o._small_steps, bool(o._frozen_now())))
+        return _failed() if abs(t["d"] - d_init) > 1.0 else _ok(t)
+
+    _drive(o, fn)
+    assert o._stop_reason == "frozen" and all(s == 0 for s, _ in seen)
+
+
+def test_state_roundtrip_during_frozen_reprobe_is_deterministic():
+    """고정 변수만 다시 재는 중(직전 열 재사용)에 state → JSON → restore 해도 같은 수열(O4·O5)."""
+    d_init = 6e6
+
+    def fn(t):
+        return _failed() if abs(t["d"] - d_init) > 1.0 else _ok(t)
+
+    a = LeastSquares({})
+    a.setup(SP_WIDE, 1, [{"E": 5e8, "d": d_init}])
+    ref = _drive(a, fn)
+    b = LeastSquares({})
+    b.setup(SP_WIDE, 1, [{"E": 5e8, "d": d_init}])
+    part = []
+    while not b._reuse:
+        part += _drive(b, fn, n_max=1)
+    snap = json.loads(json.dumps(b.state()))
+    assert snap["impl"]["reuse"] == [0] and snap["impl"]["frozen_streak"] >= 1
+    c = LeastSquares({})
+    c.restore(snap)
+    part += _drive(c, fn)
+    assert [t for t, _ in part] == [t for t, _ in ref]
+    assert c.state()["impl"] == a.state()["impl"]
+
+
+def test_yaml_defaults_match_code_defaults_and_engine_key():
+    """`fd_step_max_unit`·`fallback_key` 배포 기본값(optim.yaml)은 코드 기본값과 같고, 폴백 키는 엔진과 한 상수를 쓴다."""
+    from pathlib import Path
+
+    import yaml
+
+    from matobserver.core.types import FALLBACK_COMPONENT_KEY
+    from matobserver.engine.evaluate import FALLBACK_KEY
+
+    root = Path(__file__).resolve().parents[3]
+    doc = yaml.safe_load((root / "config" / "plugins.d" / "optim.yaml").read_text(encoding="utf-8"))
+    dflt = next(p for p in doc["plugins"] if p["type"] == "optimizer" and p["name"] == "lsq")["defaults"]
+    code = LeastSquares({})
+    assert dflt["fd_step_max_unit"] == code.h_max == 0.25
+    assert dflt["fallback_key"] == code.fallback_key == FALLBACK_KEY == FALLBACK_COMPONENT_KEY
+    assert dflt["fd_step_min_phys_rel"] == code.h_min_phys and dflt["fd_step_rel"] == code.h

@@ -240,6 +240,11 @@ class EvalOutcome:
     components: Mapping[str, float] = dc_field(default_factory=dict)
 
 
+# `EvalOutcome.components` 키: 엔진이 explicit 폴백(implicit 실패 뒤 재실행)으로 얻은 평가를 1.0, 아니면 0.0으로 싣는다.
+# 최적화기 전달 전용(결과·이력에는 싣지 않는다). 엔진(`engine.evaluate.FALLBACK_KEY`)과 lsq `fallback_key` 기본값이 이 한 값을 쓴다.
+FALLBACK_COMPONENT_KEY = "fallback_used"
+
+
 @dataclass(frozen=True)
 class StopSignal:
     stop: bool

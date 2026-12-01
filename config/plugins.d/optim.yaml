@@ -23,6 +23,10 @@ plugins:
       ftol: 1.0e-6
       # 차분 간격의 물리 상대 하한(설계 검토 H4): 범위가 좁은 변수(joint E ±5%)의 차분이 솔버 잡음에 묻히지 않게. 0 = 하한 없음
       fd_step_min_phys_rel: 0.01
+      # 차분 간격 상한(단위 좌표). 하한이 범위보다 넓어도 이 값 이하
+      fd_step_max_unit: 0.25
+      # 폴백 평가 표시 키 — 엔진이 EvalOutcome.components에 싣는 키(core.types.FALLBACK_COMPONENT_KEY)와 같아야 한다
+      fallback_key: fallback_used
   - type: optimizer
     name: random
     class: "matobserver.optimizers.random_search:RandomSearch"

@@ -19,14 +19,22 @@ import numpy as np
 
 from matobserver.core import errors as E
 from matobserver.core.errors import EngineFailure, MatObserverError
-from matobserver.core.types import EvalOutcome, Extracted, NeutralMaterial, PreparedRun, RunState, RunStatus
+from matobserver.core.types import (
+    FALLBACK_COMPONENT_KEY,
+    EvalOutcome,
+    Extracted,
+    NeutralMaterial,
+    PreparedRun,
+    RunState,
+    RunStatus,
+)
 
 from . import alignment as AL
 from . import objective as OBJ
 from .context import Prepared, SlotCtx, scalar_active
 
 RESIDUAL_PREFIX = "residual:"
-FALLBACK_KEY = "fallback_used"  # lsq 옵션 `fallback_key` 기본값과 같아야 한다
+FALLBACK_KEY = FALLBACK_COMPONENT_KEY  # 정의는 core.types 한 곳(lsq 옵션 `fallback_key` 기본값과 공유)
 
 log = logging.getLogger("matobserver.engine")
 
