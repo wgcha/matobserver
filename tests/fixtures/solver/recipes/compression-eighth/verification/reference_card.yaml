@@ -1,0 +1,8 @@
+body:
+  elastic: {youngs_modulus: 7.0e10, poisson_ratio: 0.33, density: 2700.0}
+  table:
+    - {plastic_strain: 0.0, true_stress: 2.0e8}
+    - {plastic_strain: 0.05, true_stress: 2.5e8}
+    - {plastic_strain: 0.2, true_stress: 3.2e8}
+    - {plastic_strain: 0.5, true_stress: 4.0e8}
+  rate_table: null

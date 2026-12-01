@@ -166,3 +166,90 @@ def test_m10_resolved_options_and_regularization(make_plugin, plugin_name):
     assert m0.regularization_residuals(th).size == 0
     auto = _model(make_plugin, {"max_strain_auto": True, "max_strain": 0.2})
     assert auto.resolved_options()["max_strain"] == pytest.approx(min(0.2, HINTS["eps_p_max0"] + HINTS["sigma_y0"] / HINTS["E0"]))
+
+
+
+def _rand_theta(m, rng):
+    th = {}
+    for p in m.param_space().params:
+        u = rng.random()
+        th[p.name] = math.exp(math.log(p.lower) + u * math.log(p.upper / p.lower)) if p.scale == "log" else \
+            p.lower + u * (p.upper - p.lower)
+    return th
+
+
+@pytest.mark.parametrize("opts", [{}, {"table_nodes": 5, "node_spacing": "linear"},
+                                  {"node_spacing": "explicit", "strain_nodes": [0.0, 0.002, 0.01, 0.05, 0.2]},
+                                  {"smoothing_weight": 0.3, "first_node_strain": 0.005}])
+def test_m10_s_ref_is_sigma_y_over_first_node(make_plugin, plugin_name, opts):
+    """(1.6) 계약 M10: r_i = √w·(s_{i+1} − s_i)/s_ref, s_ref = σ_y/ε₁(ε₁ = 첫 비영 노드 εp) — 임의 θ에서 ≤1e-12."""
+    if plugin_name != "mat024_table":
+        pytest.skip("mat024_table 전용")
+    m = _model(make_plugin, opts)
+    nodes = np.asarray(m.nodes)
+    w = float(m.resolved_options()["smoothing_weight"])
+    rng = np.random.default_rng(7)
+    for _ in range(20):
+        th = _rand_theta(m, rng)
+        sig = th["sigma_y"] + np.concatenate([[0.0], np.cumsum([max(0.0, th[f"dsig_{i}"]) for i in range(1, len(nodes))])])
+        s = np.diff(sig) / np.diff(nodes)
+        want = math.sqrt(w) * np.diff(s) / (th["sigma_y"] / nodes[1])
+        got = m.regularization_residuals(th)
+        assert got.shape == want.shape
+        assert np.max(np.abs(got - want)) <= 1e-12 * max(1.0, float(np.max(np.abs(want))))
+
+
+def test_m10_max_strain_auto_formula(make_plugin, plugin_name):
+    """(1.6) plugins.md §4.3: table max(eps_p_max0 + σ_y0/E0, 2·first_node_strain) — 설정 0.2는 상한 아님,
+    coeff max(0.2, 1.2·(eps_p_max0 + σ_y0/E0))."""
+    if plugin_name not in ("mat024_table", "mat024_coeff"):
+        pytest.skip("mat024 전용")
+    for hints in (HINTS, {"E0": 2.5e9, "sigma_y0": 4.5e7, "eps_p_max0": 0.45}, {"eps_p_max0": 0.0005}):
+        m = _model(make_plugin, {"max_strain_auto": True}, hints=hints)
+        hi = hints["eps_p_max0"] + (hints["sigma_y0"] / hints["E0"] if "E0" in hints else 0.0)
+        got = m.resolved_options()["max_strain"]
+        if plugin_name == "mat024_table":
+            assert got == pytest.approx(max(hi, 2 * 0.002), rel=1e-12)
+            assert m.nodes[-1] == pytest.approx(got, rel=1e-12)
+        else:
+            assert got == pytest.approx(max(0.2, 1.2 * hi), rel=1e-12)
+
+
+# ---- (1.4) M11·M12 ----
+FLOW_E = np.linspace(0.0, 0.4, 16)
+FLOW_S = 9.0e7 * (0.01 + FLOW_E) ** 0.15
+FLOW = {**{f"flow_eps_{k:02d}": float(v) for k, v in enumerate(FLOW_E)},
+        **{f"flow_sig_{k:02d}": float(v) for k, v in enumerate(FLOW_S)}}
+HINTS_C = {"E0": 2.5e9, "sigma_y0": 4.5e7, "eps_p_max0": 0.45}
+
+
+def test_m11_family_j2(make_plugin):
+    m = _model(make_plugin)
+    assert getattr(m.capabilities(), "family", "j2_plasticity") == "j2_plasticity"
+    nm = m.to_neutral({p.name: p.initial for p in m.param_space().params})
+    assert getattr(nm, "family", "j2_plasticity") == "j2_plasticity" and dict(getattr(nm, "blocks", {})) == {}
+    assert set(nm.to_card_blocks()) == {"elastic", "table", "rate_table"}
+
+
+def test_m12_flow_hints(make_plugin, plugin_name):
+    plain = _model(make_plugin, {}, hints=HINTS_C)
+    sp0 = plain.param_space()
+    hinted = _model(make_plugin, {}, hints={**HINTS_C, **FLOW, "mu0": 0.1})
+    sp = hinted.param_space()
+    assert [(p.name, p.lower, p.upper) for p in sp.params] == [(p.name, p.lower, p.upper) for p in sp0.params]
+    for p in sp.params:
+        assert p.lower <= p.initial <= p.upper
+    again = _model(make_plugin, {}, hints=HINTS_C)
+    assert again.param_space() == sp0  # 힌트 없으면 1.3과 같은 initial(비트 동일)
+    init = {p.name: p.initial for p in sp.params}
+    if plugin_name == "mat024_table":
+        nodes = np.asarray(hinted.nodes)
+        want = np.maximum.accumulate(np.interp(nodes, FLOW_E, FLOW_S))
+        got = hinted.node_stresses(init)
+        assert np.max(np.abs(got / want - 1)) <= 1e-9
+    elif plugin_name == "mat024_coeff":
+        init0 = {p.name: p.initial for p in sp0.params}
+        assert hinted.flow_rms(init) <= hinted.flow_rms(init0)
+        assert hinted.flow_rms(init) <= 1e-3
+    else:
+        assert init == {p.name: p.initial for p in sp0.params}

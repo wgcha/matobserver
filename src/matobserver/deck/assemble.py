@@ -7,12 +7,17 @@
 | 레시피 덱 사본 | `deck.main`, `deck.files`, 모드별 제어 파일 — `deck.main`이 있는 폴더 기준 상대 경로 그대로 |
 | `mo_params.k` | `*PARAMETER` `R name,value`(`%.10e`, 덱 단위): 노출 파라미터(매니페스트 순) + 예약 mo_*(고정 순) |
 | `mo_specimen.k` | `case.specimen_mesh.mesh_path` 바이트 사본 |
-| `mo_mat_<slot>.k` | 슬롯별 *PART·*SECTION·(*HOURGLASS)·*MAT·*DEFINE_CURVE (`deck.materials`) |
+| `mo_mat_<slot>.k` | 슬롯별 *PART·*SECTION_SOLID 또는 (1.4 축대칭) *SECTION_SHELL·(*HOURGLASS)·*MAT·*DEFINE_CURVE (`deck.materials`) |
 | `mo_jig.k` | parametric: `case.jig_mesh.mesh_path` 사본 / fixed: 쓰지 않음 |
 | `mo_controls.k` | `deck.controls[<mode>]` 바이트 사본 |
 | `mo_output.k` | *DATABASE_RCFORC/NODOUT/GLSTAT/MATSUM(`&mo_dtout`), *DATABASE_BINARY_D3PLOT(`&mo_dtplt`), *DATABASE_HISTORY_NODE, *DATABASE_EXTENT_BINARY |
 
 레시피 저장소는 읽기만 한다. 같은 입력이면 같은 바이트(시각·경로를 파일에 쓰지 않는다).
+
+(1.4) 모델 차원: `case.specimen_mesh.model_dimension`(core 반영 전에는 없으면 "3d"). 축대칭이면 모든 슬롯이
+`SECTION_SHELL` + ELFORM ∈ {14, 15}(한 모델에 하나), 3D 이면 `SECTION_SHELL` 슬롯 금지 — 위반은 `IncompatibleCase`.
+축대칭 + `RunOverrides`(explicit 재현 검사)는 `IncompatibleOverride`(S-19, 엔진은 사전에 skip). 응답 추출기의
+`node_set: {ref}`(예 `nodout_radial_max`의 `outer_surface`) 노드는 *DATABASE_HISTORY_NODE 에 넣는다.
 """
 
 from __future__ import annotations
@@ -22,11 +27,12 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal, Mapping, Sequence
 
+from ..core import errors as _errors
 from ..core import units
-from ..core.errors import IncompatibleOverride
+from ..core.errors import IncompatibleOverride, MatObserverError
 from ..core.types import NeutralMaterial, RunOverrides, SimulationCase
 from . import kfile
-from .materials import LongFormat, slot_file_text
+from .materials import AXISYM_ELFORMS, AXISYM_THICKNESS_MM, LongFormat, section_keyword, slot_file_text
 
 Mode = Literal["implicit", "explicit"]
 
@@ -39,6 +45,50 @@ OUTPUT_FILE = "mo_output.k"
 
 def slot_file(slot: str) -> str:
     return f"mo_mat_{slot}.k"
+
+
+# ======================================================================================
+# (1.4) 모델 차원 — IncompatibleCase
+# ======================================================================================
+class _LocalIncompatibleCase(MatObserverError):
+    """`core.errors.IncompatibleCase`(plugins.md §4.2, 1.4) 반영 전 대역. core 에 있으면 그것을 던진다."""
+
+
+def incompatible_case_error() -> type[Exception]:
+    return getattr(_errors, "IncompatibleCase", None) or _LocalIncompatibleCase
+
+
+def raise_incompatible_case(message: str) -> None:
+    raise incompatible_case_error()(message)
+
+
+def model_dimension(case: SimulationCase) -> str:
+    """`"3d"` | `"axisym"` — 메시 `model_dimension`(1.4). 없으면 1.3 의미(3d)."""
+    return str(getattr(case.specimen_mesh, "model_dimension", "3d") or "3d")
+
+
+def check_model_dimension(case: SimulationCase, overrides: RunOverrides | None = None) -> str:
+    """축대칭·3D 케이스와 슬롯 섹션의 호환 검사 (plugins.md §4.2 1.4, 계약 S14·S-19). 반환: 모델 차원."""
+    dim = model_dimension(case)
+    if dim not in ("3d", "axisym"):
+        raise_incompatible_case(f"unknown model dimension {dim!r}")
+    kws = {b.slot: section_keyword(b) for b in case.slots}
+    if dim == "axisym":
+        if overrides is not None:
+            raise IncompatibleOverride("RunOverrides (explicit check) are not supported for axisymmetric cases")
+        bad = sorted(s for s, k in kws.items() if k != "SECTION_SHELL")
+        if bad:
+            raise_incompatible_case(f"axisymmetric case needs SECTION_SHELL slots (elform 14|15); not: {bad}")
+        elforms = {int(dict(b.section).get("elform", 15)) for b in case.slots}
+        if not elforms <= set(AXISYM_ELFORMS):
+            raise_incompatible_case(f"axisymmetric SECTION_SHELL elform must be one of {AXISYM_ELFORMS}, got {sorted(elforms)}")
+        if len(elforms) > 1:
+            raise_incompatible_case(f"axisymmetric slots must share one elform (LS-DYNA does not mix 2D types): {sorted(elforms)}")
+    else:
+        bad = sorted(s for s, k in kws.items() if k == "SECTION_SHELL")
+        if bad:
+            raise_incompatible_case(f"SECTION_SHELL slots {bad} need an axisymmetric (quad4_axisym) specimen mesh")
+    return dim
 
 
 #: 예약 파라미터 (recipe.md §3.2) → 물리량(덱 단위 환산), 고정 출력 순서
@@ -134,8 +184,43 @@ def resolve_node(spec: Mapping[str, Any], case: SimulationCase) -> int:
     raise ValueError(f"reference node {ref!r} is not defined by the specimen or jig mesh")
 
 
+_MESH_CACHE: dict[tuple[str, int, int], kfile.MeshData] = {}
+
+
+def mesh_data(path: Path) -> kfile.MeshData:
+    """메시 .k 파싱 결과(경로·mtime·크기 기준 캐시) — 노드 세트 구성원·초기 좌표용."""
+    p = Path(path)
+    st = p.stat()
+    key = (str(p.resolve()), st.st_mtime_ns, st.st_size)
+    md = _MESH_CACHE.get(key)
+    if md is None:
+        if len(_MESH_CACHE) > 16:
+            _MESH_CACHE.clear()
+        md = _MESH_CACHE[key] = kfile.read_mesh(p)
+    return md
+
+
+def resolve_node_set(spec: Mapping[str, Any], case: SimulationCase) -> list[int]:
+    """(1.4) 응답 `node_set` 지정({ref} 또는 {id}) → 노드 ID 목록(파일 순서). ref 는 시편 `MeshResult.node_sets[ref]`의
+    세트 ID 를 시편 메시 파일의 `*SET_NODE_LIST`에서 찾는다."""
+    if "id" in spec:
+        sid = int(spec["id"])
+    else:
+        ref = spec.get("ref")
+        if ref is None:
+            raise ValueError(f"node_set spec needs 'id' or 'ref': {dict(spec)!r}")
+        sets = getattr(case.specimen_mesh, "node_sets", {}) or {}
+        if ref not in sets:
+            raise ValueError(f"node set {ref!r} is not defined by the specimen mesh")
+        sid = int(sets[ref])
+    members = mesh_data(case.specimen_mesh.mesh_path).node_sets.get(sid)
+    if members is None:
+        raise ValueError(f"*SET_NODE_LIST {sid} not found in specimen mesh")
+    return [int(n) for n in members]
+
+
 def response_nodes(case: SimulationCase) -> list[int]:
-    """모든 응답 추출기가 가리키는 노드 + OutputRequest.history_nodes (정렬·중복 제거)."""
+    """모든 응답 추출기가 가리키는 노드(+ (1.4) node_set 구성원) + OutputRequest.history_nodes (정렬·중복 제거)."""
     nodes: set[int] = {int(n) for n in case.output.history_nodes}
     for r in case.responses:
         for ex in r.extractor.values():
@@ -144,6 +229,8 @@ def response_nodes(case: SimulationCase) -> list[int]:
                 nodes.add(resolve_node(args["node"], case))
             for ref in args.get("ref_nodes", ()) or ():
                 nodes.add(resolve_node(ref, case))
+            if "node_set" in args:
+                nodes.update(resolve_node_set(args["node_set"], case))
     return sorted(nodes)
 
 
@@ -259,8 +346,9 @@ def check_overrides(case: SimulationCase, overrides: RunOverrides, params: Mappi
 
 
 def assemble(case: SimulationCase, materials: Mapping[str, NeutralMaterial], workdir: Path, mode: Mode,
-             overrides: RunOverrides | None = None, *, long_format: LongFormat = "auto") -> AssembledDeck:
-    """실행 폴더를 만든다. workdir 밖에는 쓰지 않는다."""
+             overrides: RunOverrides | None = None, *, long_format: LongFormat = "auto",
+             shell_thickness_mm: float = AXISYM_THICKNESS_MM) -> AssembledDeck:
+    """실행 폴더를 만든다. workdir 밖에는 쓰지 않는다. 검사(모델 차원·슬롯·파라미터)는 파일을 쓰기 전에 끝낸다."""
     workdir = Path(workdir)
     manifest = case.manifest
     deck = manifest["deck"]
@@ -275,6 +363,7 @@ def assemble(case: SimulationCase, materials: Mapping[str, NeutralMaterial], wor
     missing = sorted(b.slot for b in case.slots if b.slot not in materials)
     if missing:
         raise ValueError(f"materials missing for slots: {missing}")
+    check_model_dimension(case, overrides)
 
     params = deck_parameter_values(case, mode, overrides)
     if overrides is not None:
@@ -299,7 +388,8 @@ def assemble(case: SimulationCase, materials: Mapping[str, NeutralMaterial], wor
         put(JIG_FILE, Path(case.jig_mesh.mesh_path).read_bytes())
     sec = overrides.section_by_slot if overrides is not None else {}
     for b in case.slots:
-        text = slot_file_text(b, materials[b.slot], section_override=sec.get(b.slot), long_format=long_format)
+        text = slot_file_text(b, materials[b.slot], section_override=sec.get(b.slot), long_format=long_format,
+                              shell_thickness_mm=shell_thickness_mm)
         put(slot_file(b.slot), text.encode("ascii"))
     put(CONTROLS_FILE, (recipe_dir / str(controls)).read_bytes())
     put(OUTPUT_FILE, output_text(case).encode("ascii"))

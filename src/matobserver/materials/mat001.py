@@ -6,7 +6,7 @@ from typing import Any, ClassVar, Mapping
 
 from matobserver.core.types import MaterialCapabilities, NeutralMaterial, ParamSpace
 
-from ._base import MaterialBase
+from ._base import MaterialBase, capabilities
 
 
 class Mat001(MaterialBase):
@@ -23,9 +23,9 @@ class Mat001(MaterialBase):
         return NeutralMaterial(elastic=self.elastic_block(float(theta_local["E"])), table=None)
 
     def capabilities(self) -> MaterialCapabilities:
-        return MaterialCapabilities(
-            solvers=frozenset({"lsdyna", "surrogate_beam"}),
-            solver_keyword={"lsdyna": "MAT_001", "surrogate_beam": "MAT_001"},
+        return capabilities(
+            solvers=frozenset({"lsdyna", "surrogate_beam", "surrogate_compression"}),
+            solver_keyword={"lsdyna": "MAT_001", "surrogate_beam": "MAT_001", "surrogate_compression": "MAT_001"},
             stages=frozenset({"elastic"}),
             produces_table=False,
             rate_dependent=False,

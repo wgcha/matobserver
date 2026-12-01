@@ -61,7 +61,8 @@ EXPECTED_KEYS = {
                   "time_shift_bounds_s", "failure_cut", "failure_drop_ratio", "grid_points",
                   "elastic_min_points", "plastic_min_points", "filter.kind", "filter.presample_points",
                   "filter.window", "filter.cfc_class", "output_oversample",
-                  "elastic_dev_tol", "elastic_min_raw_points", "toe_method", "max_slope_window_frac", "max_slope_band"],
+                  "elastic_dev_tol", "elastic_min_raw_points", "toe_method", "max_slope_window_frac", "max_slope_band",
+                  "max_slope_slope_tol"],
     "objective": ["region_weights", "shortfall_penalty", "failed_run_J", "scalar_floor", "similarity", "scalar_baseline_floor_rel"],
     "cases": ["dimension_merge_rel_tol"],
     "identifiability": ["precheck_mode", "min_points_per_param", "post_fit", "fd_step_rel", "max_extra_evals",
@@ -359,3 +360,23 @@ def test_scientific_notation_without_sign_is_a_number(tmp_path: Path):
     assert cfg.mesh.jig.rigid_E_pa == 2.1e11
     assert cfg.material.default_E_range_pa == [1e6, 1e12]
     assert cfg.objective.scalar_floor == 1e-9
+
+
+@pytest.mark.parametrize("bad", ["0", "0.0", "-0.01", ".nan"])
+def test_max_slope_slope_tol_must_be_positive(tmp_path: Path, bad: str):
+    # testspec.md §5.2(1.6): τ > 0 (창 폭 w_n 식의 분모) — 파일·환경변수·덮어쓰기 모두 설정 오류
+    p = tmp_path / "c.yaml"
+    p.write_text(f"alignment:\n  max_slope_slope_tol: {bad}\n", encoding="utf-8")
+    with pytest.raises(ConfigError, match="max_slope_slope_tol"):
+        load_config(p, env={})
+    with pytest.raises(ConfigError, match="max_slope_slope_tol"):
+        load_config(env={"MATOBSERVER__ALIGNMENT__MAX_SLOPE_SLOPE_TOL": bad})
+    with pytest.raises(ConfigError, match="max_slope_slope_tol"):
+        Config().with_overrides({"alignment.max_slope_slope_tol": float(bad.replace(".nan", "nan"))})
+
+
+def test_max_slope_slope_tol_positive_accepted(tmp_path: Path):
+    p = tmp_path / "c.yaml"
+    p.write_text("alignment:\n  max_slope_slope_tol: 1e-4\n", encoding="utf-8")
+    assert load_config(p, env={}).get("alignment.max_slope_slope_tol") == 1e-4
+    assert Config().get("alignment.max_slope_slope_tol") == 0.03

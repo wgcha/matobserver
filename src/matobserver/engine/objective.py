@@ -60,9 +60,33 @@ def curve_terms(pair: AlignedPair, region_weights: Mapping[str, float], cfg: Any
     return {"J": J, "elastic": e["elastic"], "plastic": e["plastic"], "shortfall": float(pair.shortfall)}
 
 
-def scalar_error(s_sim: float, s_exp: float, cfg: Any) -> float:
+def scalar_denominator(s_exp: float, cfg: Any, *, baseline: float | None = None) -> float:
+    """testspec.md §8 스칼라 J 분모. baseline s₀가 있으면 max(|s_exp − s₀|, floor_rel·|s₀|, scalar_floor)(1.4),
+    없으면 max(|s_exp|, scalar_floor)."""
     floor = float(cget(cfg, "objective.scalar_floor")) if cfg is not None else 1e-12
-    return abs(float(s_sim) - float(s_exp)) / max(abs(float(s_exp)), floor)
+    if baseline is None:
+        return max(abs(float(s_exp)), floor)
+    rel = float(cget(cfg, "objective.scalar_baseline_floor_rel")) if cfg is not None else 0.01
+    return max(abs(float(s_exp) - float(baseline)), rel * abs(float(baseline)), floor)
+
+
+def scalar_error(s_sim: float, s_exp: float, cfg: Any, *, baseline: float | None = None) -> float:
+    """module-boundaries.md §4.6 (1.4) 공개 함수: J_{r,i} = |s_sim − s_exp| / 분모(scalar_denominator)."""
+    return abs(float(s_sim) - float(s_exp)) / scalar_denominator(s_exp, cfg, baseline=baseline)
+
+
+def scalar_at_final_x(x_hist: np.ndarray, s_hist: np.ndarray, x_final: float) -> float | None:
+    """(1.4) evaluate_at = final_x: 해석 이력 s(x)를 x_final에서 선형 보간. 해석이 x_final에 못 미치면 None(→ failed_run_J)."""
+    x = np.asarray(x_hist, dtype=float)
+    s = np.asarray(s_hist, dtype=float)
+    ok = np.isfinite(x) & np.isfinite(s)
+    x, s = x[ok], s[ok]
+    if x.size < 2 or float(np.max(x)) < float(x_final) or float(np.min(x)) > float(x_final):
+        return None
+    order = np.argsort(x, kind="stable")
+    xs, ss = x[order], s[order]
+    xu, idx = np.unique(xs, return_index=True)
+    return float(np.interp(float(x_final), xu, ss[idx]))
 
 
 def residual_vector(pair: AlignedPair, region_weights: Mapping[str, float], cfg: Any, scale: float = 1.0) -> np.ndarray:

@@ -156,3 +156,141 @@ def test_s21_stp_mesh_none_overrides_manifest_quarter(tmp_path):
     np.testing.assert_allclose(u_q, [0, 2e-3, 4e-3], rtol=0, atol=1e-12)
     np.testing.assert_allclose(u_n, [0, 1e-3, 2e-3], rtol=0, atol=1e-12)
     np.testing.assert_allclose(u_1, u_n, rtol=0, atol=1e-12)
+
+
+# ======================================================================================
+# (1.4) S-13: 계약 S15(축대칭 force_scale·eighth disp_scale), S16(nodout_radial_max), S18(field_percentile)
+# ======================================================================================
+import json  # noqa: E402
+
+from matobserver.core.types import SlotBinding  # noqa: E402
+from matobserver.solvers.lsdyna import extract as X  # noqa: E402
+
+REFC = _FIX / "reference_compression"
+REFD = _FIX / "reference_d3plot"
+
+
+def _ref_compression_case(tmp_path, **resp):
+    """reference_compression 메시(R 5, h 10 mm, outer 세트 4900001) + 상판 참조 노드 5000001."""
+    case = ss.make_case("compression-axisym", tmp_path)
+    mesh = dataclasses.replace(case.specimen_mesh, mesh_path=REFC / "specimen_axisym.k")
+    jig = dataclasses.replace(case.jig_mesh, reference_nodes={"platen_top_ref": 5000001, "platen_bottom_ref": 5000099})
+    responses = ss.responses_from_manifest(case.manifest)
+    return dataclasses.replace(case, specimen_mesh=mesh, jig_mesh=jig, responses=responses)
+
+
+def test_s16_reference_binout_radial_max_and_axisym_force_scale(tmp_path):
+    """계약 S15·S16(lsdyna 기준 binout): force_disp(축대칭 force_scale 2π), barrel_diameter(evaluate_at final_x →
+    curves, x 단조·y > 0, 직경 = 2·max r), 기준 CSV 와 ≤1e-9."""
+    case = _ref_compression_case(tmp_path)
+    ex = extract_case(open_binout(REFC), case, REFC, "implicit", ExtractSettings(), field_reader=lambda d, c: {})
+    ref = np.loadtxt(REFC / "expected.csv", delimiter=",", comments="#")
+    t, x_ref, f_ref, d_ref = ref.T
+    c = ex.curves["force_disp"]
+    # rcforc 시간축(41점)에 x 보간: 기대값은 61점 → 같은 시간 위에서 비교
+    t41 = np.linspace(0.0, 4.0, 41)
+    np.testing.assert_allclose(c.x, 0.5 * t41 * 1e-3, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(c.y, 2 * np.pi * (100.0 * t41 + 20.0 * t41 ** 2), rtol=1e-12, atol=1e-9)
+    b = ex.curves["barrel_diameter"]
+    assert b.y_quantity == "diameter" and "barrel_diameter" not in ex.scalars
+    assert np.all(np.diff(b.x) > 0) and np.all(b.y > 0)
+    np.testing.assert_allclose(b.x, x_ref, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(b.y, d_ref, rtol=0, atol=1e-9)
+    assert b.y[0] == pytest.approx(0.010, abs=1e-12)  # 초기 직경 = 2R
+    # evaluate_at 없음 → 마지막 시점 스칼라
+    r = case.responses[1]
+    plain = dataclasses.replace(r, evaluate_at=None)
+    ex2 = extract_case(open_binout(REFC), dataclasses.replace(case, responses=(plain,)), REFC, "implicit",
+                       ExtractSettings(), field_reader=lambda d, c: {})
+    assert ex2.scalars["barrel_diameter"] == pytest.approx(d_ref[-1], abs=1e-12) and "barrel_diameter" not in ex2.curves
+    # force_scale 1(오선언)이면 정확히 1/2π
+    man1 = {**case.manifest, "symmetry": {**case.manifest["symmetry"], "force_scale": 1.0}}
+    ex3 = extract_case(open_binout(REFC), dataclasses.replace(case, manifest=man1), REFC, "implicit", ExtractSettings(),
+                       field_reader=lambda d, c: {})
+    np.testing.assert_allclose(ex3.curves["force_disp"].y * 2 * np.pi, c.y, rtol=1e-12)
+
+
+def test_s16_radial_max_prefers_nodout_coordinates_and_3d_axis(tmp_path):
+    """현재 좌표 변수가 있으면 그것(메시 초기 좌표 무시), 3D(axis z) r = √(x²+y²)."""
+    case = _ref_compression_case(tmp_path)
+    outer = X.resolve_node_set({"ref": "outer_surface"}, case)
+    t = np.array([0.0, 1.0])
+    xc = np.array([[5.0] * len(outer), [5.0, 5.5, 6.25, 5.5, 5.0]])
+    src = DictSource({"nodout": {"ids": outer, "time": t, "x_coordinate": xc, "y_coordinate": np.zeros_like(xc),
+                                 "z_coordinate": np.zeros_like(xc), "x_displacement": np.full_like(xc, 99.0)}})
+    _, d = X.nodout_radial_max(src, {"node_set": {"ref": "outer_surface"}, "axis": "y"}, case)
+    np.testing.assert_allclose(d, [0.010, 0.0125], rtol=0, atol=1e-15)
+    src3 = DictSource({"nodout": {"ids": outer, "time": t, "x_coordinate": 3.0 * np.ones_like(xc),
+                                  "y_coordinate": 4.0 * np.ones_like(xc), "z_coordinate": np.zeros_like(xc)}})
+    _, d3 = X.nodout_radial_max(src3, {"node_set": {"ref": "outer_surface"}, "axis": "z"}, case)
+    np.testing.assert_allclose(d3, [0.010, 0.010], rtol=0, atol=1e-15)
+    with pytest.raises(KeyError):
+        X.nodout_radial_max(DictSource({"nodout": {"ids": [1], "time": t}}), {"node_set": {"ref": "outer_surface"}}, case)
+
+
+def test_s15_eighth_disp_scale_and_force_scale(tmp_path):
+    """계약 S15: eighth — nodout_disp `scale: symmetry` = disp_scale 2, rcforc = force_scale 4 (배율만 다른 매니페스트 비교)."""
+    case = ss.make_case("compression-eighth", tmp_path)
+    src = _sym_src()
+    f_args = {"contact_id": 1, "side": "master", "component": "z", "sign": -1, "scale": "symmetry"}
+    d_args = {"node": {"id": 5}, "component": "z", "sign": -1, "scale": "symmetry"}
+    _, f8 = rcforc_resultant(src, f_args, case, ExtractSettings())
+    _, u8 = X.nodout_disp(src, d_args, case)
+    man1 = {**case.manifest, "symmetry": {**case.manifest["symmetry"], "force_scale": 1.0, "disp_scale": 1.0}}
+    _, f1 = rcforc_resultant(src, f_args, dataclasses.replace(case, manifest=man1), ExtractSettings())
+    _, u1 = X.nodout_disp(src, d_args, dataclasses.replace(case, manifest=man1))
+    np.testing.assert_allclose(f8, 4.0 * f1, rtol=0, atol=1e-9)
+    np.testing.assert_allclose(u8, 2.0 * u1, rtol=0, atol=1e-15)
+    _, r8 = X.nodout_rel_disp(src, {**d_args, "ref_nodes": [{"id": 6}]}, case)
+    _, r1 = X.nodout_rel_disp(src, {**d_args, "ref_nodes": [{"id": 6}]}, dataclasses.replace(case, manifest=man1))
+    np.testing.assert_allclose(r8, 2.0 * r1, rtol=0, atol=1e-15)
+
+
+def _two_slot_case(tmp_path, recipe, p=90.0):
+    case = ss.make_case(recipe, tmp_path, field_percentile=p)
+    sec = dict(case.slots[0].section)
+    slots = (SlotBinding("body", (1,), 101, 101, sec, 1101), SlotBinding("skin", (2,), 102, 102, sec, 1102))
+    return dataclasses.replace(case, slots=slots)
+
+
+@pytest.mark.parametrize("kind,recipe", [("axisym", "compression-axisym"), ("solid3d", "compression-eighth")])
+def test_s18_field_percentile_reference_d3plot(tmp_path, kind, recipe):
+    """계약 S18: 기준 d3plot 픽스처(축대칭 셸 배열·3D 고체) — 요소 체적(축대칭 2π·r̄·A), field_max(전 시점),
+    field_percentile(마지막 시점 체적 가중 p90)이 기대값과 ≤1e-9(d3plot 단정밀도 값 기준)."""
+    exp = json.loads((REFD / "expected.json").read_text())[kind]
+    case = _two_slot_case(tmp_path, recipe)
+    fields = X.read_d3plot_fields(REFD / kind, case)
+    vols = np.concatenate([f.volumes for f in fields])
+    np.testing.assert_allclose(vols, exp["volumes_mm3"], rtol=1e-6)  # 좌표 단정밀도
+    ex = extract_case(None, case, REFD / kind, "implicit", ExtractSettings())
+    f32 = lambda v: float(np.float32(v))  # noqa: E731
+    for slot in ("body", "skin"):
+        assert abs(ex.field_max[slot]["eff_plastic_strain"] - f32(exp["field_max"][slot])) <= 1e-9
+        fp = ex.field_percentile[slot]
+        assert fp["p"] == 90.0 and abs(fp["value"] - f32(exp["field_percentile"][slot])) <= 1e-9
+    assert ex.field_percentile["body"]["value"] < ex.field_max["body"]["eff_plastic_strain"]
+    # 요청 없음(None) → 빈 매핑, field_max 는 그대로
+    none = extract_case(None, dataclasses.replace(case, output=ss.OutputRequest14(1, 1, 1, ())), REFD / kind, "implicit",
+                        ExtractSettings())
+    assert none.field_percentile == {} and none.field_max == ex.field_max
+
+
+def test_weighted_percentile_definition_and_volumes():
+    v = np.array([0.3, 0.1, 0.2, 0.4])
+    w = np.array([1.0, 1.0, 1.0, 1.0])
+    assert X.weighted_percentile(v, w, 50) == 0.2 and X.weighted_percentile(v, w, 50.0001) == 0.3
+    assert X.weighted_percentile(v, w, 100) == 0.4 and X.weighted_percentile(v, w, 0) == 0.1
+    assert X.weighted_percentile(v, [10, 0, 0, 0], 90) == 0.3  # 무게 쏠림
+    assert X.weighted_percentile(np.full(5, 0.07), np.arange(1, 6), 90) == 0.07  # 균일 변형 = field_max
+    with pytest.raises(ValueError):
+        X.weighted_percentile([], [], 90)
+    # 고체 체적: 단위 정육면체, 전단 평행육면체, 사면체 축퇴(N4..N8)
+    cube = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]], float)
+    shear = cube @ np.array([[2.0, 0, 0], [0.5, 1.5, 0], [0.3, 0.2, 1.2]])
+    coords = np.vstack([cube, shear, [[0, 0, 0], [3, 0, 0], [0, 2, 0], [0, 0, 4]]])
+    conn = np.array([list(range(8)), list(range(8, 16)), [16, 17, 18, 19, 19, 19, 19, 19]])
+    np.testing.assert_allclose(X.solid_volumes(coords, conn), [1.0, 3.6, 4.0], rtol=1e-12)
+    # 축대칭: 직사각 고리 π(r2²−r1²)h, 경사 옆면 = 원뿔대 차
+    quad = np.array([[[1.0, 0.0], [3.0, 0.0], [3.0, 2.0], [1.0, 2.0]], [[3.0, 2.0], [6.0, 2.0], [4.5, 5.0], [3.0, 5.0]]])
+    fr = lambda a, b, h: np.pi * h / 3 * (a * a + a * b + b * b)  # noqa: E731
+    np.testing.assert_allclose(X.axisym_volumes(quad), [np.pi * 8 * 2, fr(6, 4.5, 3) - fr(3, 3, 3)], rtol=1e-12)

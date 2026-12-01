@@ -1,10 +1,12 @@
-schema_version: 1.5 · 상태: 초안(MINOR 1.5 — 배포 개정, 이 문서 내용 변경 없음) · 2026-11-30
+schema_version: 1.6 · 상태: 초안(MINOR 1.6 — `window.x_toe_window_m`, 경고 `ALIGN_TOE_WINDOW_CAPPED`) · 2026-11-30
 
 # 결과 스키마 계약
 
 근거: plan.md 「개요·목표」(솔버 중립 산출물·메타데이터), 「재료 슬롯과 멀티스케일 등가화」, 「방법론」(Verifier 왕복·외삽 표시), 「시험 데이터 입력: MatNexus 어휘 채택」(카드 블록 어휘·ADR 0026), decisions.md(1차 산출물 솔버 중립, LS-DYNA 카드 2차 산출물, artifact_id).
 
 (1.4) 2차 압축 추가분: 슬롯 `material_family`, 시험별 `friction`·`window.x_toe_fit_hi`·압축 형상, 스칼라 잔차, `termination.per_stage.friction_check`, 등가화 구성의 압축 필드, 경고·가정 코드, MatNexus v1.352 매핑(§7.1). 기존 필드 의미는 바꾸지 않는다.
+
+(1.6) 추가분: 시험별 `window.x_toe_window_m`(§4.1), 경고 `ALIGN_TOE_WINDOW_CAPPED`(§4.10). 기존 필드 의미는 바꾸지 않는다.
 
 `GET /v1/calibrations/{job_id}/result`(api.md E6)의 본문이다. 결과는 `succeeded` 시점에 JobStore에 확정 저장되고 이후 바뀌지 않는다. 수치는 모두 SI.
 
@@ -153,7 +155,7 @@ MatNexus `elastic` 블록은 온도별 행을 가질 수 있으나 이 SW는 온
  "recipe_params": {"fric": 0.12},
  "geometry": {"kind": "cylinder", "kind_requested": "auto", "dimensions": {"height": 0.012, "diameter": 0.008}},
  "displacement_channel": "displacement",
- "window": {"axis": "displacement", "x_min": 0.0, "x_max": 0.0048, "x_elastic_end": 0.00011, "x_toe_fit_hi": 0.00009,
+ "window": {"axis": "displacement", "x_min": 0.0, "x_max": 0.0048, "x_elastic_end": 0.00011, "x_toe_fit_hi": 0.00009, "x_toe_window_m": 0.000012,
             "x_final": {"6f1c...": 0.0048}, "cut_by": "data_end"},
  "identified_params": {"mu": {"value": 0.12, "unit": "1", "stage": "plastic", "lower": 0.0, "upper": 0.5, "initial": 0.1, "at_bound": false}},
  "friction": {"mode": "identify", "value": 0.12, "source": "identified", "share_with": null,
@@ -170,7 +172,8 @@ MatNexus `elastic` 블록은 온도별 행을 가질 수 있으나 이 SW는 온
 | `geometry.kind_requested` | 요청 kind(`auto`였으면 `auto`). `kind`는 확정값 |
 | `geometry.dimensions` | `TestSpec.geometry_dimensions()` 결과(케이스 평균 전 run 공통 키, 1.3 굽힘은 기존 키 그대로) |
 | `displacement_channel` | `displacement` \| `deflection` \| `strain`(1.4) |
-| `window.x_toe_fit_hi` | `toe_method = max_slope`일 때 맞춤 구간 끝(아니면 null) |
+| `window.x_toe_fit_hi` | `toe_method = max_slope`일 때 맞춤 구간 끝(아니면 null). run이 여럿이면 run 평균 |
+| `window.x_toe_window_m` | (1.6) `toe_method = max_slope`일 때 시험측 창 폭 w [m]([testspec.md §5.2](testspec.md) 「창 폭」, 아니면 null). run이 여럿이면 run 평균 |
 | `window.x_final` | 배럴링 응답이 활성일 때 run별 x_final(아니면 null) |
 | `window.cut_by` | X_u를 정한 규칙: `data_end` \| `failure` \| `user_window` \| `max_nominal_strain` |
 | `identified_params.compliance` | (C 식별 옵션) 식별한 C [m/N]([testspec.md §13.5.1](testspec.md)) |
@@ -307,6 +310,12 @@ Verifier 기능을 결과 확정 단계에서 자동 실행: 슬롯별 `card_blo
 | `COMPRESSION_ELASTIC_WEIGHT_ZEROED` | 다중 피팅에서 미교정 압축 시험의 탄성 가중을 자동 0 | testspec.md §8.5 |
 | `COMPRESSION_E_UNRELIABLE` | 압축 단독(E 기준 시험 없음)·크로스헤드·C 없음 — E 과소 추정 위험 | testspec.md §8.5 |
 | `BARREL_RESPONSE_DISABLED` | 배럴링 x_final이 공칭 변형률 상한을 넘어 run 값 제외·응답 끔 | testspec.md §13.6 |
+
+(1.6) 추가 경고 코드:
+
+| 코드 | 조건 | 정의 |
+| --- | --- | --- |
+| `ALIGN_TOE_WINDOW_CAPPED` | `max_slope` 잡음 연동 창 폭 w_n이 상한 0.25·L_s를 넘어 w를 상한으로 자름(k₀·원점 신뢰도 낮음). `test_key`·`run_id` 포함 | [testspec.md §5.2](testspec.md) |
 
 ### 4.11 `traceability`
 
@@ -506,3 +515,4 @@ LS-DYNA 카드(.k)는 `card_blocks`에서 파생한 2차 산출물이다(artifac
 | 1.3 → 1.4 | 2026-11-30 | (검토 반영) `valid_range.source = field_percentile`(§2), `dimension_sources`·`region_weights_applied`·`identified_params.compliance`(§4.1), `post_fit[].friction` VIF(§4.5), 보정 사유 `identified`(§4.6), 경고 3종(§4.10), 치수 출처 매핑(§7.1) |
 | 1.3 → 1.4 | 2026-11-30 | 경고 코드 9종(§4.10), `skip_reason: axisymmetric_model`(§4.12), compression ε̇_ref(§4.13), MatNexus v1.352 매핑(§7.1), μ의 ADR 대응(§7.3), S-6 |
 | 1.4 → 1.5 | 2026-11-30 | 배포 개정(deploy.md §1.9–§1.13: 릴리스 패키지 zip·`update.bat`·`rollback.bat`·`dev_update.bat`). 이 문서는 버전 값만 바뀜 |
+| 1.5 → 1.6 | 2026-11-30 | TestSummary `window.x_toe_window_m`(§4.1, `max_slope` 창 폭), `window.x_toe_fit_hi`의 run 평균 명시, 경고 `ALIGN_TOE_WINDOW_CAPPED`(§4.10). 필드 의미 불변. 정렬 1단계 순서·`max_slope` 창·s_ref 개정(testspec.md 1.6)으로 같은 요청의 결과 수치가 바뀔 수 있다(굽힘은 C가 있을 때와 `mat024_table` 정칙화) — 「같은 input_hash → 같은 결과」는 1.6의 `config_hash`가 1.5와 달라 유지된다 |

@@ -27,7 +27,7 @@ def _mn_post(e, **over):
 
 
 # ---------------------------------------------------------------- B-21
-@pytest.mark.parametrize("v,ok", [("1.0", True), ("1.3", True), ("1.4", True), ("1.5", True), ("1.6", False), ("2.0", False)])
+@pytest.mark.parametrize("v,ok", [("1.0", True), ("1.3", True), ("1.4", True), ("1.5", True), ("1.6", True), ("1.7", False), ("2.0", False)])
 def test_request_schema_version_range(ecmp, v, ok):
     r = cmp_post(ecmp, schema_version=v)
     if ok:
@@ -142,4 +142,4 @@ def test_friction_check_phase_history_and_result_fields(ecmp):
     for k in ("metadata", "residuals", "termination"):
         assert res[k] == RESULT_14[k]
     assert res["materials"][0]["material_family"] == "j2_plasticity"
-    assert res["schema_version"] == "1.5"
+    assert res["schema_version"] == "1.6"

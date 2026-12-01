@@ -115,8 +115,26 @@ class BendingTestSpec:
     def analysis_mode(self, test_input: Mapping[str, Any], data: Sequence[TestData]) -> Literal["quasi_static", "dynamic"]:
         return "quasi_static"
 
-    def reference_points(self, manifest: Mapping[str, Any]) -> tuple[ReferencePointRequest, ...]:
+    def reference_points(self, manifest: Mapping[str, Any],
+                         test_input: Mapping[str, Any] | None = None) -> tuple[ReferencePointRequest, ...]:
         return (ReferencePointRequest("midspan_bottom", {"x": 0.0, "y": 0.0, "z": "min"}),)
+
+    # ---- (1.4) 형상 치수·kind (plugins.md §4.5) ----
+    def geometry_dimensions(self, kind: str, run: RunRecord, geometry_input: Mapping[str, Any],
+                            params_si: Mapping[str, float]) -> Mapping[str, float]:
+        """1.3 엔진 내부 규칙 그대로: 요청 geometry.dimensions > run 치수, span = 파라미터, total_length 없으면
+        span + 2·overhang. 반환 키 width, thickness, total_length(있는 것만)."""
+        dims = {k: float(v) for k, v in run.specimen_dimensions.items() if _fnum(v) is not None}
+        dims.update({k: float(v) for k, v in ((geometry_input or {}).get("dimensions") or {}).items() if v is not None})
+        if "span" in params_si:
+            dims["span"] = float(params_si["span"])
+        if dims.get("total_length") is None and "span" in dims:
+            dims["total_length"] = dims["span"] + 2.0 * float(params_si.get("overhang", 0.0))
+        return {k: float(dims[k]) for k in ("width", "thickness", "total_length") if dims.get(k) is not None}
+
+    def resolve_geometry_kind(self, geometry_input: Mapping[str, Any], runs: Sequence[RunRecord]) -> str:
+        """bending은 auto를 지원하지 않는다: 요청 kind 그대로(auto면 validate가 GEOMETRY_KIND_AMBIGUOUS)."""
+        return str((geometry_input or {}).get("kind") or "auto")
 
     # ---- 검증 ----
     def _span(self, test_input: Mapping[str, Any], run: RunRecord | None, manifest: Mapping[str, Any]) -> float | None:
@@ -138,7 +156,9 @@ class BendingTestSpec:
         spec_kinds = (manifest.get("specimen") or {}).get("geometry_kinds")
         if spec_kinds:
             allowed = [k for k in allowed if k in spec_kinds]
-        if kind is not None and kind not in allowed:
+        if kind == "auto":  # (1.4) bending은 kind auto 미지원 (plugins.md §4.5 resolve_geometry_kind)
+            issues.append(_err(E.GEOMETRY_KIND_AMBIGUOUS, "굽힘 시험은 geometry.kind=auto를 지원하지 않음", "geometry.kind"))
+        elif kind is not None and kind not in allowed:
             issues.append(_err(E.GEOMETRY_KIND_NOT_ALLOWED, f"형상 {kind!r}는 굽힘 시험에서 허용되지 않음({allowed})",
                                "geometry.kind"))
         gdims = geom.get("dimensions") or {}

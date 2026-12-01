@@ -35,7 +35,22 @@ def material_keyword(material: NeutralMaterial) -> str:
     return "MAT_001" if material.table is None else "MAT_024"
 
 
+#: (1.4) 해석 가능한 NeutralMaterial.family (plugins.md §4.3.1 — 비-J2 재료군은 예약만)
+SUPPORTED_FAMILIES = frozenset({"j2_plasticity"})
+
+
+def check_family(material: NeutralMaterial) -> None:
+    """(1.4) 계약 S17: `family`가 j2_plasticity 가 아니면(또는 j2 인데 `blocks`가 비어 있지 않으면) IncompatibleMaterial.
+    core 에 `family` 필드가 아직 없으면 1.3 의미(j2_plasticity)로 본다."""
+    family = str(getattr(material, "family", "j2_plasticity") or "j2_plasticity")
+    if family not in SUPPORTED_FAMILIES:
+        raise IncompatibleMaterial(f"material family {family!r} is not supported by lsdyna (supported: {sorted(SUPPORTED_FAMILIES)})")
+    if getattr(material, "blocks", None):
+        raise IncompatibleMaterial("j2_plasticity material must not carry non-J2 'blocks'")
+
+
 def check_extensions(material: NeutralMaterial) -> None:
+    check_family(material)
     for key, values in material.extensions.items():
         allowed = SUPPORTED_EXTENSIONS.get(key)
         if allowed is None:
@@ -142,25 +157,40 @@ def mat_rigid_lines(mid: int, e_pa: float, poisson: float, density_kg_m3: float,
     return lines
 
 
+#: (1.4) 축대칭 2D `*SECTION_SHELL` 허용 ELFORM (14 면적 가중, 15 체적 가중 — plugins.md §4.2, G3-1)
+AXISYM_ELFORMS = (14, 15)
+#: (1.4) 축대칭 `*SECTION_SHELL` 두께 칸 T1–T4 [mm] — 축대칭 정식화에서 쓰이지 않는 값(G3-5)
+AXISYM_THICKNESS_MM = 1.0
+
+
+def section_keyword(binding: SlotBinding) -> str:
+    return str(dict(binding.section).get("keyword", "SECTION_SOLID")).upper().lstrip("*")
+
+
 def slot_file_text(binding: SlotBinding, material: NeutralMaterial, *,
                    section_override: Mapping[str, Any] | None = None,
-                   long_format: LongFormat = "auto") -> str:
-    """`mo_mat_<slot>.k` 전체 텍스트: *PART(슬롯 part_ids마다) · *SECTION_SOLID · (덮어쓰기면) *HOURGLASS · *MAT · *DEFINE_CURVE.
+                   long_format: LongFormat = "auto", shell_thickness_mm: float = AXISYM_THICKNESS_MM) -> str:
+    """`mo_mat_<slot>.k` 전체 텍스트: *PART(슬롯 part_ids마다) · *SECTION_SOLID|*SECTION_SHELL · (*HOURGLASS) · *MAT · *DEFINE_CURVE.
 
-    `section_override`(RunOverrides.section_by_slot[slot]): {elform, hourglass: {ihq, qm}} — ELFORM 교체,
-    `*HOURGLASS`(HGID = secid) 생성, PART HGID 기록.
+    * `section.keyword`: `SECTION_SOLID`(3D) 또는 (1.4) `SECTION_SHELL`(축대칭 `quad4_axisym`, ELFORM 14·15, 두께 칸
+      T1–T4 = `shell_thickness_mm`). 축대칭 여부·ELFORM 범위 검사는 덱 조립기(`assemble`)가 한다.
+    * (1.4) 매니페스트 `section.hourglass`({ihq, qm})가 있으면 `*HOURGLASS`(HGID = secid)와 PART HGID를 쓴다(G3-4).
+    * `section_override`(RunOverrides.section_by_slot[slot]): {elform, hourglass: {ihq, qm}} — ELFORM 교체,
+      `*HOURGLASS`(HGID = secid) 생성, PART HGID 기록. 매니페스트 hourglass 보다 우선.
     """
     section = dict(binding.section)
-    keyword = str(section.get("keyword", "SECTION_SOLID")).upper().lstrip("*")
-    if keyword != "SECTION_SOLID":
-        raise IncompatibleMaterial(f"section keyword {keyword!r} is not supported in 1.0 (SECTION_SOLID only)")
-    elform = int(section.get("elform", -2))
+    keyword = section_keyword(binding)
+    if keyword not in ("SECTION_SOLID", "SECTION_SHELL"):
+        raise IncompatibleMaterial(f"section keyword {keyword!r} is not supported (SECTION_SOLID | SECTION_SHELL)")
+    shell = keyword == "SECTION_SHELL"
+    elform = int(section.get("elform", 15 if shell else -2))
     aet = int(section.get("aet", 0))
-    hourglass: Mapping[str, Any] | None = None
+    hourglass: Mapping[str, Any] | None = section.get("hourglass") or None
     if section_override:
         if "elform" in section_override:
             elform = int(section_override["elform"])
-        hourglass = section_override.get("hourglass")
+        if section_override.get("hourglass"):
+            hourglass = section_override.get("hourglass")
     hgid = int(binding.secid) if hourglass else 0
 
     lines = ["*KEYWORD", f"$ matobserver slot={binding.slot} keyword={material_keyword(material)} units=mm-N-s-tonne"]
@@ -169,9 +199,17 @@ def slot_file_text(binding: SlotBinding, material: NeutralMaterial, *,
         lines.append(f"matobserver slot {binding.slot} pid {pid}")
         lines.append(comment("pid", "secid", "mid", "eosid", "hgid", "grav", "adpopt", "tmid"))
         lines.append(card([int(pid), int(binding.secid), int(binding.mid), 0, hgid, 0, 0, 0]))
-    lines.append("*SECTION_SOLID")
-    lines.append(comment("secid", "elform", "aet"))
-    lines.append(card([int(binding.secid), elform, aet]))
+    if shell:
+        t = float(shell_thickness_mm)
+        lines.append("*SECTION_SHELL")
+        lines.append(comment("secid", "elform", "shrf", "nip", "propt", "qr/irid", "icomp", "setyp"))
+        lines.append(card([int(binding.secid), elform, 1.0, 2, 1.0, 0, 0, 1]))
+        lines.append(comment("t1", "t2", "t3", "t4", "nloc", "marea", "idof", "edgset"))
+        lines.append(card([t, t, t, t]))
+    else:
+        lines.append("*SECTION_SOLID")
+        lines.append(comment("secid", "elform", "aet"))
+        lines.append(card([int(binding.secid), elform, aet]))
     if hourglass:
         lines.append("*HOURGLASS")
         lines.append(comment("hgid", "ihq", "qm", "ibq", "q1", "q2", "qb/vdc", "qw"))

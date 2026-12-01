@@ -19,6 +19,7 @@ from ..core import errors as E
 from ..core.config import safe_load_yaml
 from ..core.registry import Registry
 from ..core.types import neutral_material_violations
+from ..deck import kfile
 from . import kdeck
 from .bundle import FileEntry, check_rel_path, scan_tree
 from .cards import CardBlocksError, neutral_from_card_blocks
@@ -348,7 +349,8 @@ class _Checker:
         for f in k_files:
             if RESERVED_FILE_RE.match(posixpath.basename(f)):
                 self.add(E.RECIPE_RESERVED_FILE_PRESENT, f"예약 파일 이름(mo_*.k)은 레시피 폴더에 둘 수 없습니다: {f}", f)
-        cards_by_file = {f: kdeck.parse_cards(self._read(f)) for f in k_files}
+        texts = {f: self._read(f) for f in k_files}
+        cards_by_file = {f: kdeck.parse_cards(t) for f, t in texts.items()}
 
         include_roots = [m["deck"]["main"], *m["deck"].get("files", []), *[c for c in m["deck"]["controls"].values() if c]]
         for rel in dict.fromkeys(include_roots):
@@ -384,7 +386,7 @@ class _Checker:
                        for cards in cards_by_file.values() for c in cards)
             if not refs:
                 self.add(E.RECIPE_FRICTION_PARAM_MISSING, "덱의 접촉 카드가 &fric 을 참조하지 않습니다.", m["deck"]["main"])
-        facts = self.collect_ids(cards_by_file)
+        facts = self.collect_ids(cards_by_file, texts)
         self.check_slot_ids(facts)
         self.check_id_ranges(facts)
         self.check_responses(facts)
@@ -439,8 +441,12 @@ class _Checker:
                         self.add(RECIPE_WARN_OUTPUT_INTERVAL, f"*{c.keyword} 출력 간격은 &mo_dtout 사용을 권장합니다.",
                                  f"{f}:{c.lineno}", severity="warning")
 
-    def collect_ids(self, cards_by_file: Mapping[str, list[kdeck.Card]]) -> "_Facts":
+    def collect_ids(self, cards_by_file: Mapping[str, list[kdeck.Card]], texts: Mapping[str, str]) -> "_Facts":
         facts = _Facts()
+        # 접촉 ID 는 공용 .k 리더 하나로 읽는다(module-boundaries.md S-15, recipe.md §7.1):
+        # `_ID`·`_TITLE` 접미(3D·2D) + `*CONTACT_2D_*` 접미 없음(첫 데이터 줄 첫 칸).
+        for f, text in texts.items():
+            facts.contacts.update(c.cid for c in kfile.contact_ids(kfile.parse_k(text, source=f)))
         for f, cards in cards_by_file.items():
             for c in cards:
                 kw = c.keyword
@@ -452,10 +458,6 @@ class _Checker:
                 elif kw.startswith("ELEMENT_"):
                     for v in kdeck.element_ids(c):
                         facts.elements[v] = f"{f}:{c.lineno}"
-                elif kw.startswith("CONTACT_") and re.search(r"_ID(_|$)", kw):
-                    v = kdeck.card_id(c, title_skip=False)
-                    if v is not None:
-                        facts.contacts.add(v)
                 elif kw == "PART":
                     pid, sid, mid = kdeck.part_ids(c)
                     if pid is not None:
@@ -517,7 +519,7 @@ class _Checker:
         if "contact_id" in node:
             cid = node["contact_id"]
             if not isinstance(cid, int) or cid not in facts.contacts:
-                self.add(E.RECIPE_RESPONSE_ID_MISSING, f"contact_id={cid!r} 가 덱의 *CONTACT_*_ID 에 없습니다.", fld)
+                self.add(E.RECIPE_RESPONSE_ID_MISSING, f"contact_id={cid!r} 가 덱의 접촉 카드(*CONTACT_*) ID 에 없습니다.", fld)
         ref = node.get("ref")
         if ref is not None and not isinstance(ref, (dict, list)):
             known = set(jig_refs) | (spec_refs if spec_refs is not None else set())

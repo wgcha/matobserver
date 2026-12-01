@@ -13,7 +13,11 @@ from __future__ import annotations
 import math
 from typing import Any, Mapping
 
-from matobserver.core.types import ElasticBlock, NeutralMaterial, ParamSpec
+from dataclasses import dataclass, field, fields
+
+import numpy as np
+
+from matobserver.core.types import ElasticBlock, MaterialCapabilities, NeutralMaterial, ParamSpec
 
 DEFAULT_E_RANGE = (1e6, 1e12)
 DEFAULT_SIGY_RANGE = (1e5, 5e9)
@@ -34,6 +38,43 @@ def clamp(v: float, lo: float, hi: float) -> float:
     return min(max(v, lo), hi)
 
 
+_CAPS_SUB: list[type] = []
+
+
+def capabilities(**kw: Any) -> MaterialCapabilities:
+    """(1.4) MaterialCapabilities + `family`(plugins.md §4.3.1). core 타입에 family가 없으면 같은 이름 하위 클래스."""
+    kw.setdefault("family", "j2_plasticity")
+    if any(f.name == "family" for f in fields(MaterialCapabilities)):
+        return MaterialCapabilities(**kw)
+    if not _CAPS_SUB:
+        ns: dict[str, Any] = {"__annotations__": {"family": str}, "family": field(default="j2_plasticity"),
+                              "__module__": MaterialCapabilities.__module__,
+                              "__qualname__": MaterialCapabilities.__qualname__}
+        _CAPS_SUB.append(dataclass(frozen=True)(type("MaterialCapabilities", (MaterialCapabilities,), ns)))
+    return _CAPS_SUB[0](**kw)
+
+
+def flow_points(hints: Mapping[str, float] | None) -> tuple[np.ndarray, np.ndarray] | None:
+    """(1.4) 직접 환산 유동곡선 힌트 `flow_eps_{k:02d}`·`flow_sig_{k:02d}`(testspec.md §13.10) → (εp, σ) 또는 None."""
+    if not hints:
+        return None
+    eps, sig = [], []
+    k = 0
+    while f"flow_eps_{k:02d}" in hints and f"flow_sig_{k:02d}" in hints:
+        e, s_ = float(hints[f"flow_eps_{k:02d}"]), float(hints[f"flow_sig_{k:02d}"])
+        if math.isfinite(e) and math.isfinite(s_) and s_ > 0:
+            eps.append(e)
+            sig.append(s_)
+        k += 1
+    if len(eps) < 2:
+        return None
+    e = np.asarray(eps)
+    s_ = np.asarray(sig)
+    if np.any(np.diff(e) <= 0):
+        return None
+    return e, s_
+
+
 class MaterialBase:
     """bind·힌트·탄성 블록·E 변수 공통 처리."""
 
@@ -44,6 +85,7 @@ class MaterialBase:
         self.options: dict[str, Any] = dict(options or {})
         self._reference: NeutralMaterial | None = None
         self._hints: dict[str, float] = {}
+        self._flow: tuple[np.ndarray, np.ndarray] | None = None  # (1.4) 직접 환산 유동곡선 힌트
         self._E_range_default = _pair(self.options.get("default_E_range_pa"), DEFAULT_E_RANGE)
         self._sigy_range_default = _pair(self.options.get("default_sigma_y_range_pa"), DEFAULT_SIGY_RANGE)
 
@@ -54,6 +96,7 @@ class MaterialBase:
     def initial_guess(self, hints: Mapping[str, float]) -> Mapping[str, float]:
         self._hints = {k: float(v) for k, v in (hints or {}).items()
                        if k in ("E0", "sigma_y0", "eps_p_max0") and v is not None and math.isfinite(float(v)) and float(v) > 0}
+        self._flow = flow_points(hints)
         return {p.name: float(p.initial) for p in self.param_space().params if p.initial is not None}
 
     def resolved_options(self) -> Mapping[str, Any]:

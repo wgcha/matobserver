@@ -181,6 +181,13 @@ class RunCtx:
     params_si: dict[str, float]
     dims: dict[str, float]
     case_id: str = ""
+    geo_dims: dict[str, float] = field(default_factory=dict)  # (1.4) TestSpec.geometry_dimensions 결과(케이스 키)
+    scalar_excluded: set[str] = field(default_factory=set)  # (1.4) 상한 초과 등으로 쓰지 않는 스칼라 응답 키
+
+    @property
+    def x_final(self) -> float | None:
+        at = next((a for a in self.aligned.values() if a.ok), None)
+        return at.x_final if at is not None else None
 
 
 @dataclass
@@ -196,6 +203,7 @@ class CaseCtx:
     sim_case: SimulationCase | None = None
     X_u: float = 0.0
     dx_min: float = math.inf
+    X_final_max: float | None = None  # (1.4) 배럴링 응답 활성 run의 max x_final (testspec.md §13.9 X_d)
 
 
 @dataclass
@@ -218,6 +226,25 @@ class TestCtx:
     hints: dict[str, float] = field(default_factory=dict)
     compliance_info: dict[str, Any] = field(default_factory=dict)
     geometry_raw: dict[str, Any] = field(default_factory=dict)
+    # (1.4)
+    test_input: dict[str, Any] = field(default_factory=dict)
+    kind: str = "box"
+    kind_requested: str | None = None
+    friction: dict[str, Any] | None = None  # 해석값(시험별 > 최상위 > TestSpec 기본=None)
+    share_from: str | None = None  # R10: 이 시험의 fric ← θ[_test.{share_from}.mu]
+    rw_override: dict[str, float] | None = None  # 시험별 구간 가중(요청 또는 미교정 압축 자동 0)
+    rw_source: str = "default"
+    geo_keys: tuple[str, ...] = ()
+    compliance_identify: bool = False
+    barrel_disabled: list[dict[str, Any]] = field(default_factory=list)
+
+    @property
+    def is_compression(self) -> bool:
+        return getattr(self.spec, "load_mode", "") == "uniaxial_compression"
+
+    def own_param(self, local: str) -> str | None:
+        n = f"_test.{self.key}.{local}"
+        return n if n in self.space.names() else None
 
 
 @dataclass
@@ -232,6 +259,9 @@ class Prepared:
     issues: list[Issue]
     hints: dict[str, float]
     precheck: dict[str, Any] | None = None
+    friction_checks: dict[str, dict[str, Any]] = field(default_factory=dict)  # (1.4) test_key → check 기록
+    friction_check_evals: int = 0
+    fixed_test_params: dict[str, float] = field(default_factory=dict)  # (1.4) 체크로 고정된 비재료 변수 θ 값
 
 
 def _plugin_options(services: Any, plugin_type: str, name: str, inject: Mapping[str, Any]) -> dict[str, Any]:
@@ -269,7 +299,8 @@ def _resolve_params(manifest: Mapping[str, Any], run: RunRecord, recipe_params_s
         if key and run.specimen_dimensions.get(key) is not None:
             vals[str(p["name"])] = float(run.specimen_dimensions[key])
     vals.update({k: float(v) for k, v in (recipe_params_si or {}).items()})
-    if friction and friction.get("mode", "fixed") == "fixed" and friction.get("value") is not None and "fric" in vals:
+    if friction and friction.get("share_with") is None and friction.get("mode", "fixed") == "fixed" \
+            and friction.get("value") is not None and "fric" in vals:
         vals["fric"] = float(friction["value"])
     return vals
 
@@ -351,21 +382,35 @@ def prepare_tests(spec: CalibrationSpec, services: Any, has_plastic: bool, warni
                   issues: list[Issue]) -> list[TestCtx]:
     reg, cfg = services.registry, services.config
     tests: list[TestCtx] = []
+    job_tests = {t.test_key: {"test_type": t.test_type, "friction": resolved_friction(spec, t)} for t in spec.tests}
+    e_fixed = all_identify_E_fixed(spec)
     for t in spec.tests:
         sname = reg.resolve_name("test_spec", t.test_type)
         entry = reg.enabled_entry("test_spec", sname)
         opts = testspec_options(cfg, sname)
         opts.update(entry.defaults)
-        ts = reg.plugin_class("test_spec", sname)(opts)
         manifest = dict(t.recipe.manifest or {})
         comp = manifest.get("compliance") or {}
         C = comp.get("value_m_per_n") if isinstance(comp, Mapping) else None
         C = float(C) if C is not None else None
         runs: list[RunCtx] = []
         datas: list[TestData] = []
+        fr = resolved_friction(spec, t)
+        geometry = dict(t.geometry or {})
+        kind_req = getattr(t, "kind_requested", None) or geometry.get("kind_requested") or geometry.get("kind")
         test_input = {"test_key": t.test_key, "test_type": t.test_type, "recipe": t.recipe.recipe_ref,
-                      "geometry": dict(t.geometry or {}), "recipe_params": dict(t.recipe_params_si or {}),
+                      "geometry": geometry, "recipe_params": dict(t.recipe_params_si or {}),
                       "displacement_channel": t.displacement_channel}
+        ext14 = {"friction": fr, "extensometer": getattr(t, "extensometer", None),
+                 "compliance": getattr(t, "compliance", None), "region_weights": getattr(t, "region_weights", None),
+                 "kind_requested": kind_req, "job_tests": job_tests, "all_identify_E_fixed": e_fixed}
+        test_input.update({k: v for k, v in ext14.items() if v is not None})
+        opts["test_input"] = test_input  # (1.4 계약 해석) 시험별 TestSpec 인스턴스가 요청 값(신율계·형상·마찰)을 쓴다
+        ts = reg.plugin_class("test_spec", sname)(opts)
+        if str(geometry.get("kind") or "auto") == "auto" and hasattr(ts, "resolve_geometry_kind"):
+            geometry["kind"] = ts.resolve_geometry_kind(geometry, t.runs)  # §4.1: Backend 확정 전 대비
+        kind = str(geometry.get("kind") or "box")
+        cident = bool((test_input.get("compliance") or {}).get("mode") == "identify")
         for iss in ts.validate(test_input, t.runs, manifest):
             ctx_ = {**dict(iss.context), "test_key": t.test_key}
             if iss.severity == "error":
@@ -380,9 +425,18 @@ def prepare_tests(spec: CalibrationSpec, services: Any, has_plastic: bool, warni
                 issues.append(Issue(code=code if code in E.VALIDATION_CODES else E.CHANNEL_MISSING, message=str(e),
                                     severity="error", context={"test_key": t.test_key, "run_id": r.run_id}))
                 continue
+            if cident and d.compliance_m_per_n is not None:  # C 식별: 시험측 보정 생략(해석측에 C·F, testspec.md §7)
+                d = replace(d, compliance_m_per_n=None)
             datas.append(d)
-            params = _resolve_params(manifest, r, t.recipe_params_si, spec.friction)
-            runs.append(RunCtx(run=r, data=d, aligned={}, params_si=params, dims=_run_dims(t, r, params)))
+            params = _resolve_params(manifest, r, t.recipe_params_si, fr)
+            dims = _run_dims(t, r, params)
+            geo = dict(ts.geometry_dimensions(kind, r, geometry, params)) if hasattr(ts, "geometry_dimensions") else {}
+            dims.update(geo)
+            runs.append(RunCtx(run=r, data=d, aligned={}, params_si=params, dims=dims, geo_dims=geo))
+            origin = (getattr(r, "specimen_meta", None) or {}).get("curve_origin", "measured")
+            if origin not in (None, "measured"):
+                warnings.append(warn(E.RUN_CURVE_NOT_MEASURED, f"곡선 출처 {origin!r}(측정값 아님)", test_key=t.test_key,
+                                     run_id=r.run_id))
         xq = datas[0].x_quantity if datas else "displacement"
         try:
             responses = ts.responses(manifest, xq)
@@ -395,8 +449,10 @@ def prepare_tests(spec: CalibrationSpec, services: Any, has_plastic: bool, warni
             for resp in responses:
                 if resp.kind != "curve":
                     continue
+                xcap = (rc.data.meta or {}).get("x_limit_m")
                 at = AL.prepare_test(rc.data.x, rc.data.y, resp, cfg, compliance_m_per_n=rc.data.compliance_m_per_n,
-                                     user_window=t.user_window, has_plastic=has_plastic, quasi_static=qs)
+                                     user_window=t.user_window, has_plastic=has_plastic, quasi_static=qs,
+                                     x_cap=(float(xcap) if xcap is not None else None))
                 rc.aligned[resp.response_key] = at
                 for i in at.issues:
                     issues.append(replace(i, context={**dict(i.context), "test_key": t.test_key, "run_id": rc.run.run_id}))
@@ -408,8 +464,10 @@ def prepare_tests(spec: CalibrationSpec, services: Any, has_plastic: bool, warni
                                  "value_m_per_n": C, "source": "recipe" if C is not None else None,
                                  "recipe_ref": t.recipe.recipe_ref, "method": comp.get("method") if comp else None,
                                  "calibrated_at": comp.get("calibrated_at") if comp else None, "reason": None, "warnings": []}
-        if src == "deflectometer":
-            cinfo["reason"] = "deflectometer"
+        if src in ("deflectometer", "compressometer", "extensometer"):
+            cinfo["reason"] = src
+        elif cident:
+            cinfo.update({"reason": "identified", "source": "identified"})
         elif C is None:
             cinfo["reason"] = "missing"
             warnings.append(warn(E.COMPLIANCE_MISSING, "컴플라이언스 C 미교정: E 신뢰도 낮음", test_key=t.test_key))
@@ -425,13 +483,123 @@ def prepare_tests(spec: CalibrationSpec, services: Any, has_plastic: bool, warni
             cinfo["warnings"].append(E.COMPLIANCE_NONMONOTONIC)
         tc = TestCtx(key=t.test_key, test=t, spec=ts, spec_name=sname, spec_version=entry.version, manifest=manifest,
                      compliance=C, responses=tuple(responses), x_quantity=xq, quasi_static=qs, runs=runs,
-                     weight=float(t.weight or 1.0), compliance_info=cinfo, geometry_raw=dict(t.geometry or {}))
+                     weight=float(t.weight or 1.0), compliance_info=cinfo, geometry_raw=geometry,
+                     test_input=test_input, kind=kind, kind_requested=kind_req, friction=fr,
+                     share_from=(str(fr["share_with"]) if fr and fr.get("share_with") is not None else None),
+                     geo_keys=tuple(runs[0].geo_dims) if runs and runs[0].geo_dims else (), compliance_identify=cident)
+        rw_req = getattr(t, "region_weights", None)
+        if rw_req:
+            tc.rw_override = {k: float(v) for k, v in dict(rw_req).items()}
+            tc.rw_source = "request"
         # R9 비재료 변수
-        tspace = ts.param_space({"test_key": t.test_key, "geometry": dict(t.geometry)}, manifest)
+        tspace = ts.param_space(test_input, manifest)
         tc.space = tspace.qualify(f"_test.{t.test_key}")
         tc.targets = dict(ts.param_targets())
+        _scalar_rules(tc, cfg, warnings)
         tests.append(tc)
     return tests
+
+
+def resolved_friction(spec: CalibrationSpec, t: ResolvedTest) -> dict[str, Any] | None:
+    """(1.4, module-boundaries.md §4.1) 시험별 friction > 최상위 friction > TestSpec 기본(None).
+    core ResolvedTest에 friction 필드가 없으면 최상위 값."""
+    f = getattr(t, "friction", None)
+    if f:
+        return dict(f)
+    if spec.friction:
+        return dict(spec.friction)
+    return None
+
+
+def all_identify_E_fixed(spec: CalibrationSpec) -> bool:
+    """identify 슬롯의 E가 모두 fixed_value (C 식별 옵션 조건, testspec.md §13.5.1)."""
+    ids = [dict(s) for s in spec.materials.slots if str(dict(s).get("role", "identify")) == "identify"]
+    if not ids:
+        return False
+    return all(((s.get("params") or {}).get("E") or {}).get("fixed_value") is not None for s in ids)
+
+
+def _scalar_rules(tc: TestCtx, cfg: Any, warnings: list[dict[str, Any]]) -> None:
+    """(1.4) 스칼라 응답(evaluate_at=final_x): 값 없는 run 제외, x_final > 공칭 변형률 상한인 run 제외, 남은 run이 없으면
+    응답 끔 + `BARREL_RESPONSE_DISABLED` (testspec.md §13.6). X_d용 case X_final_max는 build_cases에서."""
+    keep: list[ResponseDef] = []
+    for resp in tc.responses:
+        if resp.kind != "scalar":
+            keep.append(resp)
+            continue
+        over: list[str] = []
+        have = 0
+        for rc in tc.runs:
+            if resp.response_key not in (rc.data.scalars or {}):
+                rc.scalar_excluded.add(resp.response_key)
+                continue
+            xf = rc.x_final
+            lim = (rc.data.meta or {}).get("x_limit_m")
+            if getattr(resp, "evaluate_at", None) == "final_x" and xf is not None and lim is not None and xf > float(lim):
+                rc.scalar_excluded.add(resp.response_key)
+                over.append(rc.run.run_id)
+                continue
+            have += 1
+        if over:
+            w = warn(E.BARREL_RESPONSE_DISABLED, f"{resp.response_key}: x_final이 공칭 변형률 상한을 넘는 run 제외 {over}"
+                     + ("" if have else " — 남은 run 없음, 응답 끔"), test_key=tc.key)
+            w["context"] = {"run_ids": over, "reason": "x_final_beyond_strain_limit"}
+            warnings.append(w)
+            tc.barrel_disabled.append({"response_key": resp.response_key, "run_ids": over, "disabled": have == 0})
+        if have:
+            keep.append(resp)
+    tc.responses = tuple(keep)
+
+
+def scalar_active(tc: TestCtx, resp: ResponseDef) -> list[RunCtx]:
+    return [rc for rc in tc.runs if resp.response_key not in rc.scalar_excluded
+            and resp.response_key in (rc.data.scalars or {})]
+
+
+def apply_multi_test_rules(tests: Sequence[TestCtx], cfg: Any, warnings: list[dict[str, Any]]) -> None:
+    """(1.4) testspec.md §8.5 미교정 압축의 탄성 가중 자동 0 / 압축 단독 `COMPRESSION_E_UNRELIABLE`."""
+    on = bool(cfg_get(cfg, "engine.multi_test.zero_uncalibrated_compression_elastic", True))
+
+    def elastic_w(tc: TestCtx) -> float:
+        if tc.rw_override and "elastic" in tc.rw_override:
+            return float(tc.rw_override["elastic"])
+        w = dict(cfg_get(cfg, "objective.region_weights", None) or {"elastic": 1.0, "plastic": 1.0})
+        for r in tc.responses:
+            if r.kind == "curve" and r.window.region_weights:
+                w.update(dict(r.window.region_weights))
+                break
+        return float(w.get("elastic", 1.0))
+
+    def e_ref(tc: TestCtx) -> bool:
+        ci = tc.compliance_info
+        return (bool(ci.get("applied")) or ci.get("reason") in ("deflectometer", "compressometer", "extensometer")) \
+            and elastic_w(tc) > 0
+
+    for tc in tests:
+        if not tc.is_compression or tc.compliance_info.get("reason") != "missing":
+            continue
+        refs = [u.key for u in tests if u is not tc and e_ref(u)]
+        if refs and tc.rw_source != "request" and on:
+            tc.rw_override = {"elastic": 0.0}
+            tc.rw_source = "auto_uncalibrated_compression"
+            w = warn(E.COMPRESSION_ELASTIC_WEIGHT_ZEROED, f"미교정 압축 시험 탄성 가중 0(E 기준 시험 {refs})", test_key=tc.key)
+            w["context"] = {"reference_tests": refs}
+            warnings.append(w)
+        elif not refs:
+            warnings.append(warn(E.COMPRESSION_E_UNRELIABLE,
+                                 "크로스헤드·C 없음 압축 단독: E가 크게 과소 추정될 수 있음(C 교정·압축계·C 식별 권고)",
+                                 test_key=tc.key))
+
+
+def region_weights_applied(tc: TestCtx, cfg: Any) -> dict[str, Any]:
+    w = dict(cfg_get(cfg, "objective.region_weights", None) or {"elastic": 1.0, "plastic": 1.0})
+    for r in tc.responses:
+        if r.kind == "curve" and r.window.region_weights:
+            w.update(dict(r.window.region_weights))
+            break
+    if tc.rw_override:
+        w.update(tc.rw_override)
+    return {"elastic": float(w.get("elastic", 1.0)), "plastic": float(w.get("plastic", 1.0)), "source": tc.rw_source}
 
 
 def aggregate_hints(tests: Sequence[TestCtx], cfg: Any) -> dict[str, float]:
@@ -451,6 +619,11 @@ def aggregate_hints(tests: Sequence[TestCtx], cfg: Any) -> dict[str, float]:
         out["sigma_y0"] = float(np.mean(sy))
     if ep:
         out["eps_p_max0"] = float(np.max(ep))
+    for tc in tests:  # (1.4) 직접 환산 유동곡선 힌트: 처음 제공한 시험 것
+        flow = {k: float(v) for k, v in tc.hints.items() if k.startswith("flow_")}
+        if flow:
+            out.update(flow)
+            break
     return out
 
 
@@ -458,6 +631,8 @@ def geometry_spec(tc: TestCtx, dims: Mapping[str, float], slots: Sequence[SlotCt
                   for_rate: bool = False) -> GeometrySpec:
     g = tc.geometry_raw
     kind = str(g.get("kind", "box"))
+    if kind == "auto":
+        kind = tc.kind
     manifest = tc.manifest
     mslots = {str(m["slot"]): m for m in manifest.get("material_slots") or []}
     region_pid: dict[str, int] = {}
@@ -495,20 +670,29 @@ def geometry_spec(tc: TestCtx, dims: Mapping[str, float], slots: Sequence[SlotCt
             stp_path = Path(services.workdir("inputs", "stp")) / f"{g['file_id']}.stp"
     placement = dict((manifest.get("specimen") or {}).get("placement") or {})
     placement.update(dict(g.get("placement") or {}))
-    gdims = {k: float(dims[k]) for k in ("width", "thickness", "total_length") if dims.get(k) is not None}
+    keys = tc.geo_keys or ("width", "thickness", "total_length")
+    gdims = {k: float(dims[k]) for k in keys if dims.get(k) is not None}
+    try:
+        rps = tuple(tc.spec.reference_points(manifest, tc.test_input))
+    except TypeError:  # 1.3 시그니처
+        rps = tuple(tc.spec.reference_points(manifest))
     return GeometrySpec(kind=kind, dimensions=gdims, layers=layers, stack_axis=g.get("stack_axis", "z") or "z",
                         stp_path=stp_path, placement=placement, region_part_ids=region_pid,
-                        reference_points=tuple(tc.spec.reference_points(manifest)))
+                        reference_points=rps)
 
 
 def build_cases(tc: TestCtx, cfg: Any) -> None:
     tol = float(cfg.get("cases.dimension_merge_rel_tol"))
     groups: list[list[RunCtx]] = []
+    keys = set(tc.geo_keys) | {"width", "thickness", "total_length", "span"}
+
+    def ckey(r: RunCtx) -> dict[str, float]:
+        return {**{k: v for k, v in r.dims.items() if k in keys}, **r.params_si}
+
     for rc in tc.runs:
-        key = {**{k: v for k, v in rc.dims.items() if k in ("width", "thickness", "total_length", "span")}, **rc.params_si}
+        key = ckey(rc)
         for gr in groups:
-            if all(_rel_close(key, {**{k: v for k, v in o.dims.items() if k in ("width", "thickness", "total_length", "span")},
-                                    **o.params_si}, tol) for o in gr):
+            if all(_rel_close(key, ckey(o), tol) for o in gr):
                 gr.append(rc)
                 break
         else:
@@ -524,8 +708,13 @@ def build_cases(tc: TestCtx, cfg: Any) -> None:
             r.case_id = cid
         xu = max((at.X_u for r in gr for at in r.aligned.values() if at.ok), default=0.0)
         dx = min((at.grid_dx_min for r in gr for at in r.aligned.values() if at.ok), default=math.inf)
+        xf = [r.x_final for r in gr for resp in tc.responses
+              if resp.kind == "scalar" and getattr(resp, "evaluate_at", None) == "final_x"
+              and resp.response_key not in r.scalar_excluded and resp.response_key in (r.data.scalars or {})
+              and r.x_final is not None]
         tc.cases.append(CaseCtx(case_id=cid, test_key=tc.key, run_ids=[r.run.run_id for r in gr], dims=dims,
-                                params_si=dict(sorted(params.items())), geometry=GeometrySpec("box", {}), X_u=xu, dx_min=dx))
+                                params_si=dict(sorted(params.items())), geometry=GeometrySpec("box", {}), X_u=xu, dx_min=dx,
+                                X_final_max=(float(max(xf)) if xf else None)))
 
 
 def mesh_options(manifest: Mapping[str, Any], kind: str, cfg: Any) -> MeshOptions:
@@ -573,11 +762,22 @@ def mesh_case(tc: TestCtx, cc: CaseCtx, slots: Sequence[SlotCtx], services: Any,
                     if k == "roller_length":
                         params_si[k] = float(cc.dims.get("width", 0.0)) + 2.0 * float(
                             ((tc.manifest.get("specimen") or {}).get("element") or {}).get("target_size_m", 0.0005))
+                    elif k == "platen_size":  # (1.4) recipe.md §4.5.1: factor × 시편 최대 횡치수
+                        lat = [float(cc.dims[d]) for d in ("diameter", "bottom_diameter", "top_diameter", "width",
+                                                             "thickness") if cc.dims.get(d)]
+                        params_si[k] = float(cfg.get("mesh.jig.platen_size_factor")) * (max(lat) if lat else 0.0)
                     continue
                 if isinstance(v, str) and v in cc.params_si:
                     params_si[k] = float(cc.params_si[v])
                 elif isinstance(v, (int, float)):
                     params_si[k] = float(v)
+            if getattr(cc.mesh, "model_dimension", "3d") == "axisym" and "section_elform" not in params_si:
+                el = next((m.get("section", {}).get("elform") for m in tc.manifest.get("material_slots") or []
+                           if (m.get("section") or {}).get("elform") is not None), None)
+                if jig.get("section_elform") is not None:
+                    el = jig["section_elform"]
+                if el is not None:
+                    params_si["section_elform"] = float(el)
             rigid = dict(jig.get("rigid") or {})
             rigid.setdefault("E", float(cfg.get("mesh.jig.rigid_E_pa")))
             rigid.setdefault("poisson", float(cfg.get("mesh.jig.rigid_poisson")))
@@ -631,12 +831,50 @@ def _history_nodes(responses: Sequence[ResponseDef], mesh: MeshResult, jig: JigR
 
 def engine_params_for(tc: TestCtx, cc: CaseCtx, mode: str, cfg: Any, *, velocity: float | None = None) -> dict[str, float]:
     assert cc.mesh is not None
-    ep = dict(tc.spec.engine_params({"X_u": cc.X_u, "x_max": cc.X_u}, mode, cc.mesh))
+    ep = dict(tc.spec.engine_params(engine_window(tc, cc), mode, cc.mesh))
     if velocity is not None:
         ep["mo_tend"] = ep["mo_dend"] / velocity
     axis = tc.responses[0].axis if tc.responses else "displacement"
     ep.update(AL.output_intervals(cc.dx_min, ep["mo_dend"], ep["mo_tend"], cfg, axis=axis or "displacement"))
     return {k: float(v) for k, v in ep.items()}
+
+
+def disp_scale(tc: TestCtx, cc: CaseCtx) -> float:
+    """매니페스트 symmetry.disp_scale(기본 1). 메시 symmetry none이면 1 (plugins.md §4.2, 1.4)."""
+    if cc.mesh is not None and str(cc.mesh.symmetry or "none") == "none":
+        return 1.0
+    return float((tc.manifest.get("symmetry") or {}).get("disp_scale", 1.0) or 1.0)
+
+
+def length_basis_ratio(tc: TestCtx, cc: CaseCtx) -> float:
+    vals = [float((r.data.meta or {}).get("length_basis_ratio", 1.0)) for r in tc.runs if r.case_id == cc.case_id]
+    return float(np.mean(vals)) if vals else 1.0
+
+
+def engine_window(tc: TestCtx, cc: CaseCtx) -> dict[str, float]:
+    """TestSpec.engine_params window: 1.3 키 X_u(x_max) + (1.4) 선택 키(굽힘 등 모르는 TestSpec은 무시)."""
+    w: dict[str, float] = {"X_u": cc.X_u, "x_max": cc.X_u}
+    if cc.X_final_max is not None:
+        w["X_final_max"] = float(cc.X_final_max)
+    ds = disp_scale(tc, cc)
+    if ds != 1.0:
+        w["disp_scale"] = ds
+    g = length_basis_ratio(tc, cc)
+    if g != 1.0:
+        w["length_basis_ratio"] = g
+    return w
+
+
+def field_percentile_p(tc: TestCtx, cfg: Any) -> float | None:
+    """(1.4) 압축 유효 범위 p: 설정 `testspec.{name}.valid_range_volume_percentile`이 있는 시험만(testspec.md §13.13)."""
+    k = f"testspec.{tc.spec_name}.valid_range_volume_percentile"
+    try:
+        if k in cfg:
+            v = cfg.get(k)
+            return float(v) if v is not None else None
+    except Exception:
+        return None
+    return None
 
 
 def build_sim_case(tc: TestCtx, cc: CaseCtx, slot_names: Sequence[str], cfg: Any) -> SimulationCase:
@@ -647,8 +885,12 @@ def build_sim_case(tc: TestCtx, cc: CaseCtx, slot_names: Sequence[str], cfg: Any
     modes = [primary] + ([fallback] if fallback not in (None, "none", primary) else [])
     eng = {m: engine_params_for(tc, cc, m, cfg) for m in modes}
     p = eng[primary]
-    out = OutputRequest(dt_out_s=p["mo_dtout"], dt_plot_s=p["mo_dtplt"], dt_max_s=p["mo_dtmax"],
-                        history_nodes=_history_nodes(tc.responses, cc.mesh, cc.jig))
+    kw: dict[str, Any] = {"dt_out_s": p["mo_dtout"], "dt_plot_s": p["mo_dtplt"], "dt_max_s": p["mo_dtmax"],
+                          "history_nodes": _history_nodes(tc.responses, cc.mesh, cc.jig)}
+    fp = field_percentile_p(tc, cfg)
+    if fp is not None:
+        kw["field_percentile"] = fp
+    out = OutputRequest(**kw)
     return SimulationCase(case_id=cc.case_id, test_key=tc.key, recipe_ref=tc.test.recipe.recipe_ref,
                           recipe_dir=Path(tc.test.recipe.store_dir), manifest=tc.manifest, params_si=dict(cc.params_si),
                           engine_params_si=eng, specimen_mesh=cc.mesh, jig_mesh=cc.jig,
@@ -678,6 +920,7 @@ def preprocess(spec: CalibrationSpec, services: Any, *, with_meshes: bool = True
     slots = prepare_slots(spec, services, warnings)
     has_plastic = has_plastic_vars(slots)
     tests = prepare_tests(spec, services, has_plastic, warnings, issues)
+    apply_multi_test_rules(tests, cfg, warnings)
     for tc in tests:
         build_cases(tc, cfg)
         dims0 = tc.cases[0].dims if tc.cases else {}

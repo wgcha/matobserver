@@ -5,10 +5,18 @@
 
 흐름: 메시 크기 배율(`verification.mesh_convergence.size_factors`)마다 메시 → (parametric) 지그 → SimulationCase →
 prepare/run/extract. 기준 실행 = 배율 1.0(없으면 첫 배율). 판정은 `recipe_checks`.
+
+(1.4) 압축(`test_type: compression`): 기준 형상 = 축대칭 레시피(`quad4_axisym`)는 cylinder(치수 diameter) 또는
+frustum(top·bottom_diameter), 3D 는 box(층 슬롯이면 layered_box). `reference_window_m` = 전체 변형량 기준 상판 변위 →
+engine_params window 에 `disp_scale`(매니페스트 symmetry.disp_scale)·`length_basis_ratio` 1 을 넣는다. 축대칭 지그는
+`params_si.section_elform` = 매니페스트 `jig.section_elform` 또는 시편 슬롯 ELFORM(module-boundaries.md §4.3).
+OutputRequest.field_percentile = `testspec.compression.valid_range_volume_percentile`. 초기 기울기 = 응답
+`window.toe_method`(압축 기본 max_slope), `VERIFY_UNITS` k_th = 압축식(recipe_checks.compression_stiffness).
 """
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as _dt
 import traceback
 import zipfile
@@ -75,11 +83,25 @@ def default_params_si(manifest: Mapping[str, Any]) -> dict[str, float]:
     return params
 
 
+def is_compression(manifest: Mapping[str, Any]) -> bool:
+    return manifest.get("test_type") == "compression"
+
+
+def is_axisym(manifest: Mapping[str, Any]) -> bool:
+    return ((manifest.get("specimen") or {}).get("element") or {}).get("topology") == "quad4_axisym"
+
+
 def reference_geometry(manifest: Mapping[str, Any], params_si: Mapping[str, float], testspec: Any) -> GeometrySpec:
-    """기준 치수 → GeometrySpec. 슬롯 region에 `layer:<i>`가 있으면 layered_box(두께 균등 분할), 아니면 box.
-    total_length가 없으면 span + 2·overhang (testspec.md §10.1)."""
+    """기준 치수 → GeometrySpec. 슬롯 region에 `layer:<i>`가 있으면 layered_box(층 방향 치수 균등 분할), 아니면 box.
+    굽힘: total_length가 없으면 span + 2·overhang (testspec.md §10.1). (1.4) 압축: 축대칭 레시피는 cylinder/frustum,
+    layered_box 층 두께는 height 균등 분할(stack z)."""
     dims = {k: float(v) for k, v in (manifest["verification"].get("reference_dimensions") or {}).items()}
-    if "total_length" not in dims and "span" in params_si:
+    if is_compression(manifest) and is_axisym(manifest):
+        kind = "frustum" if ("top_diameter" in dims and "bottom_diameter" in dims) else "cylinder"
+        region_part_ids = {str(reg): int(s["part_id"]) for s in manifest["material_slots"] for reg in s.get("regions", []) or []}
+        return GeometrySpec(kind=kind, dimensions=dims, placement=dict((manifest.get("specimen") or {}).get("placement") or {}),
+                            region_part_ids=region_part_ids, reference_points=tuple(testspec.reference_points(manifest)))
+    if not is_compression(manifest) and "total_length" not in dims and "span" in params_si:
         dims["total_length"] = params_si["span"] + 2.0 * params_si.get("overhang", 0.0)
     region_part_ids: dict[str, int] = {}
     layer_regions: list[str] = []
@@ -93,7 +115,8 @@ def reference_geometry(manifest: Mapping[str, Any], params_si: Mapping[str, floa
     if layer_regions:
         kind = "layered_box"
         n = len(layer_regions)
-        layers = tuple((r, dims["thickness"] / n) for r in sorted(layer_regions, key=lambda r: int(r.split(":")[1])))
+        stack = dims["height"] if is_compression(manifest) else dims["thickness"]
+        layers = tuple((r, stack / n) for r in sorted(layer_regions, key=lambda r: int(r.split(":")[1])))
     return GeometrySpec(kind=kind, dimensions=dims, layers=layers,
                         placement=dict((manifest.get("specimen") or {}).get("placement") or {}),
                         region_part_ids=region_part_ids,
@@ -121,12 +144,17 @@ def jig_spec(manifest: Mapping[str, Any], params_si: Mapping[str, float], mesh: 
     jig = manifest["jig"]
     p: dict[str, float] = {}
     for gen_key, pname in (jig.get("params") or {}).items():
-        if pname == "auto":
+        if pname == "auto":  # 생략 = 생성기 기본(예: platen_size = mesh.jig.platen_size_factor × 최대 횡치수)
             if gen_key == "roller_length":
                 el = manifest["specimen"]["element"]
                 p[gen_key] = float(geometry.dimensions.get("width", 0.0)) + 2.0 * float(el["target_size_m"])
             continue
         p[gen_key] = float(params_si[pname])
+    if is_axisym(manifest):  # (1.4) 축대칭 2D 강체 띠 ELFORM = 시편 슬롯 ELFORM (LS-DYNA 는 2D 요소 종류를 섞지 않는다)
+        elform = jig.get("section_elform")
+        if elform is None:
+            elform = (manifest["material_slots"][0].get("section") or {}).get("elform", 15)
+        p["section_elform"] = float(elform)
     rigid = dict(jig.get("rigid") or {
         "E": cfg.get("mesh.jig.rigid_E_pa"), "poisson": cfg.get("mesh.jig.rigid_poisson"),
         "density": cfg.get("mesh.jig.rigid_density_kg_m3")})
@@ -139,15 +167,42 @@ def jig_spec(manifest: Mapping[str, Any], params_si: Mapping[str, float], mesh: 
 
 
 def output_request(engine_params_si: Mapping[str, float], x_u: float, cfg: Config,
-                   history_nodes: Sequence[int] = ()) -> dict[str, float]:
+                   history_nodes: Sequence[int] = (), *, disp_scale: float = 1.0) -> dict[str, float]:
     """정렬 7단계(testspec.md §5): dt_out = Δx/(v·k), Δx = X_u / grid_points(격자 간격 근사), dt_plot = tend/frames,
-    dt_max = dt_out. 반환은 mo_dtout·mo_dtplt·mo_dtmax (SI)."""
+    dt_max = dt_out. 반환은 mo_dtout·mo_dtplt·mo_dtmax (SI). (1.4) X_u 는 전체 변형량 기준이고 mo_dend 는 모델 변위
+    (= 전체 / `symmetry.disp_scale`)이므로 기준축 속도 v = mo_dend·disp_scale / mo_tend."""
     tend = float(engine_params_si["mo_tend"])
     dend = float(engine_params_si["mo_dend"])
-    v = dend / tend
+    v = dend * float(disp_scale) / tend
     dx = x_u / max(int(cfg.get("alignment.grid_points")) - 1, 1)
     dt_out = dx / (v * int(cfg.get("alignment.output_oversample")))
     return {"mo_dtout": dt_out, "mo_dtplt": tend / int(cfg.get("solver.d3plot_frames")), "mo_dtmax": dt_out}
+
+
+def _output_request(prim: Mapping[str, float], field_percentile: float | None) -> OutputRequest:
+    """OutputRequest — (1.4) field_percentile 은 core 에 필드가 있을 때만 싣는다(없으면 추출 안 함)."""
+    kw: dict[str, Any] = {}
+    if field_percentile is not None and "field_percentile" in {f.name for f in dataclasses.fields(OutputRequest)}:
+        kw["field_percentile"] = float(field_percentile)
+    return OutputRequest(dt_out_s=prim["mo_dtout"], dt_plot_s=prim["mo_dtplt"], dt_max_s=prim["mo_dtmax"],
+                         history_nodes=(), **kw)
+
+
+def slope_method(manifest: Mapping[str, Any], response: Any, cfg: Config) -> str:
+    """초기 기울기 맞춤 방법: 응답 window.toe_method > (압축이면 testspec.compression.toe_method) > alignment.toe_method."""
+    w = getattr(response, "window", None)
+    m = getattr(w, "toe_method", None) if w is not None else None
+    if m:
+        return str(m)
+    if is_compression(manifest):
+        try:
+            return str(cfg.get("testspec.compression.toe_method"))
+        except KeyError:
+            return "max_slope"
+    try:
+        return str(cfg.get("alignment.toe_method"))
+    except KeyError:
+        return "force_window"
 
 
 class _DryRun:
@@ -175,22 +230,30 @@ class _DryRun:
             jig = jgen.mesh(jig_spec(m, params, mesh, self.cfg, geom), None, self.services.workdir("mesh", tag, "jig"))
         responses = tuple(self.testspec.responses(m, "displacement"))
         x_u = float(m["verification"]["reference_window_m"])
+        disp_scale = float((m.get("symmetry") or {}).get("disp_scale", 1.0) or 1.0)
         window = {"x_l": 0.0, "x_u": x_u, "X_l": 0.0, "X_u": x_u}
+        if is_compression(m):  # (1.4) plugins.md §4.5 engine_params 선택 키
+            window.update({"disp_scale": disp_scale, "length_basis_ratio": 1.0})
         a = m["solver"]["analysis"]
         modes = [a["primary"]] + ([a["fallback"]] if a.get("fallback", "none") != "none" else [])
         engine_params: dict[str, dict[str, float]] = {}
         for mode in modes:
             ep = dict(self.testspec.engine_params(window, mode, mesh))
-            ep.update(output_request(ep, x_u, self.cfg))
+            ep.update(output_request(ep, x_u, self.cfg, disp_scale=disp_scale if is_compression(m) else 1.0))
             engine_params[mode] = ep
         prim = engine_params[a["primary"]]
+        fp = None
+        if is_compression(m):
+            try:
+                fp = float(self.cfg.get("testspec.compression.valid_range_volume_percentile"))
+            except KeyError:
+                fp = 90.0
         return SimulationCase(
             case_id="verify-c1", test_key="verify", recipe_ref=self.recipe.recipe_ref, recipe_dir=Path(self.recipe.store_dir),
             manifest=m, params_si=params, engine_params_si=engine_params, specimen_mesh=mesh, jig_mesh=jig,
             slots=slot_bindings(m), responses=responses, analysis_primary=a["primary"],
             analysis_fallback=a.get("fallback", "none"),
-            output=OutputRequest(dt_out_s=prim["mo_dtout"], dt_plot_s=prim["mo_dtplt"], dt_max_s=prim["mo_dtmax"],
-                                 history_nodes=()),
+            output=_output_request(prim, fp),
         )
 
     def run_one(self, size_factor: float, materials: Mapping[str, NeutralMaterial]) -> tuple[SimulationCase, PreparedRun, RunStatus, Extracted]:
@@ -202,15 +265,19 @@ class _DryRun:
         return case, prepared, status, extracted
 
 
-def _beam_k_th(case: SimulationCase, materials: Mapping[str, NeutralMaterial]) -> float | None:
+def _k_th(case: SimulationCase, materials: Mapping[str, NeutralMaterial]) -> float | None:
+    """`VERIFY_UNITS` 이론 강성: 굽힘 보 이론 4·E·b·h³/L³, (1.4) 압축 E·A₀/h₀(frustum 식 포함). E = 슬롯 평균."""
     dims = case.manifest["verification"].get("reference_dimensions") or {}
-    span = case.params_si.get("span")
-    if span is None or "width" not in dims or "thickness" not in dims:
-        return None
     es = [materials[b.slot].elastic.youngs_modulus for b in case.slots if b.slot in materials]
     if not es:
         return None
-    return rc.beam_stiffness(sum(es) / len(es), float(dims["width"]), float(dims["thickness"]), float(span))
+    E_avg = sum(es) / len(es)
+    if is_compression(case.manifest):
+        return rc.compression_stiffness(E_avg, {k: float(v) for k, v in dims.items()})
+    span = case.params_si.get("span")
+    if span is None or "width" not in dims or "thickness" not in dims:
+        return None
+    return rc.beam_stiffness(E_avg, float(dims["width"]), float(dims["thickness"]), float(span))
 
 
 def _bundle(services: EngineServices) -> list[dict[str, str]]:
@@ -252,17 +319,19 @@ def verify_recipe(recipe: ResolvedRecipe, services: EngineServices, strict: bool
         checks.append(rc.check_response(extracted, case.responses, dr.cfg))
         main_resp = next((r for r in case.responses if r.kind == "curve"), None)
         curve = extracted.curves.get(main_resp.response_key) if main_resp else None
-        checks.append(rc.check_units(curve, _beam_k_th(case, materials), str(m.get("kind")), dr.cfg))
+        method = slope_method(m, main_resp, dr.cfg)
+        checks.append(rc.check_units(curve, _k_th(case, materials), str(m.get("kind")), dr.cfg, method=method))
         pen_fn = getattr(dr.solver, "initial_penetration_m", None)
         pen = pen_fn(prepared, status) if callable(pen_fn) else None
-        checks.append(rc.check_penetration(curve, pen, dr.cfg))
+        checks.append(rc.check_penetration(curve, pen, dr.cfg, method=method))
         mc = m["verification"].get("mesh_convergence") or {}
         conv_curves = []
         for f in factors:
             c = runs[float(f)][3].curves.get(main_resp.response_key) if main_resp else None
             if c is not None:
                 conv_curves.append((float(f), c))
-        checks.append(rc.check_mesh_convergence(conv_curves, mc.get("quantities") or ["initial_slope", "force_at_end"], dr.cfg))
+        checks.append(rc.check_mesh_convergence(conv_curves, mc.get("quantities") or ["initial_slope", "force_at_end"], dr.cfg,
+                                                method=method))
         ref_csv = m["verification"].get("reference_curve")
         if ref_csv and curve is not None and main_resp is not None:
             checks.append(dict(rc.check_reference_curve(curve, Path(recipe.store_dir) / ref_csv, main_resp, dr.cfg)))
@@ -288,4 +357,4 @@ def verify_recipe(recipe: ResolvedRecipe, services: EngineServices, strict: bool
     return report
 
 
-__all__ = ["verify_recipe", "load_reference_card", "slot_bindings", "reference_geometry", "output_request"]
+__all__ = ["verify_recipe", "load_reference_card", "slot_bindings", "reference_geometry", "output_request", "slope_method"]

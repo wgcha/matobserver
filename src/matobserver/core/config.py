@@ -67,6 +67,7 @@ class KeySpec:
     doc: str  # 정의 문서 / 근거 (예시 파일 주석에 쓰인다)
     types: tuple[type, ...] | None = None  # None이면 기본값 타입에서 추론
     choices: tuple[Any, ...] | None = None
+    gt: float | None = None  # 수치 하한(배타): 값 > gt 이어야 한다
 
     def accepted_types(self) -> tuple[type, ...]:
         if self.types is not None:
@@ -88,8 +89,8 @@ class KeySpec:
 
 
 def _k(key: str, default: Any, doc: str, *, types: tuple[type, ...] | None = None,
-       choices: tuple[Any, ...] | None = None) -> KeySpec:
-    return KeySpec(key, default, doc, types, choices)
+       choices: tuple[Any, ...] | None = None, gt: float | None = None) -> KeySpec:
+    return KeySpec(key, default, doc, types, choices, gt)
 
 
 _PLACEHOLDER = "미결(U-2): 자리표시값, plan 해석 예산 결정 대기"
@@ -240,7 +241,9 @@ KEY_SPECS: Final[tuple[KeySpec, ...]] = (
     _k("alignment.elastic_min_raw_points", 5, "testspec.md §5.1 / CURVE_NO_ELASTIC_REGION"),
     _k("alignment.toe_method", "force_window", "testspec.md §5.2(1.4): 토우 맞춤 방법", choices=("force_window", "max_slope")),
     _k("alignment.max_slope_window_frac", 0.02, "testspec.md §5.2(1.4): 허용 범위 0.001-0.05 (G3-8)", types=_NUM),
-    _k("alignment.max_slope_band", 0.9, "testspec.md §5.2(1.4): k >= band * k_max (G3-8)", types=_NUM),
+    _k("alignment.max_slope_band", 0.7, "testspec.md §5.2(1.6: 0.7, 1.4-1.5: 0.9): k >= band * k_max (G3-8)", types=_NUM),
+    _k("alignment.max_slope_slope_tol", 0.03, "testspec.md §5.2(1.6): 창 기울기 잡음 허용 tau (> 0, 창 폭 w_n) (G3-8)", types=_NUM,
+       gt=0.0),
     # ---- objective · cases · identifiability ----
     _k("objective.region_weights", {"elastic": 1.0, "plastic": 1.0}, "testspec.md §8: 구간 가중 w_k", types=(dict,)),
     _k("objective.shortfall_penalty", 1.0, "testspec.md §5 8단계 / §8 λ_s", types=_NUM),
@@ -379,6 +382,8 @@ def _validate(key: str, value: Any) -> Any:
             raise ConfigError(f"config key {key!r}: expected {_type_name(types)}, got {type(value).__name__} ({value!r})")
     if spec.choices is not None and value not in spec.choices:
         raise ConfigError(f"config key {key!r}: must be one of {list(spec.choices)}, got {value!r}")
+    if spec.gt is not None and isinstance(value, (int, float)) and not value > spec.gt:
+        raise ConfigError(f"config key {key!r}: must be > {spec.gt:g}, got {value!r}")
     return value
 
 

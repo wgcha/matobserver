@@ -283,3 +283,185 @@ def test_s9_single_element_real_run(tmp_path):
     sel = (c.x > 1e-3) & (c.x <= m.table[-1].plastic_strain)
     ref = np.interp(c.x[sel], [r.plastic_strain for r in m.table], [r.true_stress for r in m.table])
     assert np.max(np.abs(c.y[sel] - ref) / ref) <= float(a.config.get("verify.roundtrip_tol"))
+
+
+# ================================================================ (1.4) 압축: 능력·family (가짜) + 실제 실행 S-16·S-17
+import dataclasses  # noqa: E402
+import json  # noqa: E402
+import math  # noqa: E402
+
+from matobserver.core.errors import IncompatibleMaterial  # noqa: E402
+
+
+def test_capabilities_14_and_version():
+    a = ss.fake_adapter()
+    c = a.capabilities()
+    assert a.version == "1.1.0" and LsDynaAdapter.version == "1.1.0"
+    assert {"nodout_radial_max", "field_percentile"} <= c.extractors
+    assert getattr(c, "model_dimensions", a.MODEL_DIMENSIONS) == frozenset({"3d", "axisym"})
+    assert getattr(c, "material_families", a.MATERIAL_FAMILIES) == frozenset({"j2_plasticity"})
+
+
+def test_s17_family_and_blocks_rejected_on_prepare_and_render(tmp_path):
+    a = ss.fake_adapter()
+    el = ss.compression_material().elastic
+    case = ss.make_case("compression-axisym", tmp_path)
+    with pytest.raises(IncompatibleMaterial, match="family"):
+        a.prepare(case, {"body": ss.NeutralMaterial14(el, family="crushable_foam")}, tmp_path / "x")
+    with pytest.raises(IncompatibleMaterial, match="blocks"):
+        a.prepare(case, {"body": ss.NeutralMaterial14(el, blocks={"hyperelastic": {"c10": 1.0}})}, tmp_path / "y")
+    with pytest.raises(IncompatibleMaterial):
+        a.render_card(ss.NeutralMaterial14(el, family="cohesive"), case.slots[0], {})
+
+
+def test_axisym_thickness_option_written(tmp_path):
+    a = ss.fake_adapter()
+    a.options["axisym_thickness_mm"] = 10.0
+    case = ss.make_case("compression-axisym", tmp_path)
+    prep = a.prepare(case, {"body": ss.compression_material()}, tmp_path / "t10")
+    sec = next(b for b in kfile.read_k(prep.workdir / "mo_mat_body.k") if b.name == "SECTION_SHELL")
+    assert [float(v) for v in kfile.split_fields(sec.lines[1])[:4]] == [10.0] * 4
+    # implicit + fallback explicit 덱도 같은 옵션
+    sec2 = next(b for b in kfile.read_k(prep.workdir / "explicit" / "mo_mat_body.k") if b.name == "SECTION_SHELL")
+    assert kfile.split_fields(sec2.lines[1]) == kfile.split_fields(sec.lines[1])
+
+
+# ---------------------------------------------------------------- 실제 LS-DYNA (G3 근거 데이터 기록)
+def _g3_record(tmp_path, name: str, data: dict) -> None:
+    """G3 비교값 기록: tmp 폴더 JSON + 환경변수 MATOBSERVER_G3_DIR 이 있으면 그 폴더에도(Verifier 수집용)."""
+    text = json.dumps(data, indent=2, sort_keys=True, default=float)
+    (tmp_path / f"{name}.json").write_text(text)
+    out = os.environ.get("MATOBSERVER_G3_DIR")
+    if out:
+        Path(out).mkdir(parents=True, exist_ok=True)
+        (Path(out) / f"{name}.json").write_text(text)
+    print(f"[G3] {name}: {text}")
+
+
+def _real_compression_case(tmp_path, recipe, *, n=12, x_u=0.0002, mu=0.0, elform=None, sub="c"):
+    d = tmp_path / sub
+    if recipe == "compression-axisym":
+        mesh = ss.write_axisym_specimen(d / "mesh", nr=n, ny=2 * n)
+    elif recipe == "compression-quarter":
+        mesh = ss.write_quarter_box(d / "mesh", nx=n // 2, ny=n // 2, nz=n)
+    else:
+        mesh = ss.write_eighth_box(d / "mesh", nx=n // 2, ny=n // 2, nz=n // 2)
+    jig = ss.write_platen_jig(d / "mesh" / "jig", mesh, n=2 * n, elform=elform or 15)
+    case = ss.make_case(recipe, d, mesh=mesh, jig=jig, x_u=x_u, params={"fric": mu})
+    if elform is not None and recipe == "compression-axisym":
+        slots = tuple(dataclasses.replace(b, section={**dict(b.section), "elform": elform}) for b in case.slots)
+        case = dataclasses.replace(case, slots=slots)
+    return case
+
+
+def _run_real(a, case, mat, workdir):
+    prep = a.prepare(case, {"body": mat}, workdir, mode="implicit")
+    st = a.run(prep, int(a.config.get("solver.lsdyna.ncpu")), float(a.config.get("solver.run_timeout_s")), Never())
+    return prep, st
+
+
+def _k0(c):
+    from matobserver.core.config import Config
+    from matobserver.verify.recipe_checks import fitted_slope
+
+    return fitted_slope(c.x, c.y, Config(), "max_slope")
+
+
+@pytest.mark.lsdyna
+def test_s16_axisym_cylinder_implicit_slope_and_g3_data(tmp_path):
+    """S-16: 축대칭 원기둥 h/D = 1 implicit 정상 종료·음 면적 없음, 무마찰(μ = 0) 초기 기울기 vs E·A₀/h₀ ≤3%.
+    기록(G3-1·2·3·4·5): ELFORM 14·15·3D eighth hex8 기울기, μ = 0.1·공칭 0.3 하중, rcforc 접촉 1 존재, hourglass/내부
+    에너지 비, 두께 칸 1.0 vs 10.0 결과 차."""
+    a = _real_adapter()
+    E = 7.0e10
+    elastic = ss.compression_material(E=E, sy=None)
+    k_th = E * math.pi * ss.CYL_D ** 2 / 4.0 / ss.CYL_H
+    g3: dict = {"k_th_N_per_m": k_th}
+    curves = {}
+    for elform in (15, 14):
+        case = _real_compression_case(tmp_path, "compression-axisym", elform=elform, sub=f"e{elform}")
+        prep, st = _run_real(a, case, elastic, tmp_path / f"run{elform}")
+        assert st.state is RunState.NORMAL and st.mode_used == "implicit", st.termination_message
+        d3hsp = (Path(prep.main_file).parent / "d3hsp").read_text(errors="replace").lower()
+        assert "negative volume" not in d3hsp and "negative area" not in d3hsp
+        ex = a.extract(prep, st)
+        c = ex.curves["force_disp"]
+        assert len(c.x) >= 20, "G3-3: rcforc contact 1 (2D contact) output missing"
+        curves[elform] = c
+        g3[f"elform{elform}_k_ratio"] = _k0(c) / k_th
+        try:
+            from matobserver.solvers.lsdyna.binout import open_binout
+
+            src = open_binout(Path(prep.main_file).parent)
+            hg = np.asarray(src.read("glstat", "hourglass_energy"), float)
+            ie = np.asarray(src.read("glstat", "internal_energy"), float)
+            g3[f"elform{elform}_hourglass_ie_ratio_max"] = float(np.max(hg[1:] / np.maximum(ie[1:], 1e-30)))  # G3-4
+        except Exception as e:  # noqa: BLE001
+            g3[f"elform{elform}_hourglass_ie_ratio_max"] = f"unavailable: {e!r}"
+    assert abs(g3["elform15_k_ratio"] - 1.0) <= 0.03  # S-16 판정 (G3-2: force_scale 2π 가정 포함)
+    # G3-5: 두께 칸 10.0
+    a10 = _real_adapter()
+    a10.options["axisym_thickness_mm"] = 10.0
+    case = _real_compression_case(tmp_path, "compression-axisym", sub="t10")
+    prep, st = _run_real(a10, case, elastic, tmp_path / "run_t10")
+    c10 = a10.extract(prep, st).curves["force_disp"]
+    g3["thickness_10_vs_1_max_rel_diff"] = float(np.max(np.abs(c10.y - curves[15].y)) / np.max(np.abs(curves[15].y)))
+    # G3-1: 3D eighth hex8 기준 해
+    case8 = _real_compression_case(tmp_path, "compression-eighth", sub="e8")
+    prep8, st8 = _run_real(a, case8, elastic, tmp_path / "run8")
+    assert st8.state is RunState.NORMAL, st8.termination_message
+    k8 = _k0(a.extract(prep8, st8).curves["force_disp"])
+    g3["hex8_eighth_k_ratio"] = k8 / k_th
+    g3["elform15_vs_hex8_slope_diff"] = g3["elform15_k_ratio"] * k_th / k8 - 1.0
+    g3["elform14_vs_hex8_slope_diff"] = g3["elform14_k_ratio"] * k_th / k8 - 1.0
+    # G3-1: μ = 0.1, 공칭 변형률 0.3 하중(ELFORM 14·15·hex8)
+    plastic = ss.compression_material(E=E, sy=2.0e8)
+    x_u = 0.3 * ss.CYL_H
+    for tag, recipe, ef in (("elform15", "compression-axisym", 15), ("elform14", "compression-axisym", 14),
+                            ("hex8", "compression-eighth", None)):
+        cs = _real_compression_case(tmp_path, recipe, x_u=x_u, mu=0.1, elform=ef, sub=f"p_{tag}")
+        pp, sp = _run_real(a, cs, plastic, tmp_path / f"runp_{tag}")
+        g3[f"{tag}_mu0.1_state"] = sp.state.value
+        if sp.state is RunState.NORMAL:
+            cc = a.extract(pp, sp).curves["force_disp"]
+            g3[f"{tag}_mu0.1_F_at_0.3_N"] = float(np.interp(x_u, cc.x, cc.y))
+    _g3_record(tmp_path, "s16_axisym", g3)
+
+
+@pytest.mark.lsdyna
+def test_s17_eighth_box_slope_and_quarter_comparison(tmp_path):
+    """S-17: 3D eighth box 초기 기울기 vs E·W·T/h₀ ≤3%, μ = 0.1 소성 하중이 quarter 전 높이 모델과 ≤1%(G3-11)."""
+    a = _real_adapter()
+    E = 7.0e10
+    k_th = E * ss.BOX_W * ss.BOX_T / ss.BOX_H
+    case = _real_compression_case(tmp_path, "compression-eighth", sub="el")
+    prep, st = _run_real(a, case, ss.compression_material(E=E, sy=None), tmp_path / "run_el")
+    assert st.state is RunState.NORMAL, st.termination_message
+    k = _k0(a.extract(prep, st).curves["force_disp"])
+    g3 = {"eighth_k_ratio": k / k_th}
+    assert abs(k / k_th - 1.0) <= 0.03
+    plastic = ss.compression_material(E=E, sy=2.0e8)
+    x_u = 0.3 * ss.BOX_H
+    loads = {}
+    for recipe in ("compression-eighth", "compression-quarter"):
+        cs = _real_compression_case(tmp_path, recipe, x_u=x_u, mu=0.1, sub=f"p_{recipe}")
+        pp, sp = _run_real(a, cs, plastic, tmp_path / f"runp_{recipe}")
+        assert sp.state is RunState.NORMAL, sp.termination_message
+        cc = a.extract(pp, sp).curves["force_disp"]
+        loads[recipe] = float(np.interp(x_u, cc.x, cc.y))
+    g3.update({f"{r}_F_at_0.3_N": v for r, v in loads.items()})
+    rel = abs(loads["compression-eighth"] / loads["compression-quarter"] - 1.0)
+    g3["eighth_vs_quarter_rel_diff"] = rel
+    _g3_record(tmp_path, "s17_eighth", g3)
+    assert rel <= 0.01  # G3-11
+
+
+@pytest.mark.lsdyna
+def test_g3_9_axisym_mu03_to_nominal_06_implicit(tmp_path):
+    """G3-9: 축대칭 μ = 0.3 에서 공칭 0.6 까지 implicit 정상 종료(기록 + 판정)."""
+    a = _real_adapter()
+    cs = _real_compression_case(tmp_path, "compression-axisym", x_u=0.6 * ss.CYL_H, mu=0.3, sub="g39")
+    pp, sp = _run_real(a, cs, ss.compression_material(), tmp_path / "run_g39")
+    _g3_record(tmp_path, "g3_9_axisym_mu03", {"state": sp.state.value, "mode_used": sp.mode_used,
+                                              "message": sp.termination_message})
+    assert sp.state is RunState.NORMAL and sp.mode_used == "implicit"

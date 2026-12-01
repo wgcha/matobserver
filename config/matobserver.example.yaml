@@ -302,8 +302,10 @@ alignment:
   toe_method: force_window
   # testspec.md §5.2(1.4): 허용 범위 0.001-0.05 (G3-8)
   max_slope_window_frac: 0.02
-  # testspec.md §5.2(1.4): k >= band * k_max (G3-8)
-  max_slope_band: 0.9
+  # testspec.md §5.2(1.6: 0.7, 1.4-1.5: 0.9): k >= band * k_max (G3-8)
+  max_slope_band: 0.7
+  # testspec.md §5.2(1.6): 창 기울기 잡음 허용 tau (> 0, 창 폭 w_n) (G3-8)
+  max_slope_slope_tol: 0.03
 
 objective:
   # testspec.md §8: 구간 가중 w_k

@@ -12,11 +12,17 @@
 | `long_format` | 재료 카드 long 형식 `auto`, `never`, `always` |
 | `single_element_stress_var`, `single_element_steps` | 1요소 덱 결과 변수·증분 수 |
 | `env` | 배치 실행 환경변수 추가(사내 라이선스 서버 등, 치환 없음) |
+| `axisym_thickness_mm` | (1.4) 축대칭 `*SECTION_SHELL` 두께 칸 T1–T4 [mm] (기본 1.0 — G3-5 비교용) |
 
 설정 `solver.lsdyna.batch_env`(맵, 값에 batch_command 와 같은 치환 키)는 자식 환경변수로 주입한다. 키가 설정 표에
 없으면(계약 반영 전) 기본값 `DEFAULT_BATCH_ENV` = `{"MO_NCPU": "{ncpu}"}`.
 
 상태는 객체에 두지 않는다(`PreparedRun` 핸들). 예외: 마지막으로 읽은 솔버 버전 문자열(`solver_version()`).
+
+(1.4, 버전 1.1.0) 축대칭 2D(`model_dimensions = {"3d", "axisym"}`)·1/8 대칭, `nodout_radial_max`·`field_percentile`
+추출기, `material_families = {"j2_plasticity"}`(다른 family → IncompatibleMaterial). core 1.4 타입 반영 전에는 새 필드를
+`getattr` 기본값(1.3 의미)으로 읽고, 새 capabilities 필드는 core 에 있을 때만 채운다(클래스 속성 `MODEL_DIMENSIONS`·
+`MATERIAL_FAMILIES`로도 노출).
 """
 
 from __future__ import annotations
@@ -44,8 +50,8 @@ from ...core.types import (
     SolverCapabilities,
 )
 from ...core.units import UNIT_SYSTEM
-from ...deck.assemble import assemble
-from ...deck.materials import SUPPORTED_EXTENSIONS, card_text, check_extensions
+from ...deck.assemble import assemble, model_dimension, raise_incompatible_case
+from ...deck.materials import AXISYM_THICKNESS_MM, SUPPORTED_EXTENSIONS, SUPPORTED_FAMILIES, card_text, check_extensions
 from .binout import open_binout
 from .extract import SUPPORTED_EXTRACTORS, ExtractSettings, extract_case
 from .runner import RunnerSettings, run_batch
@@ -107,7 +113,9 @@ def keep_level(cfg: Config, *, best: bool) -> Keep:
 
 class LsDynaAdapter:
     name: ClassVar[str] = "lsdyna"
-    version: ClassVar[str] = "1.0.0"
+    version: ClassVar[str] = "1.1.0"  # (1.4) 축대칭·대칭 배율·nodout_radial_max·field_percentile — plugins.md §2 MINOR
+    MODEL_DIMENSIONS: ClassVar[frozenset[str]] = frozenset({"3d", "axisym"})
+    MATERIAL_FAMILIES: ClassVar[frozenset[str]] = frozenset(SUPPORTED_FAMILIES)
 
     def __init__(self, options: Mapping[str, Any] | None = None) -> None:
         opts = dict(options or {})
@@ -164,8 +172,13 @@ class LsDynaAdapter:
             unit_system=UNIT_SYSTEM,
             supports_overrides=True,
         )
-        if "card_format" in {f.name for f in dataclasses.fields(SolverCapabilities)}:  # (1.1) core 반영 후
+        names = {f.name for f in dataclasses.fields(SolverCapabilities)}
+        if "card_format" in names:  # (1.1) core 반영 후
             kw["card_format"] = CARD_FORMAT
+        if "model_dimensions" in names:  # (1.4) core 반영 후
+            kw["model_dimensions"] = self.MODEL_DIMENSIONS
+        if "material_families" in names:
+            kw["material_families"] = self.MATERIAL_FAMILIES
         return SolverCapabilities(**kw)
 
     def render_card(self, neutral: NeutralMaterial, slot: SlotBinding, options: Mapping[str, Any] | None = None) -> str:
@@ -180,16 +193,20 @@ class LsDynaAdapter:
                 mode: Literal["implicit", "explicit"] | None = None,
                 overrides: RunOverrides | None = None) -> PreparedRun:
         for m in materials.values():
-            check_extensions(m)
+            check_extensions(m)  # (1.4) family 검사 포함 (S17)
+        dim = model_dimension(case)
+        if dim not in self.MODEL_DIMENSIONS:
+            raise_incompatible_case(f"lsdyna does not support model dimension {dim!r}")
         if overrides is not None:
             if mode == "implicit":
                 raise ValueError("RunOverrides require mode='explicit'")
             mode = "explicit"
         mode = mode or case.analysis_primary
-        long_format = self.options.get("long_format", "auto")
-        deck = assemble(case, materials, Path(workdir), mode, overrides, long_format=long_format)
+        kw = {"long_format": self.options.get("long_format", "auto"),
+              "shell_thickness_mm": float(self.options.get("axisym_thickness_mm", AXISYM_THICKNESS_MM))}
+        deck = assemble(case, materials, Path(workdir), mode, overrides, **kw)
         if overrides is None and mode == "implicit" and case.analysis_fallback == "explicit":
-            assemble(case, materials, Path(workdir) / FALLBACK_DIR, "explicit", None, long_format=long_format)
+            assemble(case, materials, Path(workdir) / FALLBACK_DIR, "explicit", None, **kw)
         return PreparedRun(workdir=Path(workdir), case=case, main_file=deck.main_file, mode=mode)
 
     def _fallback_main(self, prepared: PreparedRun) -> Path:

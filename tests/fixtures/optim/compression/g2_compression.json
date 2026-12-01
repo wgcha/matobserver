@@ -1,0 +1,137 @@
+{
+ "_doc": "G2-압축 픽스처 (module-boundaries.md §5.3 O-22–O-28·O-37·O-40, testspec.md §8.4 O-26). SI. 노이즈 시드 1–13, 곡선 잡음 default_rng(seed), 배럴링 잡음 default_rng([seed, 1])(독립 흐름, 2026-12-01). (1.6) 기본 설정 판정: 잡 설정·테이블 슬롯 옵션 없음, 원시 점 수 = MatNexus curve_max_points 5000(2000점 변형은 테스트 인자).",
+ "material": {
+  "E": 2500000000.0,
+  "swift": [
+   90000000.0,
+   0.01,
+   0.15
+  ],
+  "nu": 0.38,
+  "rho": 1200.0
+ },
+ "cylinder": {
+  "D0": 0.01
+ },
+ "raw_points": 5000,
+ "compliance_m_per_n": 0.0,
+ "o22": {
+  "h_over_D": 1.5,
+  "mu": 0.1,
+  "strain_max": 0.02
+ },
+ "o23": {
+  "h_over_D": [
+   1.0,
+   1.5
+  ],
+  "mu": 0.1,
+  "strain_max": 0.4
+ },
+ "o24": {
+  "h_over_D": 1.0,
+  "mu_true": [
+   0.05,
+   0.15,
+   0.3
+  ],
+  "strain_max": 0.4
+ },
+ "o26": {
+  "E": 70000000000.0,
+  "swift": [
+   500000000.0,
+   0.01,
+   0.2
+  ],
+  "D0": 0.01,
+  "mu_true": 0.1,
+  "cases": {
+   "i": {
+    "h_over_D": 3.0,
+    "strain_max": 0.01,
+    "d_t": 0.0128
+   },
+   "ii": {
+    "h_over_D": 0.5,
+    "strain_max": 0.4,
+    "d_t": 0.19
+   }
+  }
+ },
+ "o27": {
+  "bending": {
+   "width": 0.01,
+   "thickness": 0.004,
+   "span": 0.064,
+   "total_length": 0.08,
+   "d_max": 0.006,
+   "compliance_m_per_n": 1.8e-07
+  },
+  "compression": {
+   "h_over_D": 1.0,
+   "mu_true": 0.15,
+   "strain_max": 0.4
+  }
+ },
+ "o28": {
+  "slots": {
+   "a": {
+    "E": 2500000000.0,
+    "swift": [
+     90000000.0,
+     0.01,
+     0.15
+    ]
+   },
+   "b": {
+    "E": 4000000000.0,
+    "swift": [
+     150000000.0,
+     0.01,
+     0.12
+    ]
+   }
+  },
+  "width": 0.01,
+  "thickness": 0.004,
+  "layers": [
+   [
+    "a",
+    0.001
+   ],
+   [
+    "b",
+    0.003
+   ]
+  ],
+  "bending": {
+   "span": 0.064,
+   "total_length": 0.08,
+   "d_max": 0.006
+  },
+  "compression": {
+   "height": 0.004,
+   "strain_max": 0.3,
+   "mu": 0.1,
+   "layers": [
+    [
+     "a",
+     0.003
+    ],
+    [
+     "b",
+     0.001
+    ]
+   ]
+  },
+  "_doc": "굽힘 층 a 1 mm·b 3 mm, 압축 층 a 3 mm·b 1 mm (두 시험의 E 민감도 방향이 달라 조건수 ≈2.5; 같은 2+2 적층은 ≈17로 거의 비식별)"
+ },
+ "o37": {
+  "E": 2500000000.0,
+  "C_true": 2e-07,
+  "h_over_D": 1.0,
+  "strain_max": 0.3,
+  "mu": 0.1
+ }
+}

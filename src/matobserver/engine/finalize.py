@@ -42,6 +42,12 @@ ASSUMPTION_TEXT = {
     "COMPLIANCE_FROM_RECIPE": "컴플라이언스는 레시피 교정값",
     "ELASTIC_ONLY": "탄성 계수만 식별(취성 재료)",
     "FRICTION_FIXED": "지그–시편 마찰 고정",
+    # (1.4) result.md §4.2
+    "FRICTION_COULOMB": "압판 마찰을 Coulomb 상수 μ로 모델링",
+    "FRICTION_IDENTIFIED": "마찰 계수 μ를 식별함",
+    "AXISYMMETRIC_MODEL": "축대칭 2D 해석(시편·하중 축대칭 가정)",
+    "SYMMETRY_EIGHTH": "1/8 대칭(상·하 압판 마찰 동일 가정)",
+    "BARREL_AFTER_UNLOAD": "배럴링 지름은 제하 후 측정값을 최종 변위 해석값과 비교(탄성 회복 무시)",
 }
 
 MEDIA = {".json": "application/json", ".csv": "text/csv", ".k": "text/plain", ".zip": "application/zip"}
@@ -125,16 +131,32 @@ class Artifacts:
 # 카드·유효 범위
 # ======================================================================================
 def valid_ranges(prep: Prepared, rec: EvalRecord) -> dict[str, dict[str, Any]]:
+    """슬롯별 εp_valid = 기여 케이스별 값 중 최대(result.md §3.2). (1.4) 압축 기여분(케이스 OutputRequest.field_percentile
+    있음) = min(field_max, 체적 가중 p-백분위), 백분위가 정하면 source = field_percentile (testspec.md §13.13)."""
     out: dict[str, dict[str, Any]] = {}
-    for co in rec.cases.values():
+    pcase = {}
+    for tc in prep.tests:
+        for cc in tc.cases:
+            if cc.sim_case is not None:
+                pcase[cc.case_id] = getattr(cc.sim_case.output, "field_percentile", None)
+    for cid, co in rec.cases.items():
         if co.extracted is None:
             continue
+        fp = getattr(co.extracted, "field_percentile", None) or {}
         for slot, fm in co.extracted.field_max.items():
             v = fm.get("eff_plastic_strain")
             if v is None:
                 continue
+            v = float(v)
+            src = "field_max"
+            if pcase.get(cid) is not None and slot in fp and fp[slot].get("value") is not None:
+                pv = float(fp[slot]["value"])
+                if pv < v:
+                    v, src = pv, "field_percentile"
             cur = out.setdefault(slot, {"max_plastic_strain": 0.0, "source": "field_max", "test_keys": []})
-            cur["max_plastic_strain"] = max(cur["max_plastic_strain"], float(v))
+            if v > cur["max_plastic_strain"] or not cur["test_keys"]:
+                cur["source"] = src if v >= cur["max_plastic_strain"] else cur["source"]
+            cur["max_plastic_strain"] = max(cur["max_plastic_strain"], v)
             if co.test_key not in cur["test_keys"]:
                 cur["test_keys"].append(co.test_key)
     return out
@@ -156,10 +178,16 @@ def _valid_range_record(prep: Prepared, ev: Evaluator, theta: Mapping[str, float
                     continue
                 saved[cc.case_id] = (cc, sc)
                 eng = {}
+                from .context import disp_scale, length_basis_ratio
+
+                target = float(cc.X_u)
+                g, ds = length_basis_ratio(tc, cc), disp_scale(tc, cc)
+                if g != 1.0 or ds != 1.0:  # (1.4) 모델 좌표 = 전체 변형 × g / disp_scale
+                    target = float(cc.X_u) * g / ds
                 for mode, ep in sc.engine_params_si.items():
                     ep = dict(ep)
-                    f = cc.X_u / float(ep["mo_dend"])
-                    ep["mo_dend"] = float(cc.X_u)
+                    f = target / float(ep["mo_dend"])
+                    ep["mo_dend"] = target
                     if mode == "explicit":
                         ep["mo_tend"] = float(ep["mo_tend"]) * f
                     ep.update(AL.output_intervals(cc.dx_min, ep["mo_dend"], ep["mo_tend"], cfg))
@@ -198,7 +226,7 @@ def result_card(sc: SlotCtx, local: Mapping[str, float], eps_valid: float | None
     if coeff:
         s_max = max(ev, 2.0 * first)
         opts = dict(sc.options)
-        opts.update({"max_strain": s_max, "table_points": int(cfg.get("result.table_points")),
+        opts.update({"max_strain": s_max, "max_strain_auto": False, "table_points": int(cfg.get("result.table_points")),
                      "table_spacing": cfg.get("result.table_spacing"), "table_first_step": first})
         m = type(sc.model)(opts)
         m.bind(sc.reference)
@@ -268,6 +296,8 @@ def finalize(*, prep: Prepared, ev: Evaluator, services: Any, results: list, the
              t_start: float, wall: float, created_at: str) -> dict[str, Any]:
     cfg, reg = services.config, services.registry
     spec = prep.spec
+    prep._cfg = cfg  # type: ignore[attr-defined]
+    prep._theta = dict(theta)  # type: ignore[attr-defined]
     warnings: list[dict[str, Any]] = list(prep.warnings) + list(diag_warnings)
     arts = Artifacts(services)
     tol_b = float(cfg.get("result.at_bound_tol"))
@@ -328,6 +358,7 @@ def finalize(*, prep: Prepared, ev: Evaluator, services: Any, results: list, the
             "identified_params": identified, "fixed_params": fixed,
             "valid_range": (clean(rng) if (rng is not None and card.table is not None) else None),
             "extrapolation": extrap, "hardening": clean(hard), "derived": {"lsdyna_keyword": kw},
+            "material_family": str(getattr(caps, "family", "j2_plasticity")),
         })
 
     # ---- 왕복 검사 (§4.9) ----
@@ -380,13 +411,13 @@ def finalize(*, prep: Prepared, ev: Evaluator, services: Any, results: list, the
     meta = {
         "test_types": sorted({tc.spec_name for tc in prep.tests}),
         "matnexus_test_type_keys": sorted({k for tc in prep.tests for k in tc.spec.matnexus_test_type_keys}),
-        "tests": [_test_summary(tc, test_theta.get(tc.key, {}), tol_b) for tc in prep.tests],
+        "tests": [_test_summary(tc, test_theta.get(tc.key, {}), tol_b, prep, cfg) for tc in prep.tests],
         "assumptions": _assumptions(prep, final_cards),
         "residuals": _residuals(results, final_rec),
         "uncertainty": _uncertainty(prep, theta, final_rec),
         "identifiability": {"precheck": prep.precheck, "post_fit": post_fit, "flags": flags,
                             "recommendations": diag_raw.get("recommendations", [])},
-        "compliance": [tc.compliance_info for tc in prep.tests],
+        "compliance": [_compliance(tc, test_theta.get(tc.key, {})) for tc in prep.tests],
         "equivalence": _equivalence(prep),
         "termination": _termination(results, elapsed, prep),
         "roundtrip": rt,
@@ -509,21 +540,31 @@ def _dedupe(ws: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
-def _test_summary(tc: TestCtx, tparams: Mapping[str, float], tol_b: float) -> dict[str, Any]:
+def _test_summary(tc: TestCtx, tparams: Mapping[str, float], tol_b: float, prep: Prepared | None = None,
+                  cfg: Any = None) -> dict[str, Any]:
     cc0 = tc.cases[0] if tc.cases else None
     ats = [at for rc in tc.runs for at in rc.aligned.values() if at.ok]
     idp = {}
+    fixed_t = prep.fixed_test_params if prep is not None else {}
     for p in tc.space.params:
         local = p.name[len(f"_test.{tc.key}."):]
-        if local in tparams:
+        if local in tparams and p.name not in fixed_t:  # 체크로 고정된 μ는 식별 변수가 아니다
             idp[local] = _param_result(p, tparams[local], tol_b)
     g = cc0.geometry if cc0 is not None else None
-    return {
+    geom = {"kind": (tc.kind if tc.geometry_raw.get("kind") in (None, "auto") else tc.geometry_raw.get("kind")),
+            "dimensions": dict(g.dimensions) if g else {},
+            **({"layers": [{"region": r, "thickness": t} for r, t in g.layers]} if g and g.layers else {}),
+            **({"stack_axis": g.stack_axis} if g and g.kind == "layered_box" else {})}
+    if tc.kind_requested is not None and tc.kind_requested != geom["kind"]:
+        geom["kind_requested"] = tc.kind_requested
+    xfin = {rc.run.run_id: rc.x_final for rc in tc.runs
+            if any(r.kind == "scalar" and r.response_key not in rc.scalar_excluded
+                   and r.response_key in (rc.data.scalars or {}) for r in tc.responses)}
+    cuts = [a.cut_by for a in ats if a.cut_by]
+    out = {
         "test_key": tc.key, "test_type": tc.spec_name, "recipe_ref": tc.test.recipe.recipe_ref,
         "recipe_params": dict(cc0.params_si) if cc0 else {},
-        "geometry": {"kind": tc.geometry_raw.get("kind"), "dimensions": dict(g.dimensions) if g else {},
-                     **({"layers": [{"region": r, "thickness": t} for r, t in g.layers]} if g and g.layers else {}),
-                     **({"stack_axis": g.stack_axis} if g and g.kind == "layered_box" else {})},
+        "geometry": geom,
         "displacement_channel": tc.x_quantity,
         "runs": [{"run_id": rc.run.run_id, "specimen_id": rc.run.specimen_id, "case_id": rc.case_id,
                   "source_sha256": rc.run.source_sha256, "conditions": dict(rc.run.conditions)} for rc in tc.runs],
@@ -532,10 +573,78 @@ def _test_summary(tc: TestCtx, tparams: Mapping[str, float], tol_b: float) -> di
                    "symmetry": (c.mesh.symmetry if c.mesh else None)} for c in tc.cases],
         "window": {"axis": tc.x_quantity, "x_min": min((a.X_l for a in ats), default=None),
                    "x_max": max((a.X_u for a in ats), default=None),
-                   "x_elastic_end": (float(np.mean([a.x_e for a in ats])) if ats else None)},
+                   "x_elastic_end": (float(np.mean([a.x_e for a in ats])) if ats else None),
+                   "x_toe_fit_hi": (float(np.mean([a.x_toe_fit_hi for a in ats if a.x_toe_fit_hi is not None]))
+                                    if any(a.x_toe_fit_hi is not None for a in ats) else None),
+                   "x_toe_window_m": (float(np.mean([a.x_toe_window_m for a in ats if a.x_toe_window_m is not None]))
+                                      if any(a.x_toe_window_m is not None for a in ats) else None),  # (1.6)
+                   "x_final": (xfin or None),
+                   "cut_by": (max(set(cuts), key=cuts.count) if cuts else None)},
         "identified_params": idp,
+        "friction": _friction_summary(tc, tparams, prep),
+        "scalars": {r.response_key: {"runs_with_value": sum(1 for rc in tc.runs if r.response_key in (rc.data.scalars or {})),
+                                     "runs_total": len(tc.runs)} for r in tc.responses if r.kind == "scalar"},
+        "sign_flipped": {rc.run.run_id: dict((rc.data.meta or {}).get("sign_flipped"))
+                         for rc in tc.runs if (rc.data.meta or {}).get("sign_flipped") is not None},
+        "dimension_sources": _dimension_sources(tc),
         "weight": tc.weight,
     }
+    if cfg is not None:
+        from .context import region_weights_applied
+
+        out["region_weights_applied"] = region_weights_applied(tc, cfg)
+    return out
+
+
+def _dimension_sources(tc: TestCtx) -> dict[str, dict[str, str]]:
+    """result.md §4.1 dimension_sources: RunRecord.specimen_meta.dimension_sources(Backend) + 요청 값은 request."""
+    out: dict[str, dict[str, str]] = {}
+    for rc in tc.runs:
+        fn = getattr(tc.spec, "dimension_sources", None)
+        if fn is not None:
+            try:
+                d = dict(fn(tc.kind, rc.run, tc.geometry_raw))
+            except Exception:
+                d = {}
+        else:
+            src = dict((getattr(rc.run, "specimen_meta", None) or {}).get("dimension_sources") or {})
+            d = {k: str(v) for k, v in src.items()}
+        if d:
+            out[rc.run.run_id] = d
+    return out
+
+
+def _friction_summary(tc: TestCtx, tparams: Mapping[str, float], prep: Prepared | None) -> dict[str, Any] | None:
+    """result.md §4.1 friction: μ를 쓰는 시험만(굽힘은 null)."""
+    if not tc.is_compression:
+        return None
+    check = (prep.friction_checks.get(tc.key) if prep is not None else None)
+    fr = dict(tc.friction or {})
+    if tc.share_from is not None:
+        lead = f"_test.{tc.share_from}.mu"
+        v = None
+        if prep is not None:
+            v = prep.fixed_test_params.get(lead, getattr(prep, "_theta", {}).get(lead))
+        return {"mode": "shared", "value": v, "source": "shared", "share_with": tc.share_from,
+                "check": (prep.friction_checks.get(tc.share_from) if prep is not None else None)}
+    if "mu" in tparams and f"_test.{tc.key}.mu" not in (prep.fixed_test_params if prep is not None else {}):
+        return {"mode": "identify", "value": float(tparams["mu"]), "source": "identified", "share_with": None,
+                "check": check}
+    mname = f"_test.{tc.key}.mu"
+    if prep is not None and mname in prep.fixed_test_params:
+        src = "fixed_insensitive" if (check or {}).get("decision") == "fixed_insensitive" else "fixed_elastic_only"
+        return {"mode": "fixed", "value": float(prep.fixed_test_params[mname]), "source": src, "share_with": None,
+                "check": check}
+    v = tc.cases[0].params_si.get("fric") if tc.cases else fr.get("value")
+    return {"mode": "fixed", "value": (float(v) if v is not None else None), "source": "fixed_request",
+            "share_with": None, "check": None}
+
+
+def _compliance(tc: TestCtx, tparams: Mapping[str, float]) -> dict[str, Any]:
+    ci = dict(tc.compliance_info)
+    if tc.compliance_identify and "compliance" in tparams:
+        ci["value_m_per_n"] = float(tparams["compliance"])
+    return ci
 
 
 def _assumptions(prep: Prepared, cards: Mapping[str, NeutralMaterial]) -> list[dict[str, str]]:
@@ -548,8 +657,25 @@ def _assumptions(prep: Prepared, cards: Mapping[str, NeutralMaterial]) -> list[d
         codes.append("COMPLIANCE_FROM_RECIPE")
     if all(c.table is None for c in cards.values()):
         codes.append("ELASTIC_ONLY")
-    if any("fric" in (tc.cases[0].params_si if tc.cases else {}) for tc in prep.tests):
+    comp = [tc for tc in prep.tests if tc.is_compression]
+    names = set(prep.space.names())
+    mu_ident = [tc for tc in comp if f"_test.{tc.key}.mu" in names and f"_test.{tc.key}.mu" not in prep.fixed_test_params]
+    shared_ident = [tc for tc in comp if tc.share_from is not None and any(m.key == tc.share_from for m in mu_ident)]
+    fixed_fric = [tc for tc in prep.tests if "fric" in (tc.cases[0].params_si if tc.cases else {})
+                  and tc not in mu_ident and tc not in shared_ident]
+    if fixed_fric:
         codes.append("FRICTION_FIXED")
+    if comp:  # (1.4)
+        codes.append("FRICTION_COULOMB")
+        if mu_ident:
+            codes.append("FRICTION_IDENTIFIED")
+        meshes = [cc.mesh for tc in comp for cc in tc.cases if cc.mesh is not None]
+        if any(getattr(m, "model_dimension", "3d") == "axisym" or m.symmetry == "axisym" for m in meshes):
+            codes.append("AXISYMMETRIC_MODEL")
+        if any(m.symmetry == "eighth" for m in meshes):
+            codes.append("SYMMETRY_EIGHTH")
+        if any(r.kind == "scalar" for tc in comp for r in tc.responses):
+            codes.append("BARREL_AFTER_UNLOAD")
     return [{"code": c, "text": ASSUMPTION_TEXT[c]} for c in codes]
 
 
@@ -568,7 +694,7 @@ def _residuals(results: list, rec: EvalRecord) -> dict[str, Any]:
         pr.append(v)
     return {"J": float(rec.J),
             "J_stage": {r.stage: (float(r.best.J) if r.best is not None else None) for r in results},
-            "per_test": rec.per_test, "per_run": pr}
+            "per_test": rec.per_test, "per_scalar": list(rec.per_scalar), "per_run": pr}
 
 
 def _uncertainty(prep: Prepared, theta: Mapping[str, float], rec: EvalRecord) -> dict[str, Any]:
@@ -579,6 +705,8 @@ def _uncertainty(prep: Prepared, theta: Mapping[str, float], rec: EvalRecord) ->
                            "notes": []}
     if mode_b:
         out["notes"].append("MODE_B_SCALING_NA")
+    if any(w.get("code") == E.COMPRESSION_E_UNRELIABLE for w in prep.warnings):  # (1.4) testspec.md §8.5
+        out["notes"].append(E.COMPRESSION_E_UNRELIABLE)
     sc = ident[0] if ident else None
     Ekey = f"{sc.name}.E" if sc else None
     Estar = None
@@ -618,6 +746,18 @@ def _equivalence(prep: Prepared) -> dict[str, Any]:
                 regions.append({"region": rname, "slot": pid2slot.get(pid), "part_id": pid,
                                 "volume_m3": float(info.get("volume_m3", 0.0))})
         g = tc.geometry_raw
+        if tc.is_compression:  # (1.4) result.md §4.7 압축 구성 원소
+            dims = dict(cc.geometry.dimensions) if cc is not None else {}
+            mesh = cc.mesh if cc is not None else None
+            confs.append({"test_key": tc.key, "geometry_kind": tc.kind,
+                          "stack_axis": (g.get("stack_axis", "z") if tc.kind == "layered_box" else None),
+                          "regions": regions,
+                          "model": ("axisym" if (mesh is not None and (getattr(mesh, "model_dimension", "3d") == "axisym"
+                                                                       or mesh.symmetry == "axisym")) else "3d"),
+                          "symmetry": (mesh.symmetry if mesh is not None else None),
+                          "height_m": dims.get("height"), "aspect_ratio": _aspect(tc.kind, dims),
+                          "span_m": None, "orientation": "load_along_height"})
+            continue
         confs.append({"test_key": tc.key, "geometry_kind": g.get("kind"),
                       "stack_axis": (g.get("stack_axis", "z") if g.get("kind") == "layered_box" else None),
                       "regions": regions, "span_m": (cc.params_si.get("span") if cc else None),
@@ -625,6 +765,19 @@ def _equivalence(prep: Prepared) -> dict[str, Any]:
     lm = [getattr(tc.spec, "load_mode", None) for tc in prep.tests]
     return {"mode": str(prep.spec.materials.mode), "load_mode": lm[0] if len(set(lm)) == 1 else lm,
             "configurations": confs, "note": "등가 물성은 하중 모드·형상에 의존한다"}
+
+
+def _aspect(kind: str, dims: Mapping[str, float]) -> float | None:
+    h = dims.get("height")
+    if not h:
+        return None
+    if kind == "cylinder" and dims.get("diameter"):
+        return float(h) / float(dims["diameter"])
+    if kind == "frustum" and dims.get("bottom_diameter"):
+        return float(h) / float(dims["bottom_diameter"])
+    if dims.get("width") and dims.get("thickness"):
+        return float(h) / min(float(dims["width"]), float(dims["thickness"]))
+    return None
 
 
 def _termination(results: list, elapsed: float, prep: Prepared | None = None) -> dict[str, Any]:
@@ -655,7 +808,10 @@ def _termination(results: list, elapsed: float, prep: Prepared | None = None) ->
             e3 = _e("joint") if ("joint" in by) else None
             e_by_stage.append({"slot": sc.name, "elastic": e1, "plastic": (_e("plastic") or e1) if "plastic" in by else None,
                                "joint": e3, "rel_change_joint": ((e3 - e1) / e1 if e3 is not None else None)})
-    return {"reason": reason, "evaluations": int(sum(r.evaluations for r in results)),
+    n_fc = int(prep.friction_check_evals) if prep is not None else 0
+    if prep is not None and prep.friction_checks:  # (1.4) result.md §4.8
+        per["friction_check"] = {"evaluations": n_fc, "tests": sorted(prep.friction_checks)}
+    return {"reason": reason, "evaluations": int(sum(r.evaluations for r in results)) + n_fc,
             "evaluations_failed": int(sum(r.failed for r in results)), "wall_time_s": float(elapsed), "per_stage": per,
             "final_stage": final_stage, "e_by_stage": e_by_stage}
 
@@ -688,6 +844,22 @@ def _rate(prep: Prepared, warnings: list[dict[str, Any]]) -> dict[str, Any]:
                              "max": float(np.max(vals))})
         else:
             per_test.append({"test_key": tc.key, "median": None, "min": None, "max": None})
+    meds = [p["median"] for p in per_test if p["median"]]
+    if len(meds) >= 2:  # (1.4) testspec.md §8.5
+        thr = float(_cfgv(prep, "engine.multi_test.rate_ratio_warn", 10.0))
+        if max(meds) / min(meds) > thr:
+            warnings.append(warn(E.REFERENCE_RATE_SPREAD,
+                                 f"시험별 기준 변형률속도 비 {max(meds) / min(meds):.3g} > {thr}: 속도 무관 가정 위배 가능"))
+    temps = []
+    for tc in prep.tests:
+        tv = [float(rc.run.conditions["temperature"]) for rc in tc.runs
+              if isinstance(rc.run.conditions.get("temperature"), (int, float))]
+        if tv:
+            temps.append(float(np.median(tv)))
+    if len(temps) >= 2:
+        tol = float(_cfgv(prep, "engine.multi_test.temperature_tol_k", 5.0))
+        if max(temps) - min(temps) > tol:
+            warnings.append(warn(E.TEST_CONDITION_MISMATCH, f"시험 간 온도 중앙값 차 {max(temps) - min(temps):.3g} K > {tol} K"))
     msg = ("속도 의존을 식별하지 않았다. 기준 변형률속도보다 크게 빠른 동적(낙하·충격) 해석에 쓰면 응력을 과소평가할 수 있다")
     warnings.append(warn(E.RATE_DEPENDENCE_NOT_IDENTIFIED, msg))
     return {"reference_strain_rate_1_s": {"per_run": per_run, "per_test": per_test,
@@ -695,6 +867,13 @@ def _rate(prep: Prepared, warnings: list[dict[str, Any]]) -> dict[str, Any]:
             "rate_dependence_identified": False, "rate_model": None, "rate_coefficients": None,
             "identified_rate_range_1_s": None,
             "advisory": {"code": E.RATE_DEPENDENCE_NOT_IDENTIFIED, "message": msg}}
+
+
+def _cfgv(prep: Prepared, key: str, default: Any) -> Any:
+    cfg = getattr(prep, "_cfg", None)
+    from .context import cfg_get
+
+    return cfg_get(cfg, key, default) if cfg is not None else default
 
 
 def config_hash(cfg: Any) -> str:
@@ -794,6 +973,13 @@ def _explicit_check(prep: Prepared, ev: Evaluator, services: Any, rec: EvalRecor
             continue
         for cc in tc.cases:
             services.progress("explicit_check", case_id=cc.case_id)
+            if cc.mesh is not None and (getattr(cc.mesh, "model_dimension", "3d") == "axisym" or cc.mesh.symmetry == "axisym"):
+                res = {"test_key": tc.key, "case_id": cc.case_id, "status": "skipped", "run_state": None,
+                       "ke_ie_ratio_max": None, "vs_implicit": None, "vs_experiment": None, "within_tolerance": None,
+                       "artifact_ids": {}, "skip_reason": "axisymmetric_model"}  # (1.4) result.md §4.12
+                per_case.append(res)
+                xwarn.append(warn(E.EXPLICIT_CHECK_SKIPPED, f"{cc.case_id}: axisymmetric_model", test_key=tc.key))
+                continue
             slot_sec = {}
             for sc in prep.slots:
                 s = dict((req.get("slots") or {}).get(sc.name) or {})
