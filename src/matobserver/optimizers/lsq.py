@@ -86,7 +86,7 @@ class LeastSquares(BaseOptimizer):
         self._mode: str | None = None  # "gn" | "scalar" (반복마다 정한다)
         self._gn_off = False  # 잔차가 없거나 길이가 달라 잔차 모드를 영구히 끈 상태
         self._robust = {"retries": 0, "frozen_columns": 0, "frozen_stalls": 0, "scalar_fallbacks": 0,
-                        "rejected_trials": 0, "fallback_center_iterations": 0}
+                        "rejected_trials": 0, "fallback_center_iterations": 0, "center_switches": 0}
         self._model: dict[str, Any] | None = None
         self._iter = 0
         self._small_steps = 0
@@ -158,10 +158,11 @@ class LeastSquares(BaseOptimizer):
             return pen
         return pen or bool(e.get("fb", False)) != bool(self._center.get("fb", False))
 
-    def _trial_tainted(self, e: Mapping[str, Any]) -> bool:
-        """깨끗한(벌점 아닌) 중심을 대체할 수 없는 시험점: 벌점, 또는 implicit 중심에 대한 폴백 시험점."""
-        pen = bool(e.get("pen", e.get("bad", False)))
-        return pen or (bool(e.get("fb", False)) and not bool(self._center and self._center.get("fb", False)))
+    @staticmethod
+    def _trial_tainted(e: Mapping[str, Any]) -> bool:
+        """깨끗한(벌점 아닌) 중심을 대체할 수 없는 시험점: 벌점뿐. 해석 방식(implicit/폴백)은 채택과 무관 — 1.0.0과 같이
+        J 비교로 채택한다(폴백 영역 안의 최적점에 implicit 출발점에서 닿을 수 있게, 설계 검토 J1)."""
+        return bool(e.get("pen", e.get("bad", False)))
 
     def _scales(self) -> np.ndarray:
         d = self.codec.d
@@ -431,7 +432,7 @@ class LeastSquares(BaseOptimizer):
 
     def _evaluate_trial(self) -> None:
         assert self._center is not None
-        # 벌점 아닌 중심은 벌점 시험점으로, implicit 중심은 폴백 시험점으로 대체하지 않는다(폴백 중심 → implicit 시험점은 허용)
+        # 벌점 아닌 중심은 벌점 시험점으로 대체하지 않는다. 폴백 여부는 채택과 무관(J 비교) — 격리는 야코비안에만
         guard = not self._center.get("bad")
 
         def _f(e: Mapping[str, Any]) -> float:
@@ -447,6 +448,11 @@ class LeastSquares(BaseOptimizer):
         frozen = self._frozen_now()
         if f_new < f_old:
             rel = (f_old - f_new) / max(abs(f_old), 1e-300)
+            if bool(best.get("fb", False)) != bool(self._center.get("fb", False)):
+                # 중심의 해석 방식이 바뀐다: 새 중심 둘레를 새 방식 기준으로 처음부터 다시 잰다(열 재사용 없음 — 아래
+                # `_plan_stencil()`은 전체 스텐실). 옛 방식 기준으로 줄였던 고정 변수 차분 간격도 원래대로
+                self._robust["center_switches"] += 1
+                self._fd_scale = [1.0] * self.codec.d
             self._center = self._new_center(best)
             self._iter += 1
             if self._mode == "gn":

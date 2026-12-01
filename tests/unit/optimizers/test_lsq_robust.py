@@ -191,7 +191,7 @@ def test_no_usable_column_switches_to_scalar_mode_explicitly():
     log = _drive(o, fn, n_max=5)  # 중심 + 스텐실 2 + 반대 방향 2
     assert o._mode == "scalar" and o._robust == {"retries": 2, "frozen_columns": 0, "frozen_stalls": 0,
                                                  "scalar_fallbacks": 1, "rejected_trials": 0,
-                                                 "fallback_center_iterations": 0}
+                                                 "fallback_center_iterations": 0, "center_switches": 0}
     log += _drive(o, fn)
     assert o.suggest_stop().stop and len(log) < 40
     assert o._center["u"] == [float(v) for v in o.codec.to_unit(c0)] and not o._center["bad"]
@@ -377,8 +377,8 @@ def _biased_fallback(boundary, bias, below=True):
 
 
 def test_fallback_center_accepts_implicit_trial_then_isolates_fallback_points():
-    """폴백 중심(출발점 주변이 폴백 영역)에서는 폴백 스텐실로 잔차 모드를 돌고, 벌점 없는 implicit 시험점은 채택한다.
-    implicit 중심이 된 뒤에는 폴백 점(편차 있음)을 열·채택에서 뺀다 → implicit 참값으로 수렴."""
+    """폴백 중심(출발점 주변이 폴백 영역)에서는 폴백 스텐실로 잔차 모드를 돌고, 벌점 없는 implicit 시험점을 J 비교로 채택한다.
+    implicit 중심이 된 뒤에는 폴백 점(편차 있음)을 열에서 뺀다 → implicit 참값으로 수렴."""
     fn = _biased_fallback(1.2e9, 0.02)
     o = LeastSquares({})
     o.setup(SP_WIDE, 0, [{"E": 5e8, "d": 6e6}])
@@ -391,22 +391,42 @@ def test_fallback_center_accepts_implicit_trial_then_isolates_fallback_points():
     assert not o._center["fb"] and abs(t["E"] / E0 - 1) < 1e-4 and abs(t["d"] / D0 - 1) < 1e-3
     first_implicit = next(k for k, (_, oc) in enumerate(log) if oc.components["fallback_used"] == 0.0)
     assert o._robust["fallback_center_iterations"] >= 1 and o._robust["scalar_fallbacks"] == 0
-    assert first_implicit >= 3
+    assert first_implicit >= 3 and o._robust["center_switches"] >= 1
 
 
-def test_implicit_center_rejects_fallback_trial():
-    """implicit 중심은 폴백 시험점으로 대체하지 않는다 — 폴백 영역의 잔차가 우연히(편차로) 더 작아 보여도."""
-    def fn(t):
-        if t["E"] > 1.5e9:  # 참값 쪽 영역 전체가 폴백, 잔차 0 으로 위장(벌점 아님)
-            return EvalOutcome(0.0, False, {**{f"residual:{i:07d}": 0.0 for i in range(len(G))}, "fallback_used": 1.0})
-        return _ok(t, {"fallback_used": 0.0})
+def test_fallback_trial_is_adopted_by_objective_and_jacobian_follows_new_center():
+    """J1 결정: 시험점 채택은 해석 방식과 무관하게 J 비교(벌점만 금지 — 1.0.0과 같음). implicit 중심도 더 나은 폴백 시험점으로
+    옮겨 간다. 격리는 야코비안에만, 기준은 새 중심: 중심 방식이 바뀌면 새 중심 둘레를 다시 재고, 폴백 중심에 대한 implicit
+    스텐실 점은 반대 방향(폴백)으로 재평가해 쓴다 — 방식 간 편차(0.05·G)가 열에 섞이지 않는다."""
+    bias = 0.05 * G
+
+    def fallback(t):
+        r = _model(t) - TRUTH + bias
+        comp = {f"residual:{i:07d}": float(v) for i, v in enumerate(r)}
+        return EvalOutcome(float(np.linalg.norm(r)), False, {**comp, "fallback_used": 1.0})
+
+    n = {"k": 0}
+
+    def fn(t):  # 평가 0–2(첫 중심·스텐실)와 4(새 중심의 +E 스텐실)만 implicit, 나머지는 폴백
+        n["k"] += 1
+        return _ok(t, {"fallback_used": 0.0}) if n["k"] - 1 in (0, 1, 2, 4) else fallback(t)
 
     o = LeastSquares({})
     o.setup(SP_WIDE, 0, [{"E": 5e8, "d": 6e6}])
+    log = _drive(o, fn, n_max=7)  # 중심, 스텐실 2, 시험점(폴백 → 채택), 새 스텐실 2, +E 반대 방향 재평가
+    assert [oc.components["fallback_used"] for _, oc in log] == [0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0]
+    assert log[3][1].J < log[0][1].J and o._center["fb"] and not o._center["bad"]
+    assert o._robust["center_switches"] == 1 and o._robust["rejected_trials"] == 0 and o._robust["retries"] == 1
+    c = o.codec.from_unit(np.asarray(o._center["u"]))
+    assert c == log[3][0] and log[6][0]["E"] < c["E"] < log[4][0]["E"] and log[6][0]["d"] == c["d"]
+    exact = c["E"] / E0 * math.log(100.0) * G
+    assert np.allclose(_columns(o)[:, 0], exact, rtol=0.05, atol=1e-12)  # implicit +E 점이 섞이면 −0.05·G/0.01 만큼 틀린다
+    assert o._model["frozen"] == []
     _drive(o, fn)
-    assert o.suggest_stop().stop
-    assert not o._center["fb"] and o.codec.from_unit(np.asarray(o._center["u"]))["E"] <= 1.5e9
-    assert o._robust["rejected_trials"] >= 1 and o._robust["fallback_center_iterations"] == 0
+    t, _ = o.best()
+    # 이후 전부 폴백: 폴백 모형의 최적점(편차 0.05·G → E = 0.95·E0, d = D0)으로 잔차 모드 수렴
+    assert o.suggest_stop().stop and o._stop_reason == "converged" and o._center["fb"]
+    assert abs(t["E"] / (0.95 * E0) - 1) < 1e-4 and abs(t["d"] / D0 - 1) < 1e-3 and o._robust["center_switches"] == 1
 
 
 def test_temporarily_blocked_variable_is_not_declared_converged():
