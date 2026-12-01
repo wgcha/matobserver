@@ -1542,3 +1542,78 @@ def test_cli_without_lsdyna_exits_zero_with_verifier5_environment(tmp_path, caps
     assert rep["lsdyna"]["available"] is False and rep["masking"]["leak_check"] == []
     for name in BATCH_NAMES + B1K_NAMES:
         assert name not in out, name
+
+
+#: 권고 6: 대소문자 섞인 긴 시험 이름·매개변수(pytest 노드 ID)는 긴 토큰으로 보지 않는다
+NODE_ID_LINES = [
+    (f"{THIS}::TestVerifier5CollectSensitiveHostVariables::test_Mixed_Case_Name_With_Digits_42"
+     "[LongParamAbc123Def456Ghi789] PASSED [ 50%]"),
+    f"FAILED {THIS}::test_cli_mask_file_HPC_node_variables_Verifier5x - assert 1",
+    f"{THIS}::test_s16axisymcylinderimplicitslope2 PASSED",
+]
+
+
+def test_pytest_node_ids_are_not_long_tokens():
+    m = _masker()
+    text, n, left = g.mask_text_checked("\n".join(NODE_ID_LINES), m)
+    assert text.split("\n") == NODE_ID_LINES and n == 0 and left == []
+    # 노드 ID 밖의 같은 꼴은 그대로 잡는다(줄째 가림·토큰 치환)
+    odd = ["tok Abcdef_12345_Ghijkl_67890_Mnopqr_xyz", f"{THIS}::test_x ghp_0123456789abcdefghijABCDEFGHIJ0123",
+           "id TestVerifier5CollectSensitiveHostVariables"]
+    text, n, left = g.mask_text_checked("\n".join(odd), m)
+    assert text.split("\n") == [g.LINE_REDACTED, f"{THIS}::test_x <token>", "id <token>"] and n == 1 and left == []
+    assert {k for _i, k in g.find_leaks(odd, [])} == {"long_token"}
+
+
+#: 권고 4: 민감 값 130개에서 줄당 비용이 민감 값 수에 거의 비례하지 않는다(값마다 정규식을 돌리지 않고 부분 문자열 사전 검사)
+PERF_SENSITIVE = ([("user", "kimcs"), ("host", "WS-ZETA07"), ("domain", "RND.ZETACORP.LOCAL"), ("domain", "ZETACORP"),
+                   ("domain", "RND"), ("host", "제타"), ("masked", "Hanbit Tech"), ("range", "n[0-300]"),
+                   (g.DERIVED, "제타서버"), (g.DERIVED, "zbox8")]
+                  + [(g.DERIVED, f"lic{i:02d}") for i in range(40)] + [(g.DERIVED, f"cn{i:02d}") for i in range(40)]
+                  + [(g.DERIVED, f"hpc{c}") for c in "abcdefghijklmnopqrstuvwxyz"]
+                  + [(g.DERIVED, f"r{750 + i}") for i in range(14)])
+PERF_LINES = [
+    f"{THIS}::test_cli_mask_file_hpc_node_variables[env3-lines3] PASSED     [ 50%]",
+    "E   AssertionError: assert {'a': 1, 'b': 2} == {'a': 1}",
+    "        assert g.main(['--config', str(cfg), '--out', str(root / 'r.json')], out_root=root) == 0",
+    " Problem cycle      =      4060   problem time = 1.0000E+00",
+    "matobserver/solvers/lsdyna/runner.py:123: in run",
+    "==================== 3 passed, 9 skipped in 12.34s ====================",
+]
+
+
+def _timed_mask(text, sensitive):
+    import time
+
+    t0 = time.perf_counter()
+    out = g.mask_text_checked(text, g.Masker(sensitive))
+    return time.perf_counter() - t0, out
+
+
+def test_masking_speed_with_130_sensitive_values():
+    assert len(PERF_SENSITIVE) == 130
+    small = "\n".join(f"{PERF_LINES[i % len(PERF_LINES)]} {i}" for i in range(5000))
+    base, _ = _timed_mask(small, [])
+    with_values, _ = _timed_mask(small, PERF_SENSITIVE)
+    assert with_values < 2.5 * base + 0.2, (base, with_values)  # 이전: 약 5.7배
+    big = "\n".join(f"{PERF_LINES[i % len(PERF_LINES)]} {i}" for i in range(100_000))
+    took, (text, n, left) = _timed_mask(big, PERF_SENSITIVE)
+    assert took < 45.0, took  # 이전: 같은 PC 에서 약 73초(Verifier: 30만 줄 약 6분)
+    assert n == 0 and left == [] and text.split("\n")[1] == PERF_LINES[1] + " 1"
+
+
+#: 권고 5: 한 줄 길이에 선형 — 앞쪽 고정 없는 정규식(`_AT_TOKEN`, `_SECRET_KV`, `_IP_CAND`)이 긴 낱말 연속에서 제곱으로 늘지 않게
+LONG_LINE_SHAPES = {
+    "word": lambda n: "a" * n + " x", "token_run": lambda n: "token" * (n // 5) + " x", "pwd_run": lambda n: "pwd" * (n // 3),
+    "one_dot": lambda n: "1." * (n // 2) + "x", "colon": lambda n: "a:" * (n // 2) + "x", "dotted": lambda n: "a." * (n // 2) + "_",
+    "slash": lambda n: "a/" * (n // 2) + "x", "backslash": lambda n: "a\\" * (n // 2) + "x", "at_end": lambda n: "a" * n + "@",
+    "hex": lambda n: "a" * n + "g", "spaces_path": lambda n: "C:\\" + "a " * (n // 2), "names": lambda n: "kimcs r750 " * (n // 11),
+    "license": lambda n: "license server " + "a " * (n // 2), "hangul": lambda n: "제타서버의 " * (n // 6),
+}
+
+
+@pytest.mark.parametrize("shape", sorted(LONG_LINE_SHAPES))
+def test_long_lines_take_linear_time(shape):
+    took, (_text, _n, left) = _timed_mask(LONG_LINE_SHAPES[shape](100_000), PERF_SENSITIVE)
+    assert took < 3.0, took  # 이전: 낱말 연속 2만 자 21초·4만 자 71초, `1.` 2만 자 12.8초
+    assert left == []

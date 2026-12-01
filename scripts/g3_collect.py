@@ -544,7 +544,7 @@ _HOSTLIST_LIMIT = 256  # 대괄호 호스트 목록을 펼치는 최대 이름 �
 #: 패턴(`n` + 숫자 → `n0`·`n17`·`n300`, 목록 꼴 `n[0-300]` 자체도)으로 한다(`_value_core`). 자리표시는 `<redacted>`
 RANGE = "range"
 #: UNC 경로(`\\서버\공유`, `\\?\UNC\서버\…`, `//서버/공유`)와 URL(`https://서버/…`)의 서버 자리 — 호스트 자리로 본다
-_UNC_OR_URL_HOST = re.compile(r"(?:(?<![^\s;,=\"'(])[\\/]{2}(?:\?[\\/]+UNC[\\/]+)?|[A-Za-z][\w+.-]*://(?:[^\s/\\@\"']*@)?)"
+_UNC_OR_URL_HOST = re.compile(r"(?:(?<![^\s;,=\"'(])[\\/]{2}(?:\?[\\/]+UNC[\\/]+)?|(?<![\w+.-])[A-Za-z][\w+.-]*://(?:[^\s/\\@\"']*@)?)"
                               r"([^\s\\/;,:@\"'?#()]+)")
 #: 배치 명령 인자·배치 환경 값에서 민감 값으로 보지 않는 실행 파일 이름(고정 목록: 실행기·MPI 실행기·LS-DYNA 실행 파일)
 KNOWN_EXECUTABLES = KNOWN_LAUNCHERS | frozenset("""mpirun.exe smpd smpd.exe srun lsdyna lsdyna.exe ls-dyna ls-dyna.exe
@@ -826,8 +826,10 @@ _BS_REL = re.compile(r"(?<![\w\\/.~:>-])[\w.~-]+(?:\\+[\w.~-]+)+")
 _POSIX_ABS = re.compile(r"(?<![\w.:/<>\\-])/(?:[\w.+@~-]+/)*[\w.+@~-]+")
 _POSIX_ROOTS = frozenset("home usr opt var tmp etc mnt srv root Users data proc dev bin lib lib64 sbin run media Volumes".split())
 _SLASH_REL = re.compile(r"(?<![\w/\\.<>~-])[\w.~-]+(?:/[\w.~-]+)+")
-_AT_TOKEN = re.compile(r"[^\s\"'<>()\[\]{},;]*@[^\s\"'<>()\[\]{},;]*")
-_IP_CAND = re.compile(r"(?<![\w.:])\[?[0-9A-Fa-f:.]*[:.][0-9A-Fa-f:.]*\]?(?:%\w+)?(?![\w:])")
+#: 앞쪽 고정 정규식(줄 길이에 선형): 토큰은 구분 문자 뒤에서만 시작한다(`(?<![^…])`), IP 후보는 `:`·`.` 구분 마디를
+#: 겹치지 않게 나눈다(구분자가 한 가지로만 나뉘어 되돌아가기가 제곱으로 늘지 않는다)
+_AT_TOKEN = re.compile(r"(?<![^\s\"'<>()\[\]{},;])[^\s\"'<>()\[\]{},;]*@[^\s\"'<>()\[\]{},;]*")
+_IP_CAND = re.compile(r"(?<![\w.:])\[?(?:[0-9A-Fa-f]*[:.])+[0-9A-Fa-f]*\]?(?:%\w+)?(?![\w:])")
 _HOST_PORT = re.compile(r"(?<![\w.<>/\\-])([A-Za-z][\w.-]*):(\d{2,5})(?![\w.:])")
 _DOTTED = re.compile(r"(?<![\w.@/\\<-])[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?![\w-])")
 _HEX = re.compile(r"(?<![A-Za-z0-9])[A-Fa-f0-9]{24,}(?![A-Za-z0-9])")
@@ -856,8 +858,13 @@ _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x9b[0-?]*[ -/]*[@-~]|\x1b\][^\x07\
 _U_ESCAPE = re.compile(r"(?<!\\)((?:\\\\)*)\\u(?:(d[89ab][0-9a-f]{2})\\u(d[c-f][0-9a-f]{2})|([0-9a-f]{4}))",
                        re.IGNORECASE)
 _LONG_TOKEN = re.compile(r"[A-Za-z0-9+=]{24,}")
+#: 키 이름은 낱말 글자 묶음의 처음에서만 시작하고(`(?<![\w.-])`), 키 낱말은 미리보기(`(?=…)`)로 확인한다 — 긴 낱말
+#: 묶음에서도 줄 길이에 선형
 _SECRET_KV = re.compile(
-    r"(?i)([\w.-]*(?:token|secret|passw(?:or)?d|pwd|api[_-]?key|credential|auth)[\w.-]*)([\"']?\s*[:=]\s*[\"']?)([^\s\"',;<][^\s\"',;]*)")
+    r"(?i)(?<![\w.-])(?=[\w.-]*?(?:token|secret|passw(?:or)?d|pwd|api[_-]?key|credential|auth))([\w.-]*)"
+    r"([\"']?\s*[:=]\s*[\"']?)([^\s\"',;<][^\s\"',;]*)")
+#: `_SECRET_KV`의 키 낱말(사전 검사용 — 대소문자 무시 정규식과 같게 `_prefold` 한 줄에서 찾는다)
+_SECRET_KV_WORDS = ("token", "secret", "passw", "pwd", "api", "credential", "auth")
 _BEARER = re.compile(r"(?i)\b(bearer|basic)(\s+)([^\s\"',;<][^\s\"',;]*)")
 _SENSITIVE_KEY = re.compile(
     r"(?i)\b(licensed to|issued by|issued to|serial number|serial no|customer(?: id| name)?|host ?name|node ?name|"
@@ -880,12 +887,16 @@ def normalize_text(s: str) -> str:
     이스케이프와 보이지 않는 문자(제로폭·방향 제어·한글 채움 문자·제어 문자)를 없앤다. 전각 kc, 사이에 제로폭 공백·색
     코드가 든 kc, `\\u006bc` → kc."""
     for _ in range(3):
+        if "\\u" not in s and "\\U" not in s:
+            break
         un = _U_ESCAPE.sub(_unescape_u, s)
         if un == s:
             break
         s = un
     s = unicodedata.normalize("NFKC", s)
-    return _ZERO_WIDTH.sub("", _ANSI.sub("", s))
+    if "\x1b" in s or "\x9b" in s:
+        s = _ANSI.sub("", s)
+    return _ZERO_WIDTH.sub("", s)
 
 
 def _ext_of(path: str) -> str:
@@ -913,8 +924,22 @@ def _many_label_host(labels: Sequence[str]) -> bool:
             and labels[-1].lower() not in FILE_EXTS)
 
 
+_HAS_LETTER = re.compile(r"[A-Za-z]")
+_HAS_DIGIT = re.compile(r"\d")
+#: pytest 노드 ID(`tests/a.py::TestX::test_y[param]`)의 `::이름`·`[매개변수]` 부분 — 시험 이름이라 긴 토큰으로 보지 않는다
+_PYTEST_NODE = re.compile(r"(?<=\.py)(?:::[A-Za-z_]\w*)+(?:\[[^\s\[\]]*\])?")
+_PYTEST_NODE_SPLIT = re.compile(r"(%s)" % _PYTEST_NODE.pattern)
+
+
 def _is_mixed_token(s: str) -> bool:
-    return bool(re.search(r"[A-Za-z]", s) and re.search(r"\d", s))
+    return bool(_HAS_LETTER.search(s) and _HAS_DIGIT.search(s))
+
+
+def _outside_pytest_ids(fn: Callable[[str], str], s: str) -> str:
+    """pytest 노드 ID 의 시험 이름·매개변수 부분(`_PYTEST_NODE`) 밖에만 `fn`을 적용한다(긴 토큰 꼴 시험 이름을 남긴다)."""
+    if ".py::" not in s:
+        return fn(s)
+    return "".join(p if i % 2 else fn(p) for i, p in enumerate(_PYTEST_NODE_SPLIT.split(s)))
 
 
 #: 이 도구의 고정 어휘 가운데 하이픈 낱말. 짧은 이름(2자 도메인 마디 `LS`·`MS`, 3–4자 `dyna`·`mpi`)이 이 낱말의 일부일 때는
@@ -1108,21 +1133,32 @@ class Masker:
         return "<host>:<port>"
 
     def _line(self, s: str) -> str:
-        s = _URL.sub("<url>", s)
-        s = _BEARER.sub(lambda m: f"{m.group(1)}{m.group(2)}<redacted>", s)
-        s = _SECRET_KV.sub(lambda m: f"{m.group(1)}{m.group(2)}<redacted>", s)
-        s = self._mask_paths(s)
-        s = _AT_TOKEN.sub("<redacted>", s)
-        s = _IP_CAND.sub(lambda m: "<ip>" if _is_ip(m.group(0)) else m.group(0), s)
-        s = _HOST_PORT.sub(self._host_port, s)
-        s = _DOTTED.sub(self._dotted, s)
+        # 각 정규식은 꼭 필요한 글자(`://`, `@`, `:`, `.` …)가 있을 때만 돌린다(결과는 같고 줄마다 드는 시간이 준다)
+        if "://" in s:
+            s = _URL.sub("<url>", s)
+        low = _prefold(s)
+        if "bearer" in low or "basic" in low:
+            s = _BEARER.sub(lambda m: f"{m.group(1)}{m.group(2)}<redacted>", s)
+        if ("=" in s or ":" in s) and any(w in low for w in _SECRET_KV_WORDS):
+            s = _SECRET_KV.sub(lambda m: f"{m.group(1)}{m.group(2)}<redacted>", s)
+        if "/" in s or "\\" in s:
+            s = self._mask_paths(s)
+        if "@" in s:
+            s = _AT_TOKEN.sub("<redacted>", s)
+        if ":" in s or "." in s:
+            s = _IP_CAND.sub(lambda m: "<ip>" if _is_ip(m.group(0)) else m.group(0), s)
+            if ":" in s:
+                s = _HOST_PORT.sub(self._host_port, s)
+            if "." in s:
+                s = _DOTTED.sub(self._dotted, s)
         folded = _prefold(s)  # 사전 검사: 값이 부분 문자열로도 없으면 정규식을 돌리지 않는다(치환 뒤 문자열의 자리표시 밖은
         for rx, rep, key, protect in self._values:  # 이 문자열의 부분이므로 처음 한 번만 접어도 된다)
             if (key is None or key in folded) and rx.search(s):
                 s = _sub_outside_placeholders(rx, rep, s, protect)
-        s = _PREFIXED_TOKEN.sub("<token>", s)
+        s = _outside_pytest_ids(lambda p: _PREFIXED_TOKEN.sub("<token>", p), s)
         s = _HEX.sub("<hex>", s)
-        return _LONG_TOKEN.sub(lambda m: "<token>" if _is_mixed_token(m.group(0)) else m.group(0), s)
+        return _outside_pytest_ids(
+            lambda p: _LONG_TOKEN.sub(lambda m: "<token>" if _is_mixed_token(m.group(0)) else m.group(0), p), s)
 
     def text(self, s: str) -> str:
         """여러 줄 텍스트. 라이선스·호스트 정보 줄(과 값이 다음 줄로 넘어간 경우 그 줄)은 어휘 허용 목록으로 거른다."""
@@ -1282,6 +1318,27 @@ _DRIVE_RX = re.compile(r"(?<![^\W_])[A-Za-z]:[\\/]")
 _BACKSLASH_RX = re.compile(r"(?:[^\W_]|[._~])\\(?=[^\W_])")
 
 
+_PART_SPLIT = re.compile(r"[:/,.@#]")
+
+
+def _has_long_token(s: str) -> bool:
+    """긴 토큰 꼴(공백 단위 토큰을 `: / , . @ #`로 나눈 ASCII 마디): 24자 이상 영숫자(`+=` 포함)이고 글자·숫자 혼합, 30자 이상
+    밑줄·하이픈 든 대소문자·숫자 혼합, 접두_긴영숫자(`mnx_` + 20자 이상)."""
+    for tok in _TOKEN_SPLIT.split(s):
+        for part in _PART_SPLIT.split(tok.strip(".:!?#*")):
+            if len(part) < 20 or not part.isascii() or not _is_mixed_token(part):
+                continue
+            if len(part) >= 24 and all(c.isalnum() or c in "+=" for c in part):
+                return True
+            if len(part) >= 30 and all(c.isalnum() or c in "+=_-" for c in part) \
+                    and any(c.isupper() for c in part) and any(c.islower() for c in part):
+                return True  # 밑줄·하이픈이 든 토큰(대소문자·숫자 혼합). 소문자뿐인 시험 이름은 제외
+            head, sep, rest = part.partition("_")  # 접두_긴영숫자 꼴(소문자뿐이어도): 밑줄 뒤 한 마디가 20자 이상
+            if sep and 2 <= len(head) <= 10 and head.isalpha() and head.islower() and len(rest) >= 20 and rest.isalnum():
+                return True
+    return False
+
+
 def _leaks_in(s: str, sensitive: Sequence[tuple[str, str]], strict: bool) -> list[str]:
     kinds: list[str] = []
     s = normalize_text(s)
@@ -1299,6 +1356,8 @@ def _leaks_in(s: str, sensitive: Sequence[tuple[str, str]], strict: bool) -> lis
         kinds.append("backslash_path")
     if "://" in s:
         kinds.append("url")
+    if _has_long_token(_PYTEST_NODE.sub(" ", s) if ".py::" in s else s):  # pytest 노드 ID 의 시험 이름·매개변수는 빼고
+        kinds.append("long_token")
     for tok in _TOKEN_SPLIT.split(s):
         core = tok.strip(".:!?#*")
         if not core:
@@ -1309,18 +1368,6 @@ def _leaks_in(s: str, sensitive: Sequence[tuple[str, str]], strict: bool) -> lis
             kinds.append("ip_address")
         if core.startswith(("/", "~/", "../", "~\\", "..\\")) and (core.count("/") >= 2 or core[0] != "/"):
             kinds.append("posix_or_relative_path")
-        for part in re.split(r"[:/,.@#]", core):
-            if not part.isascii() or not _is_mixed_token(part):
-                continue
-            if len(part) >= 24 and all(c.isalnum() or c in "+=" for c in part):
-                kinds.append("long_token")
-            elif len(part) >= 30 and all(c.isalnum() or c in "+=_-" for c in part) \
-                    and any(c.isupper() for c in part) and any(c.islower() for c in part):
-                kinds.append("long_token")  # 밑줄·하이픈이 든 토큰(대소문자·숫자 혼합). 소문자뿐인 시험 이름은 제외
-            else:  # 접두_긴영숫자 꼴(소문자뿐이어도): 밑줄 뒤 한 마디가 20자 이상
-                head, sep, rest = part.partition("_")
-                if sep and 2 <= len(head) <= 10 and head.isalpha() and head.islower() and len(rest) >= 20 and rest.isalnum():
-                    kinds.append("long_token")
         host, sep, port = core.rpartition(":")
         if sep and port.isdigit() and 2 <= len(port) <= 5 and host[:1].isalpha() and host.isascii() \
                 and all(c.isalnum() or c in "._-" for c in host) and host.rsplit(".", 1)[-1].lower() not in FILE_EXTS:
@@ -1380,6 +1427,8 @@ def mask_text_checked(text: str, masker: Masker) -> tuple[str, int, list[str]]:
     반환 (텍스트, 통째로 가린 줄 수, 그래도 남은 종류 — 비어 있어야 한다)."""
     lines = masker.text(text).split("\n")
     bad = sorted({i for i, _ in find_leaks(lines, masker.sensitive)})
+    if not bad:  # 걸린 줄이 없으면 다시 검사해도 같다
+        return "\n".join(lines), 0, []
     for i in bad:
         lines[i] = LINE_REDACTED
     return "\n".join(lines), len(bad), sorted({k for _, k in find_leaks(lines, masker.sensitive)})
