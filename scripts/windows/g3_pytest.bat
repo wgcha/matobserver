@@ -5,6 +5,7 @@ rem   data\g3\pytest_lsdyna_raw.txt   raw output (contains local paths - do NOT 
 rem   data\g3\pytest_lsdyna.txt       masked copy (post this one)
 rem Extra arguments are passed to pytest, e.g. -k s16.
 rem ASCII only: the console code page may be cp949. activate.bat is not used.
+rem The previous masked copy is deleted first, so a failed run never leaves an old file to post by mistake.
 rem Exit codes: pytest exit code (0 all passed, 1 failures, 5 nothing ran), 3 masking failed, 32 .venv missing.
 setlocal EnableExtensions
 set "MO_RC=0"
@@ -16,6 +17,7 @@ pushd "%~dp0..\.." || (
 if not exist ".venv\Scripts\python.exe" goto :novenv
 if not defined MATOBSERVER_CONFIG if exist "config\matobserver.yaml" set "MATOBSERVER_CONFIG=%CD%\config\matobserver.yaml"
 if not exist "data\g3" mkdir "data\g3"
+if exist "data\g3\pytest_lsdyna.txt" del "data\g3\pytest_lsdyna.txt"
 
 echo [1/2] pytest -m lsdyna -v -rA  (output is shown when the run ends; this can take a long time)
 ".venv\Scripts\python.exe" -m pytest -m lsdyna -v -rA --basetemp "data\g3\pytest_tmp" %* > "data\g3\pytest_lsdyna_raw.txt" 2>&1
@@ -24,8 +26,12 @@ type "data\g3\pytest_lsdyna_raw.txt"
 
 echo.
 echo [2/2] masking the output for posting
-".venv\Scripts\python.exe" scripts\g3_collect.py --mask-file "data\g3\pytest_lsdyna_raw.txt" --out "data\g3\pytest_lsdyna.txt"
-if errorlevel 1 set "MO_RC=3"
+".venv\Scripts\python.exe" scripts\g3_collect.py --mask-file "data\g3\pytest_lsdyna_raw.txt" --out "data\g3\pytest_lsdyna.txt" --overwrite
+if errorlevel 1 (
+  set "MO_RC=3"
+  if exist "data\g3\pytest_lsdyna.txt" del "data\g3\pytest_lsdyna.txt"
+  echo FAILED: masking did not succeed. There is no file to post; do NOT post pytest_lsdyna_raw.txt.
+)
 goto :end
 
 :novenv

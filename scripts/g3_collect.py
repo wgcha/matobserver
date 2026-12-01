@@ -106,7 +106,7 @@ VOCAB = frozenset("""
     value values expected got actual less greater equal zero first last next previous current new old all any each
     status code exit exited returned return batch command script process killed
     hostname host name user username login company organization organisation serial issued customer id connect
-    connection could ms
+    connection could ms compression bending traceback most recent call module key
     """.split())
 _NUM = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eEdD][-+]?\d+)?%?")
 _DATE_TIME = re.compile(r"\d{1,4}([/-])\d{1,2}\1\d{1,4}|\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?")
@@ -443,6 +443,8 @@ def default_masker(extra_terms: Iterable[str] = (), env: Mapping[str, str] | Non
 # ---- 잔류 검사 (Masker 의 정규식을 쓰지 않는다) --------------------------------------------
 _TOKEN_SPLIT = re.compile(r"[\s\"'()\[\]{},;<>|=]+")
 _SECRET_WORDS = ("token", "secret", "passw", "pwd", "apikey", "api_key", "api-key", "credential", "auth")
+_KEY_PHRASES = ("licensed to", "issued to", "issued by", "serial number", "serial no", "hostname", "host name",
+                "node name", "username", "user name", "login name", "license server", "license file", "customer")
 #: 엄격 모드(보고서)에서 점 표기 그대로 허용하는 문자열 — 이 도구가 쓰는 설정 키
 SAFE_DOTTED = frozenset({"solver.lsdyna.script", "solver.lsdyna.mode", "solver.lsdyna.ncpu", "solver.lsdyna.precision",
                          "solver.lsdyna.executable"})
@@ -482,14 +484,31 @@ def _leaks_in(s: str, sensitive: Sequence[tuple[str, str]], strict: bool) -> lis
             kinds.append("ip_address")
         if core.startswith(("/", "~/", "../", "~\\", "..\\")) and (core.count("/") >= 2 or core[0] != "/"):
             kinds.append("posix_or_relative_path")
-        if len(core) >= 24 and core.isascii() and _is_mixed_token(core) and all(c.isalnum() or c in "+=" for c in core):
-            kinds.append("long_token")
+        for part in re.split(r"[:/,.@#]", core):
+            if not part.isascii() or not _is_mixed_token(part):
+                continue
+            if len(part) >= 24 and all(c.isalnum() or c in "+=" for c in part):
+                kinds.append("long_token")
+            elif len(part) >= 30 and all(c.isalnum() or c in "+=_-" for c in part) \
+                    and any(c.isupper() for c in part) and any(c.islower() for c in part):
+                kinds.append("long_token")  # 밑줄·하이픈이 든 토큰(대소문자·숫자 혼합). 소문자뿐인 시험 이름은 제외
+        host, sep, port = core.rpartition(":")
+        if sep and port.isdigit() and 2 <= len(port) <= 5 and host[:1].isalpha() and host.isascii() \
+                and all(c.isalnum() or c in "._-" for c in host) and host.rsplit(".", 1)[-1].lower() not in FILE_EXTS:
+            kinds.append("host_port")
         if "." in core and core not in SAFE_DOTTED and all(c.isascii() and (c.isalnum() or c in ".-") for c in core):
             labels = core.split(".")
             last = labels[-1].lower()
             if all(labels) and last.isalpha() and len(last) >= 2 and last not in FILE_EXTS \
                     and (strict or len(last) == 2 or last in GTLDS):
                 kinds.append("hostname")
+    for phrase in _KEY_PHRASES:  # 라이선스·호스트 정보 줄: 키 뒤의 값은 어휘 허용 목록에 맞아야 한다
+        j = low.find(phrase)
+        if j != -1:
+            tail = s[j + len(phrase):]
+            if sanitize_line(tail) != tail:
+                kinds.append("sensitive_key_value")
+                break
     for w in _SECRET_WORDS:
         j = low.find(w)
         while j != -1:
@@ -504,11 +523,18 @@ def _leaks_in(s: str, sensitive: Sequence[tuple[str, str]], strict: bool) -> lis
 
 
 def find_leaks(strings: Iterable[str], sensitive: Sequence[tuple[str, str]], strict: bool = False) -> list[tuple[int, str]]:
-    """남은 민감 흔적 (문자열 번호, 종류) 목록. `strict`: 보고서용 — 역슬래시·점 표기 이름을 더 엄격히 본다.
-    값 자체는 돌려주지 않는다."""
+    """남은 민감 흔적 (문자열 번호, 종류) 목록. 값 자체는 돌려주지 않는다.
+    `strict`: 보고서용 — 역슬래시·점 표기 이름을 더 엄격히 본다. 아니면 `strings`를 이어진 줄로 보고, 라이선스·호스트
+    정보 키 다음 줄도 어휘 허용 목록에 맞는지 본다."""
     out = []
+    carry = False
     for i, s in enumerate(strings):
-        for kind in dict.fromkeys(_leaks_in(s, sensitive, strict)):
+        kinds = _leaks_in(s, sensitive, strict)
+        if carry and not strict and sanitize_line(s) != s:
+            kinds.append("sensitive_key_value")  # 키 다음 줄로 넘어간 값
+        low = s.casefold()
+        carry = any(ph in low for ph in _KEY_PHRASES)
+        for kind in dict.fromkeys(kinds):
             out.append((i, kind))
     return out
 

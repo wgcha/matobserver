@@ -2,10 +2,10 @@
 rem matobserver G3 collect (docs/lsdyna-checklist.md section 2, step 3).
 rem For a git clone on the LS-DYNA PC. Runs scripts\g3_collect.py with the clone's .venv and writes one masked
 rem JSON report to data\g3\g3_report_<UTC>.json. Arguments are passed through, e.g. --skip-dense, --only bending,
-rem --timeout 600, --label no-license, --mask WORD.
+rem --timeout 600, --label no-license, --mask WORD, --log-excerpts.
 rem ASCII only: the console code page may be cp949. activate.bat is not used.
 rem Exit codes: 0 report written (also when LS-DYNA is not configured), 2 bad arguments or config,
-rem 3 sensitive strings remained after masking (nothing written), 32 .venv missing.
+rem 3 the residue check found sensitive-looking strings (nothing written), 32 .venv missing.
 setlocal EnableExtensions
 set "MO_RC=0"
 pushd "%~dp0..\.." || (

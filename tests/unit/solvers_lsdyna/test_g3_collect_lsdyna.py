@@ -64,14 +64,10 @@ def g3_report(tmp_path_factory):
         return rep
     work = tmp_path_factory.mktemp("g3_collect") / "work"
     raw = g.collect(cfg, work, dense=os.environ.get("MATOBSERVER_G3_DENSE") == "1")
-    text, leaks = g.finalize(raw, g.default_masker([("work", work)]))
-    rep = json.loads(text)
+    text, _leaks = g.finalize(raw, g.default_masker(cfg=cfg, extra_values=[str(work)]))
+    rep = json.loads(text)  # 판정에만 쓴다. 게시용 파일은 수집 스크립트(scripts/g3_collect.py)가 쓴다
     if not rep["lsdyna"]["available"]:
         pytest.skip(f"LS-DYNA not available: {rep['lsdyna']['reason']}")
-    out = os.environ.get("MATOBSERVER_G3_DIR")
-    if out and not leaks:
-        Path(out).mkdir(parents=True, exist_ok=True)
-        (Path(out) / "g3_report_pytest.json").write_text(text + "\n", encoding="utf-8", newline="\n")
     return rep
 
 
