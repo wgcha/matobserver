@@ -53,9 +53,9 @@ MPP 결과는 분할 수에 따라 미세하게 달라지므로 한 잡 안에�
 | `--only bending` / `compression` / `compression_dense` / `error` | 일부 케이스만 (쉼표로 여러 개) |
 | `--timeout 600` | 케이스당 시간 상한(초). 기본 = min(`solver.run_timeout_s`, 1800), 오류 덱은 300 |
 | `--ncpu 2` | 코어 수(기본 `solver.lsdyna.ncpu`) |
-| `--label 태그` | 보고서에 남길 짧은 태그(영문·숫자·`-`·`_`, 예: `no-license`) |
+| `--label 태그` | 보고서에 남길 태그. 고정 선택지 `no-license`·`with-license`·`rerun`·`smp`·`mpp`·`dense`·`other` 중 하나 |
 | `--mask 단어` | 추가로 가릴 단어(회사명·과제명 등). 여러 번 지정 가능, 환경변수 `MATOBSERVER_G3_MASK`(쉼표 구분)도 됨 |
-| `--log-excerpts` | d3hsp·messag의 앞 45줄·끝 60줄도 싣는다. 허용 목록의 낱말·숫자만 남고 나머지는 `<redacted>`가 된다(기본은 싣지 않음) |
+| `--log-excerpts` | d3hsp·messag의 앞 45줄·끝 60줄도 싣는다. 고정 어휘의 낱말·숫자만 남고 나머지(`cpu-12` 같은 이름+번호 꼴 포함)는 `<redacted>`가 된다(기본은 싣지 않음) |
 | `--out 파일` / `--overwrite` | 보고서 파일명. `data\g3` 아래만 받고, 이미 있는 파일은 `--overwrite`가 있어야 덮어쓴다 |
 | `--keep-workdir` | 실행 폴더 `data\g3\work`를 지우지 않는다(기본: 전 항목 통과 시 삭제, 실패 시 보존) |
 | `--workdir 폴더` | 실행 폴더 변경. 시작할 때 비우므로 이 도구가 만든 폴더나 빈 폴더만 받고, 출력 폴더(`data\g3`) 자체나 그 상위·보고서가 든 폴더는 거부한다 |
@@ -113,8 +113,8 @@ URL, `@` 토큰, 긴 토큰, 라이선스·호스트 정보 키 뒤의 값, 그�
 걸린 필드 경로와 종류(이름과 같으면 사용자명·호스트명 등 어느 종류의 이름인지)만 알린다. 값은 화면에도 출력하지 않는다.
 
 `pytest` 출력(`g3_pytest.bat`, `--mask-file`)은 자유 텍스트라 치환 방식이다. 전각·제로폭 문자를 먼저 정규화(NFKC)하고,
-경로는 통째로 `<path>`(확장자만 남김, 저장소 안에 실제로 있는 파일·폴더만 상대 경로 유지 — 확장자 없는 `a/b/c` 꼴 상대
-경로도 가림), URL·IP·`호스트:포트`·`@` 토큰·토큰 값은 자리표시로 바꾼다. 호스트 이름은 2글자 국가 도메인·흔한 최상위
+경로는 통째로 `<path>`(확장자만 남김, 저장소 안에 실제로 있는 파일·폴더만 상대 경로 유지 — 확장자 없는 `acme/dept/run` 꼴
+상대 경로도 가림. 모든 마디가 고정 어휘·숫자인 `N/mm/s` 같은 단위 표기는 남김), URL·IP·`호스트:포트`·`@` 토큰·토큰 값은 자리표시로 바꾼다. 호스트 이름은 2글자 국가 도메인·흔한 최상위
 도메인으로 끝나거나 점이 2개 이상인 꼴(`srv01.rnd.acme`)이면 최상위 도메인과 무관하게 `<host>`로 바꾼다(파이썬 모듈 경로
 `matobserver.solvers.…`, `np.testing.…` 같은 첫 마디 고정 목록과 파일명·버전 문자열은 제외). 이 PC의 사용자명·호스트명·
 도메인은 길이와 무관하게(2자 이하는 `kc_work`처럼 밑줄·하이픈에 붙은 것도) 자리표시로 바꾼다. 민감 값에는 홈 경로·
@@ -152,12 +152,12 @@ GitHub 이슈 댓글에 아래를 붙인다. 게시 전에 두 파일을 직접 
 | `LS-DYNA not available (LS-DYNA 없음)` | 배치 스크립트 미설정·파일 없음·실행 불가 | §1 설정 확인 후 3번 재실행. `matobserver doctor`의 D03·D04도 확인 |
 | `FAILED ... .venv not found` (코드 32) | 2번을 건너뜀 | `scripts\windows\dev_update.bat` 실행 |
 | 종료 코드 2 | 설정 파일 없음·YAML 오류·인자 오류 | 메시지대로 수정 |
-| 종료 코드 3 (잔류 검사에 걸림) | 보고서를 쓰지 않음. 화면에 걸린 종류가 나온다(`known_value`, `hostname`, `ip_address` 등) | `--log-excerpts`를 썼다면 빼고 재실행. 그래도 같으면 화면의 종류를 알려 주고(값은 적지 않는다) `--only`로 케이스를 나눠 재실행 |
+| 종료 코드 3 (쓰기 전 검사에 걸림) | 보고서를 쓰지 않음. 화면에 걸린 필드 경로와 종류만 나온다(`format`·`unlisted_field`·`key`, `known_value (equals this PC's user name)`처럼 이름의 종류, `hostname`·`ip_address` 등). 값은 화면에도 나오지 않는다 | `format`·`unlisted_field`·`key`는 도구 문제 — 화면의 `field ...` 줄을 그대로 게시. `known_value`가 숫자 필드면 우연 일치이므로 재실행. 그 밖은 `--log-excerpts`를 썼다면 빼고 재실행, 그래도 같으면 화면 줄을 게시 |
 | `g3_pytest.bat`이 `FAILED: masking did not succeed` (코드 3) | 마스킹본이 없다(이전 파일도 지워짐) | `pytest_lsdyna_raw.txt`는 게시하지 않는다. 통과·실패 테스트 이름만 손으로 적어 게시 |
 | 케이스 `state=timeout` | 케이스 상한 초과 | `--timeout`을 늘리거나 `--skip-dense`. 경과 시간·`first_file_s`를 그대로 게시 |
 | `error_deck`이 `state=timeout`, 뒤 케이스 `skipped` | 몇 초면 끝날 덱이 300초 안에 끝나지 않음 — 라이선스 대기열이거나 배치 기동이 멈춤 | 보고서 게시(`first_file_s`·`logs` 확인용). 라이선스 상태 확인 후 재실행 |
 | 케이스 `state=license_timeout`, 뒤 케이스 `skipped` | 라이선스를 받지 못함 | 라이선스 상태 확인 후 재실행. 보고서는 게시(문구 확인용) |
-| G3-V FAIL | 버전 문구가 정규식과 다름 | 게시(`log_probes.version_line` 예시 줄이 근거) → `version_pattern` 수정안 회신(설정만). 예시 줄이 `<redacted>`뿐이면 `--log-excerpts --only error`로 한 번 더 |
+| G3-V FAIL | 버전 문구가 정규식과 다름 | 게시(`log_probes.version_line.captures` — 버전·리비전·smp/mpp·정밀도 캡처가 근거) → `version_pattern` 수정안 회신(설정만). 캡처가 비어 있으면 `--log-excerpts --only error`로 한 번 더(d3hsp 앞 줄의 고정 어휘·점이 든 버전 토큰이 남는다) |
 | G3-T1 FAIL | 정상 종료 문구 불일치, 또는 정상 문구가 있는데 배치 종료 코드 ≠ 0 | 게시 → `termination_patterns` 또는 배치 스크립트 종료 코드 처리 회신 |
 | G3-T2 FAIL (`verdict=unknown`) | 오류 종료 문구 불일치 | 게시 → `termination_patterns.error` 수정안 회신 |
 | G3-T2 FAIL (`verdict=license`) | 오류 덱이 라이선스 단계에서 끝남 | 라이선스 확인 후 재실행 |
@@ -190,9 +190,9 @@ GitHub 이슈 댓글에 아래를 붙인다. 게시 전에 두 파일을 직접 
 | --- | --- | --- |
 | `solver.yaml` → `rcforc_side_codes` | `{slave: 0, master: 1}` | `cases.*.binout.blocks.rcforc.side`·`ids`, S-6·S-16 기울기 |
 | binout 변수명 | elout/solid `sig_xx`, nodout `x_displacement` | `cases.*.binout.blocks` |
-| `solver.lsdyna.termination_patterns` | Normal/Error termination(공백 포함 2종) | G3-T1·T2, `log_probes.normal_termination`·`error_termination` 예시 줄 |
+| `solver.lsdyna.termination_patterns` | Normal/Error termination(공백 포함 2종) | G3-T1·T2, `log_probes.normal_termination`·`error_termination`의 `forms`(일치한 글자·공백 꼴) |
 | `solver.lsdyna.license_error_patterns` | license, lmgrd, FlexNet, Unable to checkout | 라이선스 없는 상태 보고서(§2 선택 항목)의 `judge.license_pattern_hits`·`log_probes.license.count`. 문구 원문은 보고서에 없으므로, 일치 횟수가 0이면 `data\g3\work`의 로그를 직접 열어 문구만 옮겨 적는다(서버 이름 제외) |
-| `solver.lsdyna.version_pattern` | `R\d+…(SMP|MPP)` | G3-V, `log_probes.version_line` 예시 줄 |
+| `solver.lsdyna.version_pattern` | `R\d+…(SMP|MPP)` | G3-V, `log_probes.version_line.captures` |
 | 초기 관통·수렴 실패 문구 | 정규식 기본값 | `log_probes.penetration`·`convergence` 예시 줄 |
 | `solver.yaml` → `long_format` | `auto` | S-9 |
 | `*PARAMETER` 자유 형식 `R name,value` | `%.10e` | S-6(값이 반영되지 않으면 기울기가 어긋남) |

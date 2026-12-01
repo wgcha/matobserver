@@ -114,14 +114,15 @@ VOCAB = frozenset("""
     hostname host name user username login company organization organisation serial issued customer id connect
     connection could ms compression bending traceback most recent call module key
     """.split())
-_NUM = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eEdD][-+]?\d+)?%?")
-_DATE_TIME = re.compile(r"\d{1,4}([/-])\d{1,2}\1\d{1,4}|\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?")
-_VERSION_TOKEN = re.compile(r"R\d+(?:\.\d+){0,3}")
+#: 닫힌 형식 정규식은 모두 ASCII 숫자만(`re.ASCII`) — 전각·다른 문자 체계의 숫자는 숫자로 보지 않는다
+_NUM = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eEdD][-+]?\d+)?%?", re.ASCII)
+_DATE_TIME = re.compile(r"\d{1,4}([/-])\d{1,2}\1\d{1,4}|\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?", re.ASCII)
+_VERSION_TOKEN = re.compile(r"R\d+(?:\.\d+){0,3}", re.ASCII)
 #: 로그 줄에서 남기는 버전 토큰: 점이 하나 이상 있는 꼴만(`R2` 같은 짧은 토큰은 이름일 수 있다)
-_LOG_VERSION_TOKEN = re.compile(r"R\d+(?:\.\d+){1,3}")
-_REVISION = re.compile(r"R\d+(?:\.\d+){0,3}-\d+-g[0-9a-f]{6,12}")
-_DOTNUM = re.compile(r"\d+(?:\.\d+){0,2}")
-_ISO = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
+_LOG_VERSION_TOKEN = re.compile(r"R\d+(?:\.\d+){1,3}", re.ASCII)
+_REVISION = re.compile(r"R\d+(?:\.\d+){0,3}-\d+-g[0-9a-f]{6,12}", re.ASCII)
+_DOTNUM = re.compile(r"\d+(?:\.\d+){0,2}", re.ASCII)
+_ISO = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", re.ASCII)
 #: 이 도구가 쓰는 자리표시(고정 목록). `<module>`·`<kimcs>`처럼 꺾쇠에 든 다른 낱말은 자리표시로 보지 않는다
 PLACEHOLDER_NAMES = ("redacted", "other", "path", "host", "port", "user", "domain", "ip", "url", "token", "hex", "masked")
 _PH = r"<(?:%s)>(?:\.(?:%s))?" % ("|".join(PLACEHOLDER_NAMES), "|".join(sorted(FILE_EXTS)))
@@ -139,16 +140,18 @@ def _closed_log_token(tok: str) -> bool:
     core = tok.strip(_EDGE)
     if not core:
         return True
-    if re.search(r"\d{%d,}" % (_MAX_INT_DIGITS + 1), core):
+    if re.search(r"[0-9]{%d,}" % (_MAX_INT_DIGITS + 1), core):
         return False  # 긴 숫자열(일련번호·사번 꼴)
     if len(core) == 1:
-        return core.isascii() and (core.isalpha() or core.isdigit())
+        return core.isascii() and core.isalnum()
     return (core.lower() in VOCAB or bool(_NUM.fullmatch(core)) or bool(_DATE_TIME.fullmatch(core))
             or bool(_LOG_VERSION_TOKEN.fullmatch(core)))
 
 
 def sanitize_line(line: str) -> str:
-    """자유 텍스트 한 줄을 닫힌 어휘로 거른다: 어휘 목록의 낱말·숫자·날짜·버전 토큰만 남기고 나머지는 `<redacted>`."""
+    """자유 텍스트 한 줄을 닫힌 어휘로 거른다: 어휘 목록의 낱말·숫자·날짜·버전 토큰만 남기고 나머지는 `<redacted>`.
+    전각·제로폭 변형은 먼저 정규화한다."""
+    line = normalize_text(line)
     out = [tok if tok.isspace() or _closed_log_token(tok) else "<redacted>" for tok in re.split(r"(\s+)", line) if tok]
     return re.sub(r"<redacted>(?:\s+<redacted>)+", "<redacted>", "".join(out))
 
@@ -221,8 +224,8 @@ _SAFE_FILE_EXACT = frozenset("""main.k contact.k jig.k controls_implicit.k contr
 _SAFE_FILE_NUMBERED = re.compile(r"(?:mes\d{4}|scr\d{4}|(?:binout|d3plot|d3dump|d3full|runrsf|d3thdt|d3drlf|d3part|"
                                  r"intfor|d3eigv|d3mode)\d{0,4})")
 _OTHER_FILE = re.compile(r"<other>(?:\.(?:%s))?" % "|".join(sorted(FILE_EXTS)))
-_VERSION_FULL = re.compile(r"R\d+(?:\.\d+){0,3}(?: (?:SMP|MPP))?(?: [sd])?")
-_OS_RX = re.compile(r"(?:Windows|Linux|Darwin|other)(?: \d+(?:\.\d+){0,2})?")
+_VERSION_FULL = re.compile(r"R\d+(?:\.\d+){0,3}(?: (?:SMP|MPP))?(?: [sd])?", re.ASCII)
+_OS_RX = re.compile(r"(?:Windows|Linux|Darwin|other)(?: \d+(?:\.\d+){0,2})?", re.ASCII)
 _HEX12 = re.compile(r"[0-9a-f]{12}")
 _V_SPLIT = re.compile(r"[\s\"'()\[\]{},;:=|*<>/!?#]+")
 

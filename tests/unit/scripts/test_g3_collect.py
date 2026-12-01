@@ -191,6 +191,10 @@ def test_collect_sensitive_reads_config_values():
     (" memory 230m serial 1234567890 x 12345678", " memory <redacted> serial <redacted> x 12345678"),
     # 꺾쇠에 든 낱말은 이 도구의 자리표시 목록에 있을 때만 자리표시로 본다
     ("user <kimcs> at <cpu-node> in <module> <redacted>", "user <redacted> at <redacted> in <module> <redacted>"),
+    # 전각·제로폭 변형은 정규화한 뒤 거르고, ASCII 가 아닌 숫자는 숫자로 보지 않는다
+    ("cycle \uff11\uff12 on \uff43\uff50\uff55\uff0d\uff11\uff12", "cycle 12 on <redacted>"),
+    ("memory on cpu-\u200b12 node", "memory on <redacted> node"),
+    ("step \u0661\u0662\u0663 done", "step <redacted> done"),
 ])
 def test_sanitize_line_keeps_only_known_words(raw, expected):
     assert g.sanitize_line(raw) == (raw if expected is None else expected)
