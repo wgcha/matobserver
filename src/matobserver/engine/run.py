@@ -46,15 +46,23 @@ _LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"  # ops.runtime.s
 class _ForwardAbove(logging.Handler):
     """엔진 로거를 INFO로 낮춘 동안 상위 로거(루트 등)로 가는 레코드를 원래 유효 레벨 이상으로만 넘긴다.
 
-    잡 로그 때문에 서버 로그·콘솔에 INFO 줄이 새로 나오지 않게 한다(루트 로거 설정은 읽지도 바꾸지도 않는다)."""
+    잡 로그 때문에 서버 로그·콘솔에 INFO 줄이 새로 나오지 않게 한다(루트 로거 설정은 읽지도 바꾸지도 않는다).
+    `Logger.callHandlers`와 같이 상위로 올라가며 핸들러를 부르되, 핸들러가 하나도 없을 때의 `logging.lastResort`(stderr)는
+    쓰지 않는다 — 로깅 설정이 없는 실행에서 엔진 로거의 NullHandler와 같은 결과(조용함)."""
 
     def __init__(self, parent: logging.Logger | None, level: int) -> None:
         super().__init__(level)
         self._parent = parent
 
     def emit(self, record: logging.LogRecord) -> None:
-        if self._parent is not None:
-            self._parent.callHandlers(record)
+        c = self._parent
+        while c is not None:
+            for h in c.handlers:
+                if record.levelno >= h.level:
+                    h.handle(record)
+            if not c.propagate:
+                break
+            c = c.parent  # type: ignore[assignment]
 
 
 _LEVEL_LOCK = threading.Lock()

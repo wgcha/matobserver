@@ -37,21 +37,34 @@ RESIDUAL_PREFIX = "residual:"
 FALLBACK_KEY = FALLBACK_COMPONENT_KEY  # 정의는 core.types 한 곳(lsq 옵션 `fallback_key` 기본값과 공유)
 
 log = logging.getLogger("matobserver.engine")
+# 로깅 설정이 없는 실행(CLI·시험·직접 호출)에서 실패·폴백 평가 WARNING 이 logging.lastResort 로 stderr 에 찍히지 않게 한다.
+# 설정이 있으면(워커의 worker.log·잡 engine.log) 레코드는 그대로 상위·잡 핸들러로 간다(NullHandler 는 아무것도 하지 않는다).
+if not any(isinstance(h, logging.NullHandler) for h in log.handlers):
+    log.addHandler(logging.NullHandler())
 
-# 절대 경로(Windows 드라이브·UNC·POSIX 2단 이상) → `<path>`. 로그에 사내 경로를 남기지 않는다. 공백 든 경로도 전체를 가린다:
+# 절대 경로(Windows 드라이브·UNC `\\host`·`//host`·POSIX 2단 이상) → `<path>`. 로그에 사내 경로를 남기지 않는다.
+# 공백(탭·U+3000 등 유니코드 공백은 먼저 한 칸으로 접는다) 든 경로도 전체를 가린다:
 #  (1) 따옴표로 싼 절대 경로는 닫는 따옴표까지 통째로(따옴표는 남긴다).
-#  (2) 따옴표가 없으면 공백 뒤 토큰에 구분자가 이어지는 동안 계속 먹는다. Windows식(드라이브·UNC)은 `\`가 나오기 전의
-#      일반 단어를 3개까지 허용("C:\Program Files (x86)\..."), 끝의 "단어 … 이름.확장자"는 단어 2개까지 허용.
-#      POSIX는 `/`가 흔한 글자("N/mm")라 공백 바로 뒤 토큰에 `/`가 있거나 확장자로 끝날 때만 잇는다.
-#  가리는 쪽으로 넘치는 것은 허용(경로 뒤 한두 단어가 같이 가려질 수 있다).
+#  (2) 따옴표가 없으면 경로 뒤 공백 토큰을 경로로 잇는다:
+#      - Windows식(드라이브·UNC): 일반 단어 몇 개든 뒤에 `\` 든 토큰, `이름.확장자`, `/` 든 `….확장자`가 오면 거기까지
+#        ("C:\Program Files (x86)\…", "…\my very long file name.k"). 공백 바로 뒤 토큰에 `/`가 있어도 잇는다.
+#      - POSIX: `/`가 흔한 글자("N/mm", "t1/t1-c1")라 일반 단어 뒤에는 `이름.확장자`·`/` 든 `….확장자`로 끝날 때만 잇고,
+#        `/` 든 토큰은 공백 바로 뒤일 때만 잇는다.
+#      일반 단어 = 구분자(`\ / : ; , =`)·따옴표 없는 토큰. 구분자·따옴표가 든 토큰을 만나면 더 잇지 않는다.
+#  가리는 쪽으로 넘치는 것은 허용(경로 뒤 단어가 같이 가려질 수 있다). 모든 반복이 한 방향으로만 진행해 선형 시간이다.
 _T = r"""[^\s'"<>|]"""  # 경로 토큰 글자
 _W = r"""[^\s'"<>|\\/:;,=]"""  # 구분자·구두점 없는 일반 단어 글자
 _EXT = r"""\.[A-Za-z]\w{0,7}(?![\w.])"""
 _WIN_START = r"""(?:[A-Za-z]:[\\/]|\\\\)"""
+_UNC_FWD = r"""(?<![\w./])//(?=[^\s/'"<>|\\])"""  # //host/share
+_WORDS = rf"""(?:\ {_W}++)*?"""  # 공백 뒤 일반 단어 0개 이상(지연)
+_EXT_TOK = rf"""\ {_W}+{_EXT}"""  # 이름.확장자
+_FSEXT_TOK = rf"""\ {_W}++/{_T}*?{_EXT}"""  # 단어/…/이름.확장자
 _PATH_RE = re.compile(
     rf"""(?P<q>['"])(?:{_WIN_START}|/)(?:(?!(?P=q)).)*(?P=q)"""
-    rf"""|{_WIN_START}{_T}*(?:(?:\ {_W}+){{0,3}}?\ [^\s'"<>|\\]*\\{_T}*|\ [^\s'"<>|\\/]*/{_T}*|(?:\ {_W}+){{0,2}}?\ {_W}+{_EXT})*"""
-    rf"""|(?<![\w.<>/])/(?:[^\s/'"<>]+/)+[^\s'"<>]*(?:\ [^\s'"<>|/]*/{_T}*|\ {_W}+{_EXT})*""",
+    rf"""|(?:{_WIN_START}|{_UNC_FWD}){_T}*+(?:{_WORDS}(?:\ [^\s'"<>|\\]*\\{_T}*+|{_EXT_TOK}|{_FSEXT_TOK})"""
+    rf"""|\ [^\s'"<>|\\/]*/{_T}*+)*"""
+    rf"""|(?<![\w.<>/])/(?:[^\s/'"<>]+/)+[^\s'"<>]*+(?:\ [^\s'"<>|/]*/{_T}*+|{_WORDS}(?:{_EXT_TOK}|{_FSEXT_TOK}))*""",
     re.DOTALL)
 _LOG_TEXT_MAX = 240
 
@@ -62,8 +75,8 @@ def _mask(m: "re.Match[str]") -> str:
 
 
 def log_text(value: Any, limit: int = _LOG_TEXT_MAX) -> str:
-    """로그용 문구: 절대 경로를 가리고 한 줄로 접어 `limit`자로 자른다."""
-    s = " ".join(_PATH_RE.sub(_mask, str(value)).split())
+    """로그용 문구: 한 줄로 접고(유니코드 공백·줄바꿈 → 한 칸) 절대 경로를 가린 뒤 `limit`자로 자른다."""
+    s = _PATH_RE.sub(_mask, " ".join(str(value).split()))
     return s if len(s) <= limit else s[: limit - 3] + "..."
 
 
