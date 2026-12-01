@@ -290,8 +290,8 @@ MatNexus `elastic` 블록은 온도별 행을 가질 수 있으나 이 SW는 온
 
 | 필드 | 정의 |
 | --- | --- |
-| `per_stage.<stage>.reason_detail` | `reason = converged`면 최적화기 `StopSignal.detail`(lsq 1.1.0: `small_steps` \| `radius_collapsed` \| `zero_gradient` \| `all_at_bounds` \| `no_trial_point` \| `zero_objective` \| `no_variables` \| `max_iter`, 확장 가능 문자열), 그 밖에는 `reason`과 같은 값 |
-| `per_stage.<stage>.optimizer_stats` | `Optimizer.diagnostics()` 그대로(없으면 `{}`). lsq 1.1.0: `{iterations, retries, frozen_columns, scalar_fallbacks, rejected_trials, fallback_center_iterations, final_radius, degraded}`(plugins.md §4.1. `fallback_center_iterations` = 중심점이 폴백 평가였던 반복 수) |
+| `per_stage.<stage>.reason_detail` | `reason = converged`(최적화기가 정지 신호를 냄 — `StopSignal.reason`이 `converged`든 `exhausted`든 1.6처럼 `converged`로 기록)면 최적화기 `StopSignal.detail`(lsq 1.1.0 — reason `converged`: `small_steps` \| `radius_collapsed` \| `zero_gradient` \| `all_at_bounds` \| `no_trial_point` \| `zero_objective` \| `no_variables`, reason `exhausted`: `max_iter` \| `frozen`(고정 열 정체가 `frozen_max_stalls` 초과), plugins.md §4.1. 확장 가능 문자열), 그 밖에는 `reason`과 같은 값 |
+| `per_stage.<stage>.optimizer_stats` | `Optimizer.diagnostics()` 그대로(없으면 `{}`). lsq 1.1.0: `{iterations, retries, frozen_columns, frozen_stalls, scalar_fallbacks, rejected_trials, fallback_center_iterations, final_radius, degraded}` — 정의·`state()["impl"]` 이름 대응·`degraded` 조건은 plugins.md §4.1(`iterations` = 채택 단계 수, `frozen_stalls` = 고정 열 정체 횟수 합, `fallback_center_iterations` = 중심점이 폴백 평가였던 반복 수). plastic 2구간이면 2구간 최적화기의 값(1구간은 `phases[]`의 `reason_detail`만 남는다) |
 | `per_stage.<stage>.evaluations_failed`, `evaluations_penalized`, `evaluations_fallback` | 그 단계의 곡선 없는 평가 수, 벌점 평가 수, explicit 폴백을 쓴 평가 수 |
 | `per_stage.<stage>.best_objective_sq` | 단계 최적점의 선택 목적 Φ = ‖r‖²([testspec.md §8](testspec.md)). `J`와 다른 값이다(J는 노름의 합, 보고용) |
 | `per_stage.plastic.phases` | plastic 2구간([testspec.md §8.7](testspec.md))일 때만: `[{index: 1\|2, fixed_params: ["a.eps0", ...], evaluations, reason, reason_detail, best_eval_index}]`. 단일 구간이면 키 없음 |
@@ -346,7 +346,7 @@ Verifier 기능을 결과 확정 단계에서 자동 실행: 슬롯별 `card_blo
 | `SOURCE_FETCH_FALLBACK` | (2026-12-02) `source_fetch = auto`에서 MatNexus 원본을 읽지 못해 `/curve` 축약 곡선으로 대체함. `run_id`, context `{reason}`(`SOURCE_NOT_AVAILABLE` \| `SOURCE_FORMAT_UNSUPPORTED` \| `SOURCE_FORMAT_MISMATCH` \| `SOURCE_TOO_LARGE`). 잡 생성 응답 `warnings`에도 같은 경고 | api.md §4.5.2, testspec.md §5.5 |
 | `OUTPUT_INTERVAL_CAPPED` | 해석 출력 스텝 수가 `alignment.output_max_steps`에 걸려 간격을 늘림. `test_key`, context `{steps_requested, steps_applied}` | testspec.md §5.3 |
 | `BUDGET_BELOW_RECOMMENDED` | `max_evaluations` < 권장 최소 N_rec(단계별 3반복). context `{max_evaluations, recommended, d_elastic, d_plastic, d_joint}` | testspec.md §8.2 |
-| `OPTIMIZER_STOP_DEGRADED` | 단계가 `converged`로 끝났지만 오염된 평가(벌점·폴백)로 열 고정·스칼라 전환·시험점 거절이 있었음. context `{stage, reason_detail, frozen_columns, scalar_fallbacks, rejected_trials}` | testspec.md §8.8 |
+| `OPTIMIZER_STOP_DEGRADED` | 최적화기 정지로 단계가 끝났고(`reason = converged`) `optimizer_stats.degraded = true`: 오염된 평가(벌점·폴백) 때문에 고정 열 정체로 끝났거나(`reason_detail = frozen`), 열 고정·스칼라 전환·시험점 거절 뒤 반경 붕괴·시험점 없음으로 끝났거나, 끝날 때 고정 열이 남아 있었음(plugins.md §4.1 (i)–(iii)). context `{stage, reason_detail, frozen_columns, frozen_stalls, scalar_fallbacks, rejected_trials}` | testspec.md §8.8 |
 
 ### 4.11 `traceability`
 
@@ -550,3 +550,4 @@ LS-DYNA 카드(.k)는 `card_blocks`에서 파생한 2차 산출물이다(artifac
 | 1.6 → 1.7 | 2026-12-01 | TestSummary `window.x_toe_search_hi`·`toe_search_reductions`·`noise_ratio`, `runs[].curve_source`, `cases[].output_steps`(§4.1), `termination.per_stage.*`의 `reason_detail`·`optimizer_stats`·`evaluations_failed/penalized/fallback`·`best_objective_sq`, `per_stage.plastic.phases`, `per_stage.joint.reserved_evaluations`, `budget_recommended`(§4.8 — `reason` 값 집합 불변), 경고 `ALIGN_TOE_SEARCH_REDUCED`·`ALIGN_TOE_FIT_NONLINEAR`·`CURVE_NOISE_NOT_WHITE`·`CURVE_DOWNSAMPLED_INPUT`·`OUTPUT_INTERVAL_CAPPED`·`BUDGET_BELOW_RECOMMENDED`·`OPTIMIZER_STOP_DEGRADED`(§4.10), `traceability.plugins.optimizer.lsq` 값 `1.1.0`. 필드 의미 불변. 출력 간격·`lsq` 1.1.0·선택 목적 Φ(testspec.md·plugins.md 1.7)로 같은 요청의 결과 수치가 1.6과 달라진다 |
 | 1.6 → 1.7 | 2026-12-01 | (조정 반영) §4.11 예시 `plugins.optimizer.lsq` 값 `1.1.0` |
 | 1.6 → 1.7 | 2026-12-02 | (Verifier 검토·사용자 결정 반영) `runs[].curve_fetch`(§4.1), `optimizer_stats`에 `fallback_center_iterations`·`reserved_evaluations` 정의에 클램프(§4.8), 경고 `SOURCE_FETCH_FALLBACK`·`CURVE_DOWNSAMPLED_INPUT` 조건 `row_count` 기준(§4.10). 수치 변경 요인 정정: 출력 간격(압축)·`lsq` 1.1.0·선택 목적 Φ에 더해 joint 예산 하한(하한 > 20% 예약인 구성)·plastic 2구간(모드 B)·MatNexus 원본 조회(`/curve` 축약 run의 입력 데이터)도 결과를 바꾼다. 폴리머형 압축의 「1.6과 같음」은 시험측 정렬(k₀·x₀·w)에 한정 |
+| 1.6 → 1.7 | 2026-12-02 | (2차 Verifier 검토 반영) §4.8 `reason_detail`에 `frozen`·사유별 reason과 「최적화기 정지 = `converged` 기록」 명시, `optimizer_stats`에 `frozen_stalls`·plugins.md §4.1 이름 대응, §4.10 `OPTIMIZER_STOP_DEGRADED` 조건·context(`frozen_stalls`)를 `lsq` 1.1.0 고정 열 규칙(통합 브랜치)에 맞춤 |
