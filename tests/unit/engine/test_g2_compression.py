@@ -6,6 +6,9 @@
 `smoothing_weight`를 바꾸지 않는다(1.4–1.5의 창 0.05·대역 0.7(O-22)·smoothing 0·first_node 0.01 제거). 곡선 원시 점 수 =
 MatNexus `curve_max_points` 5000점(기본), 2000점 변형을 함께 판정(O-39 점 수 민감도). O-28은 계약 §8.6 적층 비대칭(굽힘 1+3,
 압축 3+1)을 픽스처로 쓴다.
+
+판정 수치 추적: 분포 시험은 `-s`에서 `G2-압축 판정 …` 한 줄(항목마다 값/기준(여유 %))을 낸다. O-24·O-27 분포는
+`mat024_coeff`·`mat024_table` 둘 다(「O-23 기준」), O-25 (a)는 J/J(참값) ≤1.2 포함, O-28 판정 코드는 `preflight`로 본다.
 """
 
 from __future__ import annotations
@@ -25,8 +28,16 @@ NPTS = (G.RAW_POINTS, 2000)
 XFAIL_O28 = "별도 과제(원인: 탄성 단계 무잡음 참값 J≠0으로 plastic 단계 국소해 정체) — 2026-12-01 사용자 결정"
 
 
+MODELS = ("mat024_coeff", "mat024_table")
+
+
 def _summ(tag, **arrs):
     print("\nG2-압축", tag, " ".join(f"{k}: med {np.median(v):.4g} max {np.max(v):.4g}" for k, v in arrs.items()))
+
+
+def _judge(tag, *items):
+    """판정 수치 요약 한 줄(`-s`): 항목마다 `이름 값/기준(여유 %)`. 여유 = 1 − 값/기준. 기준은 계약 §5.3 원문 그대로."""
+    print("G2-압축 판정", tag, " ".join(f"{k} {v:.4g}/{lim:g}({(1 - v / lim) * 100:.0f}%)" for k, v, lim in items))
 
 
 # ---------------------------------------------------------------- O-22 탄성
@@ -77,21 +88,25 @@ def test_o24_noise_free(tmp_path, model, mu):
 
 
 @functools.lru_cache(maxsize=None)
-def _o24_rows(mu, n):
-    return tuple(G.run_cyl("mat024_table", 0.005, s, hd=G.F["o24"]["h_over_D"], mu_true=mu, mu_mode="identify",
+def _o24_rows(model, mu, n):
+    return tuple(G.run_cyl(model, 0.005, s, hd=G.F["o24"]["h_over_D"], mu_true=mu, mu_mode="identify",
                            barrel=True, n=n) for s in G.SEEDS)
 
 
 @pytest.mark.slow
 @pytest.mark.parametrize("n", NPTS)
+@pytest.mark.parametrize("model", MODELS)
 @pytest.mark.parametrize("mu", MU3)
-def test_o24_distribution(mu, n):
-    """테이블 오차·J/J(참값)·식별 판정. Δμ는 `test_o24_distribution_dmu`(같은 실행 결과 재사용)."""
-    rows = _o24_rows(mu, n)
+def test_o24_distribution(mu, model, n):
+    """테이블 오차·J/J(참값)·식별 판정(「테이블: O-23 기준」 = coeff·table 둘 다). Δμ는 `test_o24_distribution_dmu`
+    (같은 실행 결과 재사용)."""
+    rows = _o24_rows(model, mu, n)
     tab = np.array([r["tab_err"] for r in rows])
     dmu = np.array([r["mu_err"] for r in rows])
     ratio = np.array([r["J"] / r["J_true"] for r in rows])
-    _summ(f"O-24 mu={mu} n={n}", tab=tab, dmu=dmu, ratio=ratio)
+    _summ(f"O-24 {model} mu={mu} n={n}", tab=tab, dmu=dmu, ratio=ratio)
+    _judge(f"O-24 {model} mu={mu} n={n}", ("tab_med", np.median(tab), 0.03), ("tab_max", tab.max(), 0.05),
+           ("ratio_max", ratio.max(), 1.2))
     assert np.median(tab) <= 0.03 and tab.max() <= 0.05, tab
     assert np.all(ratio <= 1.2), ratio
     assert all(r["decision"] == "identify" for r in rows)
@@ -99,18 +114,34 @@ def test_o24_distribution(mu, n):
 
 @pytest.mark.slow
 @pytest.mark.parametrize("n", NPTS)
+@pytest.mark.parametrize("model", MODELS)
 @pytest.mark.parametrize("mu", [pytest.param(m, id=str(m)) for m in MU3])
-def test_o24_distribution_dmu(mu, n):
-    dmu = np.array([r["mu_err"] for r in _o24_rows(mu, n)])
-    _summ(f"O-24 dmu mu={mu} n={n}", dmu=dmu)
+def test_o24_distribution_dmu(mu, model, n):
+    dmu = np.array([r["mu_err"] for r in _o24_rows(model, mu, n)])
+    worst = G.SEEDS[int(np.argmax(dmu))]
+    _summ(f"O-24 dmu {model} mu={mu} n={n}", dmu=dmu)
+    _judge(f"O-24 dmu {model} mu={mu} n={n} 최악시드={worst}", ("dmu_med", np.median(dmu), 0.02),
+           ("dmu_max", dmu.max(), 0.04))
     assert np.median(dmu) <= 0.02 and dmu.max() <= 0.04, dmu
 
 
 # ---------------------------------------------------------------- O-25 배럴링 없음 (조용히 틀린 결과 금지)
+def _o25_flagged(r) -> bool:
+    return "FRICTION_HARDENING_CORRELATION" in r["codes"] and "add_barrel_diameter" in r["recs"]
+
+
+def _o25_good(r) -> bool:
+    """(a) 시드 단위: 테이블 O-23 노이즈 기준(최대 ≤5%, J/J(참값) ≤1.2) + |Δμ| ≤0.04. J비는 `J_true`가 있을 때만
+    (무잡음은 J(참값) = 0이라 비가 정의되지 않는다). O-23의 「중앙값 ≤3%」는 시드 분포 기준이라 시드 단위 판정에는
+    넣지 않고 (a) 시드 집합의 중앙값을 요약 줄에 기록만 한다."""
+    ok = r["tab_err"] <= 0.05 and r["mu_err"] <= 0.04
+    if "J_true" in r:
+        ok = ok and r["J"] / r["J_true"] <= 1.2
+    return ok
+
+
 def _o25_ok(r) -> bool:
-    good = r["tab_err"] <= 0.05 and r["mu_err"] <= 0.04
-    flagged = "FRICTION_HARDENING_CORRELATION" in r["codes"] and "add_barrel_diameter" in r["recs"]
-    return good or flagged
+    return _o25_good(r) or _o25_flagged(r)
 
 
 def test_o25_noise_free(tmp_path):
@@ -125,11 +156,21 @@ def test_o25_noise_free(tmp_path):
 @pytest.mark.parametrize("n", NPTS)
 def test_o25_distribution(n):
     rows = [G.run_cyl("mat024_table", 0.005, s, hd=G.F["o24"]["h_over_D"], mu_true=0.15, mu_mode="identify",
-                      barrel=False, with_truth=False, n=n) for s in G.SEEDS]
-    _summ(f"O-25 n={n}", tab=[r["tab_err"] for r in rows], dmu=[r["mu_err"] for r in rows],
+                      barrel=False, n=n) for s in G.SEEDS]
+    ratio = np.array([r["J"] / r["J_true"] for r in rows])
+    _summ(f"O-25 n={n}", tab=[r["tab_err"] for r in rows], dmu=[r["mu_err"] for r in rows], ratio=ratio,
           r2=[r["friction_diag"]["r2"] for r in rows])
-    bad = [(s, r["tab_err"], r["mu_err"], r["friction_diag"]) for s, r in zip(G.SEEDS, rows) if not _o25_ok(r)]
+    a = [r for r in rows if _o25_good(r)]
+    b = [r for r in rows if _o25_flagged(r)]
+    silent = [s for s, r in zip(G.SEEDS, rows) if r["tab_err"] > 0.05 and not _o25_flagged(r)]
+    a_only = [r for r in a if not _o25_flagged(r)]
+    print(f"G2-압축 판정 O-25 n={n} (a) {len(a)}/{len(rows)} (b) {len(b)}/{len(rows)} (a)만 {len(a_only)} "
+          f"ratio_max {ratio.max():.4g}/1.2 조용히틀림 {silent}"
+          + (f" (a)집합 tab_med {np.median([r['tab_err'] for r in a]):.4g}/0.03" if a else ""))
+    bad = [(s, r["tab_err"], r["mu_err"], r["J"] / r["J_true"], r["friction_diag"])
+           for s, r in zip(G.SEEDS, rows) if not _o25_ok(r)]
     assert not bad, bad
+    assert not silent, silent  # 테이블 최대 오차 > 5%인데 (b)가 없는 시드 = 실패
     assert all(r["friction_diag"] is not None for r in rows)  # 시드별 |corr|·VIF·R² 기록
 
 
@@ -144,13 +185,18 @@ def test_o27_noise_free(tmp_path, model):
 
 @pytest.mark.slow
 @pytest.mark.parametrize("n", NPTS)
-def test_o27_distribution(n):
-    rows = [G.run_o27("mat024_table", 0.005, s, n=n) for s in G.SEEDS]
+@pytest.mark.parametrize("model", MODELS)
+def test_o27_distribution(model, n):
+    rows = [G.run_o27(model, 0.005, s, n=n) for s in G.SEEDS]
     E = np.abs([r["E_err"] for r in rows])
     tab = np.array([r["tab_err"] for r in rows])
     dmu = np.array([r["mu_err"] for r in rows])
     ratio = np.array([r["J"] / r["J_true"] for r in rows])
-    _summ(f"O-27 n={n}", E=E, tab=tab, dmu=dmu, ratio=ratio)
+    _summ(f"O-27 {model} n={n}", E=E, tab=tab, dmu=dmu, ratio=ratio)
+    _judge(f"O-27 {model} n={n}", ("E_med", np.median(E), 0.005), ("E_max", E.max(), 0.015),
+           ("tab_med", np.median(tab), 0.03), ("tab_max", tab.max(), 0.05), ("dmu_med", np.median(dmu), 0.02),
+           ("dmu_max", dmu.max(), 0.04), ("ratio_max", ratio.max(), 1.2))
+    assert all(r["decision"] == "identify" for r in rows)  # 「μ는 O-24 기준」
     assert np.median(E) <= 0.005 and E.max() <= 0.015, E
     assert np.median(tab) <= 0.03 and tab.max() <= 0.05, tab
     assert np.median(dmu) <= 0.02 and dmu.max() <= 0.04, dmu
@@ -173,6 +219,8 @@ def test_o28_mode_b_plastic(tmp_path_factory):
     """E 오차(통과 판정 유지). 테이블 오차는 `test_o28_mode_b_plastic_table`(보류)."""
     r = _o28(tmp_path_factory)
     print("\nG2-압축 O-28", {s: r[s] for s in ("a", "b")})
+    _judge("O-28", *[(f"E_{s}", abs(r[s]["E_err"]), 0.02) for s in ("a", "b")],
+           *[(f"tab_{s}(xfail)", r[s]["tab_err"], 0.05) for s in ("a", "b")])
     for s in ("a", "b"):
         assert abs(r[s]["E_err"]) <= 0.02, r[s]
 
@@ -183,6 +231,25 @@ def test_o28_mode_b_plastic_table(tmp_path_factory):
     r = _o28(tmp_path_factory)
     for s in ("a", "b"):
         assert r[s]["tab_err"] <= 0.05, r[s]
+
+
+@pytest.mark.parametrize("only", ["bending", "compression"])
+def test_o28_single_test_two_plastic_slots_underdetermined(only):
+    """O-28 판정 코드: 단일 시험 2소성 슬롯 → `IDENTIFIABILITY_UNDERDETERMINED`(기본 reject = 오류, warn = 경고)."""
+    assert G.o28_preflight() == []  # 기준 구성(굽힘 + 압축, 2슬롯)은 오류·경고 없음
+    iss = G.o28_preflight(tests=(only,))
+    assert ("IDENTIFIABILITY_UNDERDETERMINED", "error") in iss, iss
+    assert "MODE_B_PLASTIC_SLOTS_EXCEEDED" not in [c for c, _ in iss]
+    warn = G.o28_preflight(tests=(only,), cfg={"identifiability.precheck_mode": "warn"})
+    assert ("IDENTIFIABILITY_UNDERDETERMINED", "warning") in warn and not [i for i in warn if i[1] == "error"], warn
+
+
+@pytest.mark.parametrize("tests", [("bending", "compression"), ("bending",)], ids=["two_tests", "one_test"])
+def test_o28_three_plastic_slots_exceeded(tests):
+    """O-28 판정 코드: 3소성 슬롯 → `MODE_B_PLASTIC_SLOTS_EXCEEDED`(오류, precheck_mode와 무관)."""
+    for cfg in (None, {"identifiability.precheck_mode": "warn"}):
+        iss = G.o28_preflight(tests=tests, third_slot=True, cfg=cfg)
+        assert ("MODE_B_PLASTIC_SLOTS_EXCEEDED", "error") in iss, iss
 
 
 # ---------------------------------------------------------------- O-37 C 식별

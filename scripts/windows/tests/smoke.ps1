@@ -20,6 +20,14 @@ if (-not $Root) {
 }
 $Wheel = (Resolve-Path -LiteralPath $Wheel).Path
 $installer = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\install.ps1')).Path
+# Expected contract version = CONTRACT_SCHEMA_VERSION in the repository source (no hard-coded value here,
+# so a contract version bump does not break this script).
+$initPy = Join-Path $PSScriptRoot '..\..\..\src\matobserver\__init__.py'
+if (-not (Test-Path -LiteralPath $initPy)) { Write-Host "SMOKE FAIL: source not found: $initPy"; exit 1 }
+$m = [regex]::Match((Get-Content -LiteralPath $initPy -Raw -Encoding UTF8), '(?m)^\s*CONTRACT_SCHEMA_VERSION\s*=\s*["'']([^"'']+)["'']')
+if (-not $m.Success) { Write-Host "SMOKE FAIL: CONTRACT_SCHEMA_VERSION not found in $initPy"; exit 1 }
+$contractVersion = $m.Groups[1].Value
+Write-Host "expected contract_schema_version: $contractVersion"
 $psExe = (Get-Command powershell.exe).Source     # Windows PowerShell 5.1
 if (Test-Path -LiteralPath $Root) { Remove-Item -LiteralPath $Root -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $Root | Out-Null
@@ -111,12 +119,12 @@ Assert-That (Test-Path $cfg) 'config file written'
 Assert-That ((Test-Path (Join-Path $r1 'secrets\service.token')) -and (Test-Path (Join-Path $r1 'secrets\admin.token'))) 'token files written'
 Assert-That (Test-Path $db) 'jobstore.sqlite created by db migrate'
 $info = Get-Content -LiteralPath (Join-Path $r1 'install.json') -Raw | ConvertFrom-Json
-Assert-That ($info.contract_schema_version -eq '1.6' -and $info.scheduled -eq $false -and $info.layout -eq 'venv') 'install.json content'
+Assert-That ($info.contract_schema_version -eq $contractVersion -and $info.scheduled -eq $false -and $info.layout -eq 'venv') 'install.json content'
 $cfgText = Get-Content -LiteralPath $cfg -Raw
 Assert-That (($cfgText -notmatch 'service\.token') -and ($cfgText -match 'sha256')) 'config holds token hashes only'
 
 $ver = Invoke-Tool $mo @('--version')
-Assert-That ($ver.Code -eq 0 -and $ver.Text -match '1\.6') "matobserver --version: $($ver.Text)"
+Assert-That ($ver.Code -eq 0 -and $ver.Text -match [regex]::Escape($contractVersion)) "matobserver --version: $($ver.Text)"
 
 # ---- doctor (B-19: exit code <= 1; LS-DYNA / MatNexus items may be WARN or SKIP) -----------------------
 $d = Invoke-Tool $mo @('doctor', '--json', '--config', $cfg)
