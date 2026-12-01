@@ -330,3 +330,42 @@ def test_o39c_elastic_stage_compares_fit_interval_only():
     # force_window는 영향 없음
     fw = AL.prepare_test(x, y, _resp("force_window"), CFG)
     assert list(AL.align_sim(fw, sim, CFG, elastic_only=True).region) == list(fw.region)
+
+
+def test_o39c_elastic_stage_failed_run_same_label_via_evaluator(tmp_path):
+    """(1.6 R4) Evaluator 경로: `elastic` 단계에서 해석 실패 run(곡선 없음)도 성공 run과 같은 라벨
+    (`elastic_stage_region`)·같은 잔차 길이 — 실패 평가가 Ω1 전체 라벨을 받으면 GN 잔차 길이가 달라진다(lsq → scalar 강등)."""
+    import cmp_g2 as G
+    import mo_cmp_doubles as CD
+    import mo_optim_doubles as D
+    from matobserver.engine.context import preprocess
+    from matobserver.engine.evaluate import Evaluator
+
+    t, _ = G.cyl_test("t1", hd=1.0, mu_true=0.1, strain_max=0.3, noise=0.005, seed=2, root=tmp_path, barrel=False,
+                      friction={"mode": "fixed", "value": 0.1}, manifest_kw={"toe_method": "max_slope"}, n=2000)
+    spec = D.make_spec([t], [G.slot_input("mat024_coeff")], solver=("surrogate_compression", {}))
+    svc = D.FakeServices(tmp_path, CD.make_registry(), Config(dict(G.CFG)))
+    prep = preprocess(spec, svc)
+    rc = prep.tests[0].runs[0]
+    at = rc.aligned["force_disp"]
+    want = AL.elastic_stage_region(at, svc.config)
+    assert at.toe_method == "max_slope" and int(np.sum(want == "excluded")) > 0  # 라벨이 Ω1 전체와 실제로 다름
+    ev = Evaluator(prep, svc, "surrogate_compression", {}, 60)
+    th = {**prep.initial, **G._swift_truth()}
+    ok = ev.evaluate(th, "elastic", elastic_only=True)
+    orig = ev._run_case
+
+    def _fail(case, mats, wd, test_key):  # 해석은 돌지만 곡선 추출 실패
+        from dataclasses import replace
+        return replace(orig(case, mats, wd, test_key), extracted=None)
+
+    ev._run_case = _fail
+    bad = ev.evaluate(th, "elastic", elastic_only=True)
+    key = (rc.run.run_id, "force_disp")
+    assert ok.valid and not bad.valid and bad.penalized
+    assert list(ok.pairs[key].region) == list(want)
+    assert list(bad.pairs[key].region) == list(want)
+    assert len(bad.residual) == len(ok.residual) > 0
+    # plastic 단계(elastic_only=False)는 실패해도 Ω1 전체 라벨
+    bad_p = ev.evaluate(th, "plastic", elastic_only=False)
+    assert list(bad_p.pairs[key].region) == list(at.region)

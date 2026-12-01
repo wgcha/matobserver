@@ -214,7 +214,9 @@ class Evaluator:
                         all_curve = False
                         penalized = True
                         jr = failed_J
-                        pair = AL.align_sim(at, None, self.cfg, quasi_static=tc.quasi_static)
+                        # O-39(c): 실패 평가도 성공 run과 같은 라벨(elastic 단계 = elastic_stage_region) → 같은 잔차 길이
+                        pair = AL.align_sim(at, None, self.cfg, quasi_static=tc.quasi_static,
+                                            elastic_only=elastic_only)
                         terms = {"J": jr, "elastic": math.nan, "plastic": math.nan, "shortfall": 1.0}
                     else:
                         any_curve = True
