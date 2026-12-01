@@ -15,7 +15,7 @@
 
 * **차분 간격 물리 하한**: 변수별 단위 간격 = max(`fd_step_rel`, 물리 상대 간격 `fd_step_min_phys_rel`에 해당하는 단위 간격),
   상한 `fd_step_max_unit`. 범위가 좁은 변수(joint 단계 E ±5% → `fd_step_rel`만으로는 물리 0.1%)의 차분이 솔버 잡음에
-  묻히지 않게 한다. 0이면 하한 없음(1.0.0 동작).
+  묻히지 않게 한다. 0이면 하한 없음(하한 도입 전 동작). 설정: `config/plugins.d/optim.yaml`의 lsq `defaults`.
 * **오염된 평가의 격리(잔차 모드)**: `EvalOutcome.penalized`(해석 실패·시간 초과·범위 부족)이거나 `components[fallback_key]` > 0
   (implicit 실패 뒤 explicit 폴백으로 얻은 평가)인 점은 야코비안 열에 쓰지 않는다. 그 스텐실 점은 반대 방향으로 1회
   재평가하고, 그래도 오염이면 그 변수를 그 반복에서 고정(열 0)한다. 쓸 수 있는 열이 하나도 없거나 중심점 자체가 오염이면

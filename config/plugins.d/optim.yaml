@@ -21,6 +21,8 @@ plugins:
       fd_step_rel: 0.01
       max_iter: 50
       ftol: 1.0e-6
+      # 차분 간격의 물리 상대 하한(설계 검토 H4): 범위가 좁은 변수(joint E ±5%)의 차분이 솔버 잡음에 묻히지 않게. 0 = 하한 없음
+      fd_step_min_phys_rel: 0.01
   - type: optimizer
     name: random
     class: "matobserver.optimizers.random_search:RandomSearch"
