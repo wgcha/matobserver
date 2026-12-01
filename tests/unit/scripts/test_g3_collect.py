@@ -1113,3 +1113,257 @@ def test_cli_unexpected_error_while_writing_removes_the_partial_file(tmp_path, c
     out = capsys.readouterr().out
     assert rc == 1 and "during stage 'write'" in out and str(tmp_path) not in out
     assert not (root / "m.txt").exists()
+
+
+# ================================================================ 4차 Verifier: 서버·노드 이름 변수, 2자 마디, 자리표시, 날짜, 훅
+#: B1' 재현: 라이선스 서버 변수의 버전 꼴 서버명이 포트 없는 꼴(FQDN, `@호스트`, 쉼표·콜론·세미콜론 목록)
+B1P_LINES = ["connect r750 r760 refused", "retry R750, r760:31010 and rnd.zetacorp up"]
+B1P_ENVS = [
+    ({"LSTC_LICENSE_SERVER": "r750.rnd.zetacorp.local"}, ("r750", "rnd", "zetacorp")),
+    ({"LM_LICENSE_FILE": "@r750"}, ("r750",)),
+    ({"LM_LICENSE_FILE": "27000@r750,r760"}, ("r750", "r760")),
+    ({"LM_LICENSE_FILE": "1055@r750:r760"}, ("r750", "r760")),
+    ({"LM_LICENSE_FILE": "r750;r760"}, ("r750", "r760")),
+    ({"LSTC_LICENSE_SERVER": "r750.rnd.zetacorp.local", "LM_LICENSE_FILE": "@r760"}, ("r750", "r760", "rnd", "zetacorp")),
+]
+_LICENSE_VARS = ("LSTC_LICENSE_SERVER", "LM_LICENSE_FILE", "ANSYSLMD_LICENSE_FILE", "ANSYSLI_SERVERS", "LSTC_LICENSE")
+
+
+def _mask_file_cli(tmp_path, lines, name="m.txt"):
+    """--mask-file 종단 실행 → (종료 코드, 마스킹본 또는 None, 화면 출력)."""
+    root = tmp_path / "g3"
+    src = tmp_path / f"raw_{name}"
+    src.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    rc = g.main(["--mask-file", str(src), "--out", str(root / name)], out_root=root)
+    out = root / name
+    return rc, (out.read_text(encoding="utf-8") if out.is_file() else None)
+
+
+@pytest.mark.parametrize("env, names", B1P_ENVS)
+def test_cli_mask_file_versionish_license_servers_without_port(tmp_path, capsys, monkeypatch, env, names):
+    """B1': 라이선스 서버 변수의 값은 포트가 없어도 모든 조각(FQDN 마디 포함)을 버전 꼴 필터 없이 민감 값으로."""
+    for var in _LICENSE_VARS:
+        monkeypatch.delenv(var, raising=False)
+    _set_env(monkeypatch, env)
+    m = g.default_masker()
+    for ln in B1P_LINES:  # 독립 잔류 검사도 원문을 잡는다
+        assert g.find_leaks([ln], m.sensitive), ln
+    rc, text = _mask_file_cli(tmp_path, B1P_LINES)
+    assert rc == 0, capsys.readouterr().out
+    words = set(re.findall(r"[0-9a-z]+", text.lower()))
+    for bad in names:
+        assert bad not in words, (bad, text)
+    assert text.startswith("connect <redacted> ") and "31010" not in text
+    vals = {v.lower() for _l, v in m.sensitive}
+    assert not vals & {"27000", "1055", "31010", "local"}  # 포트 숫자·일반 접미사는 넣지 않는다
+
+
+def test_collect_sensitive_host_variables_skip_version_filter_and_ports():
+    env = {"LSTC_LICENSE_SERVER": "r750.rnd.zetacorp.local", "LM_LICENSE_FILE": "27000@r751,r752;1055@r753:r754",
+           "ANSYSLMD_LICENSE_FILE": r"1055@r755;D:\flexlm\R16.1.0\x.lic", "LSTC_LICENSE": "network"}
+    vals = {v.lower(): label for label, v in g.collect_sensitive(env, probe_machine=False)}
+    for name in ("r750", "rnd", "zetacorp", "r751", "r752", "r753", "r754", "r755"):
+        assert vals[name] == g.DERIVED, name
+    assert not set(vals) & {"27000", "1055", "local", "network", "r16.1.0"}  # 경로 속 버전 꼴은 여전히 뺀다(한계)
+
+
+#: 2자 마디(두 글자 회사명)·2음절 한글 마디: 도메인 값에서는 최상위 도메인·2단계·일반 접미사만 빼고 넣는다
+SHORT_LABEL_CASES = [
+    ({"USERDNSDOMAIN": "RND.LG.LOCAL"}, ["login LG ok", "site lg, done", "x LG_TEAM y", "(lg) and lg-1"], "lg"),
+    ({"USERDNSDOMAIN": "rnd.제타.kr"}, ["connect 제타 ok", "제타의 서버", "사내 망 제타서버"], "제타"),
+    ({"LSTC_LICENSE_SERVER": "lic7.lg.co.kr"}, ["connect lg refused", "server lg, retry"], "lg"),
+]
+
+
+@pytest.mark.parametrize("env, lines, name", SHORT_LABEL_CASES)
+def test_cli_mask_file_two_letter_domain_labels(tmp_path, capsys, monkeypatch, env, lines, name):
+    for var in ("USERDNSDOMAIN", "USERDOMAIN") + _LICENSE_VARS:
+        monkeypatch.delenv(var, raising=False)
+    _set_env(monkeypatch, env)
+    rc, text = _mask_file_cli(tmp_path, lines)
+    assert rc == 0, capsys.readouterr().out
+    if name.isascii():
+        assert name not in re.split(r"[^0-9a-z]+", text.lower()), text  # 영숫자 낱말 경계에서
+    else:
+        assert not re.search(r"(?<![가-힣])" + name, text), text  # 앞이 한글이 아닌 곳(뒤의 조사 포함)
+    assert g.LINE_REDACTED not in text, text  # 줄째 가리지 않고 낱말만
+    vals = {v.lower() for _l, v in g.default_masker().sensitive}
+    assert not vals & {"co", "kr", "local"}  # 2단계·최상위·일반 접미사는 넣지 않는다
+
+
+def test_two_letter_labels_do_not_mangle_other_words_or_block(tmp_path, capsys, monkeypatch):
+    """2자 마디를 넣어도 다른 낱말(`lg2`, `algo`, `베제타`)과 보통의 pytest 출력은 그대로, 줄째 가림 없음(오탐 없음)."""
+    _set_env(monkeypatch, {"USERDNSDOMAIN": "RND.LG.LOCAL", "USERDOMAIN": "RND", "LSTC_LICENSE_SERVER": "lic7.lg.co.kr"})
+    keep = ["algo lg2 xlg kr co.", "그 베제타 시험", " Problem cycle      =      4060   problem time = 1.0000E+00",
+            "tests/unit/solvers_lsdyna/test_adapter.py::test_x PASSED tests/unit/scripts and/or input/output",
+            "==================================== 3 passed, 9 skipped in 12.34s ===================================="]
+    m = g.default_masker()
+    text, n, left = g.mask_text_checked("\n".join(keep), m)
+    assert text.split("\n") == keep and n == 0 and left == []
+    rc, out = _mask_file_cli(tmp_path, keep)
+    assert rc == 0 and out.split("\n")[:-1] == keep
+
+
+#: 패턴 밖이던 HPC 노드·호스트 목록 변수(MS-MPI HPC Pack, SLURM, PBS, LSF, MPI)
+def _hpc_env(tmp_path):
+    nodefile = tmp_path / "zetaspool" / "aux" / "nodes"
+    nodefile.parent.mkdir(parents=True)
+    nodefile.write_text("secretnode99\n", encoding="utf-8")  # 내용은 읽지 않는다(경로만 가린다)
+    return {"CCP_NODES": "2 cn01 4 cn02 4", "CCP_SCHEDULER": "headnode7", "SLURM_NODELIST": "gpu[01-03,07]",
+            "SLURM_JOB_NODELIST": "rack[1-2]-n[01-02]", "LSB_HOSTS": "hpca hpca hpcb", "LSB_MCPU_HOSTS": "hpcc 4 hpcd 4",
+            "PBS_NODEFILE": str(nodefile), "MPI_HOSTS": "mh01,mh02", "HOSTNAME": "ws07"}
+
+
+HPC_NAMES = ("cn01", "cn02", "headnode7", "gpu01", "gpu02", "gpu03", "gpu07", "rack1-n01", "rack2-n02", "hpca", "hpcb",
+             "hpcc", "hpcd", "mh01", "mh02", "ws07")
+
+
+def test_collect_sensitive_hpc_node_variables(tmp_path):
+    vals = {v.lower() for _l, v in g.collect_sensitive(_hpc_env(tmp_path), probe_machine=False)}
+    assert set(HPC_NAMES) | {"zetaspool"} <= vals
+    assert "secretnode99" not in vals and not vals & {"2", "4", "gpu04", "gpu05"}
+    assert g._expand_hostlist("cn[01-03,07]") == ["cn", "cn01", "cn02", "cn03", "cn07"]
+    assert len(g._expand_hostlist("n[0-99999]")) == g._HOSTLIST_LIMIT
+
+
+def test_cli_mask_file_hpc_node_variables(tmp_path, capsys, monkeypatch):
+    _set_env(monkeypatch, _hpc_env(tmp_path))
+    lines = ["ran on " + " ".join(HPC_NAMES[:8]), "and " + ", ".join(HPC_NAMES[8:]) + " with 4 ranks",
+             "nodes listed in zetaspool"]
+    rc, text = _mask_file_cli(tmp_path, lines)
+    assert rc == 0, capsys.readouterr().out
+    for bad in HPC_NAMES + ("zetaspool",):
+        assert bad not in text.lower(), (bad, text)
+    assert "with 4 ranks" in text and g.LINE_REDACTED not in text
+
+
+#: N-a: 식별 값이 자리표시 문자열의 일부(`ted` ⊂ `<redacted>`, `ken` ⊂ `<token>`, `main` ⊂ `<domain>`, `path`)
+PLACEHOLDER_PART_CASES = [
+    ({"USERNAME": "ted"}, ["build by ted ok", "  Hostname : box"], ["build by <user> ok", "  Hostname : <redacted>"]),
+    ({"USERNAME": "ken"}, ["key ghp_0123456789abcdefghijABCDEFGHIJ0123 x by ken"], ["key <token> x by <user>"]),
+    ({"USERDNSDOMAIN": "MAIN.ZETACORP.LOCAL"}, ["connect main and zetacorp", "host main.zetacorp.local up"],
+     ["connect <domain> and <domain>", "host <host> up"]),
+    ({"USERNAME": "path"}, ['open "C:\\x\\a.k" by path'], ['open "<path>.k" by <user>']),
+    ({"USERNAME": "line"}, ["tok Abcdef_12345_Ghijkl_67890_Mnopqr_xyz", "line 3 ok"], [g.LINE_REDACTED, "<user> 3 ok"]),
+    ({"USERNAME": "py"}, ["at D:\\cae\\x.py:12 by py"], ["at <path>.py:12 by <user>"]),
+]
+
+
+@pytest.mark.parametrize("env, lines, expected", PLACEHOLDER_PART_CASES)
+def test_cli_mask_file_names_inside_placeholders(tmp_path, capsys, monkeypatch, env, lines, expected):
+    for var in ("USERNAME", "USERDNSDOMAIN", "USERDOMAIN"):
+        monkeypatch.delenv(var, raising=False)
+    _set_env(monkeypatch, env)
+    rc, text = _mask_file_cli(tmp_path, lines)
+    assert rc == 0, capsys.readouterr().out
+    assert text.split("\n")[:-1] == expected
+
+
+def test_find_leaks_ignores_placeholders_and_redacted_line_after_a_key_line():
+    sens = [("user", "ted"), ("user", "ken"), ("domain", "main"), ("user", "line")]
+    lines = ["  Hostname : <redacted>", g.LINE_REDACTED, "x <token> <domain> <path>.k"]
+    assert g.find_leaks(lines, sens) == []
+    assert g.find_leaks(["by ted", "Hostname : box"], sens) == [(0, "known_value"), (1, "sensitive_key_value")]
+
+
+#: N-b: 공백 토큰의 앞뒤 `_EDGE` 문자에 붙은 날짜(`sanitize_line`은 남긴다) — closed_text 도 받아야 한다
+EDGE_DATE_LINES = [" :2026-12-02 x", ".2026-12-02", " (2026-12-02), [10:00:00] |2026.12.02|"]
+
+
+@pytest.mark.parametrize("raw", EDGE_DATE_LINES)
+def test_dates_with_edge_characters_are_closed_text(raw):
+    kept = g.sanitize_line(raw)
+    assert kept == raw and g.closed_text(kept) and g.find_leaks([kept], [], strict=True) == []
+    assert not g.closed_text(raw.replace("2026", "acme2026"))
+
+
+def test_cli_report_with_verifier4_inputs_writes_a_closed_report(tmp_path, capsys, monkeypatch):
+    """B1'·2자 마디·HPC 노드·N-b 재현(보고서 경로): 같은 환경과 로그 줄로 --log-excerpts 실행 → 종료 코드 0, 이름은
+    하나도 없고 날짜 줄은 그대로(오탐으로 막히지 않음)."""
+    _set_env(monkeypatch, {"LSTC_LICENSE_SERVER": "r750.rnd.zetacorp.local", "LM_LICENSE_FILE": "27000@r751,r760",
+                           "USERDNSDOMAIN": "RND.LG.LOCAL", "USERDOMAIN": "RND", **_hpc_env(tmp_path)})
+    root = tmp_path / "g3"
+    log = B1P_LINES + ["memory on lg node cn01 and gpu02", "warning lg in 제타 x"] + EDGE_DATE_LINES
+    cfg = _wrapped_fake_cfg(tmp_path, log, {}, {"MO_NCPU": "{ncpu}", "LSTC_LICENSE_SERVER": "r752"})
+    rc = g.main(["--config", str(cfg), "--only", "error,bending", "--log-excerpts", "--out", str(root / "r.json")],
+                out_root=root)
+    printed = capsys.readouterr().out
+    assert rc == 0, printed
+    text = (root / "r.json").read_text(encoding="utf-8")
+    words = set(re.findall(r"[0-9a-z]+", text.lower()))
+    for bad in ("r750", "r751", "r752", "r760", "rnd", "zetacorp", "lg", "cn01", "gpu02", "제타"):
+        assert bad not in words and bad not in text, bad
+    rep = json.loads(text)
+    assert g.validate_report(rep) == [] and _table_violations(rep) == [] and rep["masking"]["leak_check"] == []
+    head = rep["cases"]["bending"]["logs"]["d3hsp"]["head"]
+    for ln in EDGE_DATE_LINES:
+        assert ln in head, head
+
+
+def test_cli_without_lsdyna_exits_zero_with_verifier4_environment(tmp_path, capsys, monkeypatch):
+    _set_env(monkeypatch, {"LM_LICENSE_FILE": "r750;r760", "USERDNSDOMAIN": "RND.LG.LOCAL", "USERNAME": "ted",
+                           **_hpc_env(tmp_path)})
+    monkeypatch.delenv("MATOBSERVER_CONFIG", raising=False)
+    cfg = tmp_path / "empty.yaml"
+    cfg.write_text("{}\n", encoding="utf-8")
+    root = tmp_path / "g3"
+    assert g.main(["--config", str(cfg), "--out", str(root / "r.json")], out_root=root) == 0
+    assert "LS-DYNA not available (LS-DYNA 없음)" in capsys.readouterr().out
+    rep = json.loads((root / "r.json").read_text(encoding="utf-8"))
+    assert rep["lsdyna"]["available"] is False and rep["masking"]["leak_check"] == []
+
+
+def test_cli_hides_cleanup_thread_and_warning_details_and_restores_hooks(tmp_path, capsys, monkeypatch):
+    """N-c: 열 수 없는 binout(lasso `Lsda.__del__`), 다른 `__del__`·스레드 예외, 경고는 종류 이름만 — 트레이스백·
+    site-packages·사용자 경로 없이. 끝나면 원래 훅으로 돌아간다."""
+    import threading
+    import warnings
+
+    secret = tmp_path / "zetacorp_dept" / "run"
+    secret.mkdir(parents=True)
+    (secret / "binout").write_bytes(bytes(range(256)) * 4)
+    orig = g.collect
+
+    class Leaky:
+        def __del__(self):
+            raise RuntimeError(f"cleanup failed in {secret}")
+
+    def boom():
+        raise ValueError(f"thread failed in {secret}")
+
+    def noisy(cfg, work, **kw):
+        assert g.binout_inventory(secret)["error"] in g.BINOUT_ERRORS
+        Leaky()
+        warnings.warn(f"odd value in {secret}", UserWarning)
+        th = threading.Thread(target=boom)
+        th.start()
+        th.join()
+        return orig(cfg, work, **kw)
+
+    monkeypatch.setattr(g, "collect", noisy)
+    cfg = tmp_path / "empty.yaml"
+    cfg.write_text("{}\n", encoding="utf-8")
+    hooks = (sys.unraisablehook, threading.excepthook, warnings.showwarning)
+    root = tmp_path / "g3"
+    rc = g.main(["--config", str(cfg), "--out", str(root / "r.json")], out_root=root)
+    cap = capsys.readouterr()
+    shown = cap.out + cap.err
+    assert rc == 0 and "LS-DYNA 없음" in cap.out, shown
+    for bad in ("zetacorp", str(tmp_path), "site-packages", "Traceback", "lsda", ".py"):
+        assert bad not in shown, (bad, shown)
+    assert "(RuntimeError)" in cap.err and "(ValueError)" in cap.err and "warning (UserWarning)" in cap.err
+    assert (sys.unraisablehook, threading.excepthook, warnings.showwarning) == hooks
+
+
+def test_cli_unexpected_exception_with_unknown_class_name_shows_other(tmp_path, capsys, monkeypatch):
+    """N-d: 고정 목록(EXC_NAMES)에 없는 예외 이름은 `other`로만."""
+    ZetacorpLicenseError = type("ZetacorpLicenseError", (RuntimeError,), {})
+
+    def denied(_work_root):
+        raise ZetacorpLicenseError("no")
+
+    monkeypatch.setattr(g, "prepare_workdir", denied)
+    root = tmp_path / "g3"
+    rc = g.main(["--config", str(_fake_cfg_file(tmp_path)), "--out", str(root / "r.json")], out_root=root)
+    out = capsys.readouterr().out
+    assert rc == 1 and "FAILED: unexpected other during stage 'collect'" in out and "Zetacorp" not in out
