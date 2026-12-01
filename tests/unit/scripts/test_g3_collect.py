@@ -1225,7 +1225,8 @@ def test_collect_sensitive_hpc_node_variables(tmp_path):
     assert set(HPC_NAMES) | {"zetaspool"} <= vals
     assert "secretnode99" not in vals and not vals & {"2", "4", "gpu04", "gpu05"}
     assert g._expand_hostlist("cn[01-03,07]") == ["cn", "cn01", "cn02", "cn03", "cn07"]
-    assert len(g._expand_hostlist("n[0-99999]")) == g._HOSTLIST_LIMIT
+    assert g._expand_hostlist("n[0-99999]") == ["n", "n[0-99999]"]  # 상한 초과: 펼치지 않고 패턴(라벨 RANGE)으로
+    assert len(g._expand_hostlist("n[1-256]")) == 1 + g._HOSTLIST_LIMIT
 
 
 def test_cli_mask_file_hpc_node_variables(tmp_path, capsys, monkeypatch):
@@ -1403,3 +1404,141 @@ def test_cli_mask_file_names_followed_by_korean_particles(tmp_path, capsys, monk
     keep = ["xr750 r750x r750_a", "베제타서버 시험"]
     out, n, left = g.mask_text_checked("\n".join(keep), m)
     assert out.split("\n") == keep and n == 0 and left == []
+
+
+#: 권고 1: 버전 꼴 서버명이 배치 명령 인자·이름에 HOST 가 없는 배치 환경 값·UNC 서버 마디에 있는 경우
+BATCH_ARGS = ["mpiexec", "-hosts", "2", "r750", "4", "r760", "4", "-np", "8", "lsdyna_mpp_dp.exe", "i={main}",
+              "memory=900m", "ncpu=-8", "-host=r761", "R16", "R16.1.0", "--machinefile", "jobid=zjob7"]
+BATCH_ENV = {"MACHINES": "r760 zbox8", "MO_NCPU": "{ncpu}", "OMP_NUM_THREADS": "4", "SITE_SHARE": r"\\r780\lic\site.lic"}
+BATCH_NAMES = ("r750", "r760", "r761", "zbox8", "zjob7", "r770", "r780")
+
+
+def _batch_cfg_file(tmp_path) -> Path:
+    cfg = tmp_path / "batch.yaml"
+    env = "".join(f"      {k}: '{v}'\n" for k, v in BATCH_ENV.items())
+    cfg.write_text("solver:\n  lsdyna:\n    script: '\\\\r770\\share\\run_mpp.bat'\n    batch_command: ["
+                   + ", ".join(f"'{a}'" for a in BATCH_ARGS) + "]\n    batch_env:\n" + env, encoding="utf-8")
+    return cfg
+
+
+def test_collect_sensitive_batch_args_env_values_and_unc_servers():
+    cfg = {"solver.lsdyna.script": r"\\r770\share\run_mpp.bat", "solver.lsdyna.batch_command": BATCH_ARGS,
+           "solver.lsdyna.batch_env": BATCH_ENV}
+    vals = {v.lower() for _l, v in g.collect_sensitive({}, cfg, probe_machine=False)}
+    assert set(BATCH_NAMES) <= vals
+    # 숫자·단위 붙은 숫자·점 버전·LS-DYNA 주 버전, 옵션 플래그, 키=값의 키, 알려진 실행 파일, 자리표시는 넣지 않는다
+    assert not vals & {"2", "4", "8", "900m", "-8", "r16", "r16.1.0", "-hosts", "hosts", "-np", "np", "machinefile",
+                       "mpiexec", "lsdyna_mpp_dp.exe", "memory", "ncpu", "jobid", "{main}", "{ncpu}", "host"}
+    assert g._unc_hosts(r"x \\?\UNC\r790\s\a.k and //r791/s and https://r792/api") == ["r790", "r791", "r792"]
+    assert g._pieces(r"\\r770\share\x.k")[0] == "r770"  # UNC 서버 마디는 호스트 자리 — 버전 꼴 필터를 건너뛴다
+
+
+def test_cli_mask_file_batch_args_env_values_and_unc_servers(tmp_path, capsys, monkeypatch):
+    _clear_host_env(monkeypatch)
+    cfg = _batch_cfg_file(tmp_path)
+    lines = ["connect r750 refused, retry r760", "MACHINES r760 zbox8 jobid zjob7", "copy from r770 and r780 failed",
+             "r761에서 대기"]
+    keep = ["mpiexec -np 8 lsdyna_mpp_dp.exe memory=900m version R16.1.0"]
+    root = tmp_path / "g3"
+    src = tmp_path / "raw.txt"
+    src.write_text("\n".join(lines + keep) + "\n", encoding="utf-8")
+    rc = g.main(["--config", str(cfg), "--mask-file", str(src), "--out", str(root / "m.txt")], out_root=root)
+    assert rc == 0, capsys.readouterr().out
+    text = (root / "m.txt").read_text(encoding="utf-8")
+    for name in BATCH_NAMES:
+        assert name not in text.lower(), (name, text)
+    assert text.split("\n")[len(lines)] == keep[0] and g.LINE_REDACTED not in text, text
+    from matobserver.core.config import load_config
+
+    m = g.default_masker(env={}, cfg=load_config(str(cfg)))
+    for ln in lines:  # 독립 잔류 검사도 원문을 잡는다
+        assert g.find_leaks([ln], m.sensitive) == [(0, "known_value")], ln
+
+
+#: 권고 2: 펼치기에 너무 큰(256 초과) SLURM 대괄호 목록은 접두사+숫자 패턴으로
+RANGE_ENV = {"SLURM_NODELIST": "n[0-300],rack[1-20]-gpu[01-30]", "SLURM_JOB_NODELIST": "cn[1-3]"}
+
+
+def test_collect_sensitive_large_hostlists_become_prefix_number_patterns():
+    sens = g.collect_sensitive(RANGE_ENV, probe_machine=False)
+    assert ("range", "n[0-300]") in sens and ("range", "rack[1-20]-gpu[01-30]") in sens
+    assert {v for _l, v in sens} >= {"rack", "cn", "cn1", "cn3"} and len(sens) < 20  # 작은 목록은 그대로 펼친다
+    assert g.known_value_labels("steps n17 and rack3-gpu07", sens) == ["range"]
+    assert g.known_value_labels("R16.1.0 SMP d 17", sens) == []
+    assert not g._is_range_value("[0-300]") and not g._is_range_value("7[0-300]")  # 숫자뿐인 패턴은 만들지 않는다
+
+
+def test_cli_mask_file_large_hostlist_patterns(tmp_path, capsys, monkeypatch):
+    _clear_host_env(monkeypatch)
+    _set_env(monkeypatch, RANGE_ENV)
+    lines = ["ran on n0 n17 n300 and n4711", "list n[0-300] rack3-gpu07 rack20-gpu30", "n12에서 대기, n12_log"]
+    m = g.default_masker()
+    for ln in lines:
+        assert g.find_leaks([ln], m.sensitive) == [(0, "known_value")], ln
+    keep = ["xn12 n12x n 12 rack-gpu1 3 passed in 1.23s"]
+    rc, text = _mask_file_cli(tmp_path, lines + keep)
+    assert rc == 0, capsys.readouterr().out
+    assert text.split("\n")[:-1] == ["ran on <redacted> <redacted> <redacted> and <redacted>",
+                                     "list <redacted> <redacted> <redacted>",
+                                     "<redacted>에서 대기, <redacted>_log"] + keep, text
+
+
+#: 권고 3: 2자 도메인 마디(`LS`·`MS`)·짧은 이름이 고정 어휘 하이픈 낱말(`LS-DYNA`, `MS-MPI`)을 깨지 않는다
+HYPHEN_CASES = [
+    ({"USERDNSDOMAIN": "RND.LS.LOCAL"}, ["LS-DYNA R16.1.0 on ls-dyna_mpp", "LS team, ls."],
+     ["LS-DYNA R16.1.0 on ls-dyna_mpp", "<domain> team, <domain>."]),
+    ({"USERDNSDOMAIN": "MS.ZETACORP.LOCAL"}, ["MS-MPI and Intel-MPI ok", "ms said"], ["MS-MPI and Intel-MPI ok", "<domain> said"]),
+    ({"USERDOMAIN": "DYNA"}, ["LS-DYNA run", "dyna box"], ["LS-DYNA run", "<domain> box"]),
+]
+
+
+@pytest.mark.parametrize("env, lines, expected", HYPHEN_CASES)
+def test_cli_mask_file_short_names_keep_hyphenated_vocabulary(tmp_path, capsys, monkeypatch, env, lines, expected):
+    _clear_host_env(monkeypatch)
+    _set_env(monkeypatch, env)
+    rc, text = _mask_file_cli(tmp_path, lines)
+    assert rc == 0, capsys.readouterr().out
+    assert text.split("\n")[:-1] == expected
+    m = g.default_masker()
+    assert g.find_leaks(expected, m.sensitive) == [] and g.find_leaks([lines[-1]], m.sensitive) == [(0, "known_value")]
+    # 이름이 하이픈 낱말보다 길면 보호하지 않는다(`ls-dyna-zeta` 꼴 이름은 그대로 가린다)
+    assert g.Masker([("masked", "ls-dyna-zeta")]).text("x ls-dyna-zeta y") == "x <masked> y"
+
+
+V5_ENV = {**B1K_ENV, **RANGE_ENV, "USERDNSDOMAIN": "RND.LS.LOCAL", "USERDOMAIN": "RND"}
+
+
+def test_cli_report_with_verifier5_inputs_writes_a_closed_report(tmp_path, capsys, monkeypatch):
+    """B1·권고 1–3 재현(보고서 경로): 같은 환경·배치 환경 값·로그 줄로 --log-excerpts 실행 → 종료 코드 0, 이름은 없고
+    `LS-DYNA`는 그대로(2자 도메인 `LS`가 깨지 않음)."""
+    _clear_host_env(monkeypatch)
+    _set_env(monkeypatch, V5_ENV)
+    root = tmp_path / "g3"
+    log = B1K_LINES + ["ran on n17 and rack3-gpu07 with zbox8", " LS-DYNA job on LS by r760"]
+    cfg = _wrapped_fake_cfg(tmp_path, log, {}, {"MO_NCPU": "{ncpu}", "MACHINES": "r760 zbox8"})
+    rc = g.main(["--config", str(cfg), "--only", "error,bending", "--log-excerpts", "--out", str(root / "r.json")],
+                out_root=root)
+    printed = capsys.readouterr().out
+    assert rc == 0, printed
+    text = (root / "r.json").read_text(encoding="utf-8")
+    words = set(re.findall(r"[0-9a-z가-힣]+", text.lower().replace("ls-dyna", " ")))
+    for bad in B1K_NAMES + ("n17", "rack3", "gpu07", "zbox8", "rnd", "ls"):
+        assert bad not in words, bad
+    rep = json.loads(text)
+    assert g.validate_report(rep) == [] and _table_violations(rep) == [] and rep["masking"]["leak_check"] == []
+    head = rep["cases"]["bending"]["logs"]["d3hsp"]["head"]
+    assert " LS-DYNA <redacted> on <redacted> by <redacted>" in head, "|".join(head)
+
+
+def test_cli_without_lsdyna_exits_zero_with_verifier5_environment(tmp_path, capsys, monkeypatch):
+    _clear_host_env(monkeypatch)
+    _set_env(monkeypatch, V5_ENV)
+    monkeypatch.delenv("MATOBSERVER_CONFIG", raising=False)
+    root = tmp_path / "g3"
+    assert g.main(["--config", str(_batch_cfg_file(tmp_path)), "--out", str(root / "r.json")], out_root=root) == 0
+    out = capsys.readouterr().out
+    assert "LS-DYNA not available (LS-DYNA 없음)" in out
+    rep = json.loads((root / "r.json").read_text(encoding="utf-8"))
+    assert rep["lsdyna"]["available"] is False and rep["masking"]["leak_check"] == []
+    for name in BATCH_NAMES + B1K_NAMES:
+        assert name not in out, name

@@ -535,11 +535,25 @@ _ENV_WHOLE_VALUE_NAME = re.compile(r"(?i)lic|server|host|token|key|secret|pass")
 #: 이름에 이 낱말이 든 환경변수(라이선스 서버, HPC·MPI 노드·호스트 목록: `LM_LICENSE_FILE`, `CCP_NODES`,
 #: `CCP_SCHEDULER`, `SLURM_NODELIST`, `LSB_MCPU_HOSTS` …)의 값은 서버·노드 이름 목록으로 본다(`_host_tokens`)
 _ENV_HOST_NAME = re.compile(r"(?i)lic|server|host|node|scheduler|cluster")
-#: 서버·노드 목록의 항목 구분자(대괄호 호스트 목록 `cn[01-03,07]` 안의 쉼표는 나누지 않는다)와 항목 안 구분자
-_HOST_ENTRY_SEP = re.compile(r"[;,\s]+(?![^\[\]]*\])")
+#: 서버·노드 목록의 항목(`; , 공백`으로 나눈 것 — 대괄호 호스트 목록 `cn[01-03,07]` 안의 쉼표는 나누지 않는다)과 항목 안 구분자
+_HOST_ENTRY = re.compile(r"(?:\[[^\[\]]*\]|[^;,\s])+")
 _HOST_PART_SEP = re.compile(r"[@:=|\"'()<>]+")
 _HOSTLIST_RANGE = re.compile(r"\[([0-9][0-9,\-]*)\]")
-_HOSTLIST_LIMIT = 256  # 대괄호 호스트 목록을 펼치는 최대 이름 수
+_HOSTLIST_LIMIT = 256  # 대괄호 호스트 목록을 펼치는 최대 이름 수. 넘으면 펼치지 않고 접두사+숫자 패턴(라벨 `RANGE`)으로
+#: 라벨: 펼치기에 너무 큰 대괄호 호스트 목록(`n[0-300]`). 값은 목록 그대로이고, 치환·검사는 각 대괄호 자리를 숫자열로 본
+#: 패턴(`n` + 숫자 → `n0`·`n17`·`n300`, 목록 꼴 `n[0-300]` 자체도)으로 한다(`_value_core`). 자리표시는 `<redacted>`
+RANGE = "range"
+#: UNC 경로(`\\서버\공유`, `\\?\UNC\서버\…`, `//서버/공유`)와 URL(`https://서버/…`)의 서버 자리 — 호스트 자리로 본다
+_UNC_OR_URL_HOST = re.compile(r"(?:(?<![^\s;,=\"'(])[\\/]{2}(?:\?[\\/]+UNC[\\/]+)?|[A-Za-z][\w+.-]*://(?:[^\s/\\@\"']*@)?)"
+                              r"([^\s\\/;,:@\"'?#()]+)")
+#: 배치 명령 인자·배치 환경 값에서 민감 값으로 보지 않는 실행 파일 이름(고정 목록: 실행기·MPI 실행기·LS-DYNA 실행 파일)
+KNOWN_EXECUTABLES = KNOWN_LAUNCHERS | frozenset("""mpirun.exe smpd smpd.exe srun lsdyna lsdyna.exe ls-dyna ls-dyna.exe
+    lsdyna_sp lsdyna_dp lsdyna_sp.exe lsdyna_dp.exe lsdyna_mpp lsdyna_smp lsdyna_mpp.exe lsdyna_smp.exe lsdyna_mpp_sp
+    lsdyna_mpp_dp lsdyna_mpp_sp.exe lsdyna_mpp_dp.exe lsdyna_smp_sp lsdyna_smp_dp lsdyna_smp_sp.exe lsdyna_smp_dp.exe
+    l2a l2a.exe""".split())
+#: 배치 인자 토큰 가운데 숫자로 보는 꼴: 숫자·구분자뿐(`4`, `-4`, `x2`), 단위 붙은 숫자(`900m`, `2000mb`), 점 버전(`R16.1.0`,
+#: `3.12`), LS-DYNA 주 버전(`R16`). 그 밖의 버전 꼴 이름(`r750`, `v241`, `zbox8`)은 넣는다
+_ARG_NUMBER = re.compile(r"[xX]?[\d.\-]+|\d+(?:\.\d+)?[kKmMgGtT]?[bBwW]?|[vVrR]?\d+(?:[._]\d+)+|[rR]\d{1,2}")
 
 
 def _common_word(s: str) -> bool:
@@ -565,56 +579,117 @@ def _dotted_labels(value: str, short: bool = False) -> list[str]:
     return out
 
 
+def _hostlist_count(tok: str) -> int:
+    """대괄호 호스트 목록을 펼쳤을 때의 이름 수(대괄호마다 범위 길이의 곱)."""
+    total = 1
+    for m in _HOSTLIST_RANGE.finditer(tok):
+        n = 0
+        for part in m.group(1).split(","):
+            lo, _sep, hi = part.partition("-")
+            if lo.isdigit():
+                n += max(0, (int(hi) if hi.isdigit() else int(lo)) - int(lo) + 1)
+        total *= max(n, 1)
+    return total
+
+
 def _expand_hostlist(tok: str) -> list[str]:
-    """SLURM·PBS 대괄호 호스트 목록 `cn[01-03,07]` → cn, cn01, cn02, cn03, cn07(자릿수 유지, 대괄호가 여럿이면 차례로,
-    최대 `_HOSTLIST_LIMIT`개). 대괄호 목록이 없으면 그대로."""
+    """SLURM·PBS 대괄호 호스트 목록 `cn[01-03,07]` → cn, cn01, cn02, cn03, cn07(자릿수 유지, 대괄호가 여럿이면 차례로).
+    펼친 이름이 `_HOSTLIST_LIMIT`개를 넘으면 펼치지 않고 첫 대괄호 앞 접두사와 목록 그대로(`n[0-300]` → n, n[0-300]:
+    호출자가 라벨 `RANGE`의 패턴으로 넣는다). 대괄호 목록이 없으면 그대로."""
     m = _HOSTLIST_RANGE.search(tok)
     if not m:
         return [tok]
     head, tail = tok[:m.start()], tok[m.end():]
     out = [head] if head else []
+    if _hostlist_count(tok) > _HOSTLIST_LIMIT:
+        return out + [tok]
     for part in m.group(1).split(","):
         lo, _sep, hi = part.partition("-")
         if not lo.isdigit():
             continue
-        stop = int(hi) if hi.isdigit() else int(lo)
-        for n in range(int(lo), min(stop, int(lo) + _HOSTLIST_LIMIT) + 1):
+        for n in range(int(lo), (int(hi) if hi.isdigit() else int(lo)) + 1):
             out += _expand_hostlist(f"{head}{str(n).zfill(len(lo))}{tail}")
-            if len(out) >= _HOSTLIST_LIMIT:
-                return out[:_HOSTLIST_LIMIT]
+    return out
+
+
+def _range_literals(v: str) -> list[str]:
+    """범위 값(`RANGE`)의 대괄호 밖 글자 조각(`rack[1-20]-n[0-300]` → rack, -n, '')."""
+    return _HOSTLIST_RANGE.split(v)[::2]
+
+
+def _is_range_value(tok: str) -> bool:
+    """펼치지 않은 범위 토큰이고, 대괄호 밖에 글자가 있다(숫자뿐인 패턴은 모든 숫자를 가리므로 만들지 않는다)."""
+    return bool(_HOSTLIST_RANGE.search(tok)) and any(c.isalpha() for c in "".join(_range_literals(tok)))
+
+
+def _unc_hosts(value: str) -> list[str]:
+    """UNC 경로·URL 의 서버 자리(`\\\\r750\\share` → r750). 숫자·점뿐인 IP 는 뺀다(IP 규칙이 가린다)."""
+    hosts = [m.group(1).strip(".") for m in _UNC_OR_URL_HOST.finditer(value or "")]
+    return [h for h in hosts if h and not re.fullmatch(r"[\d.]+", h)]
+
+
+def _name_tokens(value: str, args: bool = False) -> list[str]:
+    """값 → 이름 조각(버전 꼴 필터 없이). `; , 공백`으로 나눈 항목 가운데 경로 꼴(`\\`·`/` 포함: 서버 자리(UNC·URL)만
+    넣고 나머지는 `_pieces`가 경로 조각으로 넣는다)이 아닌 것을 `@ : = |` 등으로 다시 나눈 모든 조각. 숫자뿐인 조각(포트·
+    개수·`x2`)·흔한 낱말·1글자·자리표시(`{ncpu}`)는 뺀다. FQDN 은 통째로와 마디(`short`). 펼치기에 너무 큰 대괄호 목록은
+    목록 그대로(라벨 `RANGE`로 넣는다).
+    `args`(배치 명령 인자·배치 환경 값): `키=값`의 키, 옵션 플래그(`-x`, `--x`), 숫자 꼴(`_ARG_NUMBER`: 단위 붙은 숫자 `900m`,
+    점 버전, LS-DYNA 주 버전 `R16`), 알려진 실행 파일 이름(`KNOWN_EXECUTABLES`)도 뺀다."""
+    out: list[str] = []
+
+    def add(tok: str, server: bool = False) -> None:
+        tok = tok.strip(".[]-_")
+        if len(tok) < 2 or not any(c.isalnum() for c in tok) or re.fullmatch(r"[xX]?[\d.\-]+", tok) or "{" in tok \
+                or "}" in tok or _common_word(tok):
+            return
+        if args and not server and (_ARG_NUMBER.fullmatch(tok) or tok.lower() in KNOWN_EXECUTABLES):
+            return
+        out.append(tok)
+        if "." in tok:
+            out.extend(lab for lab in _dotted_labels(tok, short=True) if len(lab) <= 2 or not _common_word(lab))
+
+    for entry in _HOST_ENTRY.findall(value or ""):
+        if "\\" in entry or "/" in entry:
+            for h in _unc_hosts(entry):
+                add(h, server=True)
+            continue
+        if args:
+            key, eq, val = entry.partition("=")
+            if eq and re.fullmatch(r"-{0,2}[A-Za-z_][\w.-]*", key):
+                entry = val
+        for part in _HOST_PART_SEP.split(entry):
+            if args and (part.startswith("-") or part.lower() in KNOWN_EXECUTABLES):
+                continue
+            for tok in _expand_hostlist(part):
+                if _is_range_value(tok):
+                    out.append(tok.strip(".-_"))
+                else:
+                    add(tok)
     return out
 
 
 def _host_tokens(value: str) -> list[str]:
-    """서버·노드 이름 변수(`_ENV_HOST_NAME`)의 값 → 이름 조각. `; , 공백`으로 나눈 항목 가운데 경로 꼴(`\\`·`/` 포함 —
-    `PBS_NODEFILE`, 라이선스 파일 경로: 파일 내용은 읽지 않고 `_pieces`가 경로 조각만 넣는다)이 아닌 것을 `@ : = |`
-    등으로 다시 나눈 모든 조각을 버전 꼴 필터 없이 넣는다(`@r750`, `27000@r750,r760`, `1055@r750:r760`, `r750;r760`,
-    `2 cn01 4 cn02 4`). 숫자뿐인 조각(포트·개수·`x2`)·흔한 낱말·1글자는 뺀다. FQDN 은 통째로와 마디(`short`)."""
-    out: list[str] = []
-    for entry in _HOST_ENTRY_SEP.split(value or ""):
-        if not entry or "\\" in entry or "/" in entry:
-            continue
-        for part in _HOST_PART_SEP.split(entry):
-            for tok in _expand_hostlist(part):
-                tok = tok.strip(".[]-_")
-                if len(tok) < 2 or re.fullmatch(r"[xX]?[\d.\-]+", tok) or "{" in tok or "}" in tok or _common_word(tok):
-                    continue
-                out.append(tok)
-                if "." in tok:
-                    out += [lab for lab in _dotted_labels(tok, short=True) if len(lab) <= 2 or not _common_word(lab)]
-    return out
+    """서버·노드 이름 변수(`_ENV_HOST_NAME`)의 값 → 이름 조각(`_name_tokens`): `@r750`, `27000@r750,r760`, `1055@r750:r760`,
+    `r750;r760`, `2 cn01 4 cn02 4`, `\\\\r750\\lic`의 서버 자리. 파일 경로(`PBS_NODEFILE`)는 내용을 읽지 않는다."""
+    return _name_tokens(value)
+
+
+def _arg_tokens(value: str) -> list[str]:
+    """배치 명령 인자·배치 환경 값(이름 무관) → 이름 조각(`_name_tokens(args=True)`): `-hosts 2 r750 4`의 r750,
+    `MACHINES: r760 zbox8`, `-host=r750`, `lic=31010@licbox9`."""
+    return _name_tokens(value, args=True)
 
 
 def _host_positions(value: str) -> list[str]:
-    """`포트@호스트`·`호스트:포트`의 호스트 자리(숫자·점뿐인 IP 는 뺀다 — IP 규칙이 가린다)."""
+    """`포트@호스트`·`호스트:포트`·UNC·URL 의 서버 자리(숫자·점뿐인 IP 는 뺀다 — IP 규칙이 가린다)."""
     hosts = [m.group(1) for rx in (_PORT_AT_HOST, _HOST_COLON_PORT) for m in rx.finditer(value or "")]
-    return [h.strip(".") for h in hosts if not re.fullmatch(r"[\d.]+", h.strip("."))]
+    return [h.strip(".") for h in hosts if not re.fullmatch(r"[\d.]+", h.strip("."))] + _unc_hosts(value)
 
 
 def _pieces(value: str) -> list[str]:
     """환경변수·설정 값을 조각(서버 이름, 경로 구성 요소 등)으로 나눈다. 점 표기 조각은 통째로와 3자 이상 마디 모두
-    (`_dotted_labels`). 흔한 이름·이 도구의 낱말·짧은 조각은 빼고, 숫자·버전 꼴은 호스트 자리(`_host_positions`)가
-    아니면 뺀다."""
+    (`_dotted_labels`). 흔한 이름·이 도구의 낱말·짧은 조각은 빼고, 숫자·버전 꼴은 호스트 자리(`_host_positions`: 포트 앞뒤,
+    UNC·URL 의 서버 마디)가 아니면 뺀다."""
     out = []
     hosts = {h.lower() for h in _host_positions(value)}
     hosts |= {lab.lower() for h in list(hosts) for lab in _dotted_labels(h)}
@@ -627,6 +702,18 @@ def _pieces(value: str) -> list[str]:
                 continue
             out.append(cand)
     return out
+
+
+def _token_label(tok: str) -> str:
+    """이름 조각의 라벨: 펼치지 않은 대괄호 목록이면 `RANGE`, 아니면 `DERIVED`."""
+    return RANGE if _is_range_value(tok) else DERIVED
+
+
+def _value_core(label: str, v: str) -> str:
+    """민감 값의 정규식 본문(경계 없이). `RANGE`는 대괄호 자리를 숫자열(또는 목록 꼴 그대로)로 본 패턴."""
+    if label == RANGE:
+        return r"(?:\d+|\[[0-9,\-]*\])".join(re.escape(p) for p in _range_literals(v))
+    return re.escape(v)
 
 
 def _whole_value(value: str) -> str | None:
@@ -643,8 +730,10 @@ def collect_sensitive(env: Mapping[str, str] | None = None, cfg: Any = None, ext
     """(라벨, 값) 목록. 사용자·호스트·도메인·`--mask` 단어는 길이와 무관하게(점 표기 호스트·도메인은 첫 마디와, 최상위
     도메인·2단계·일반 접미사를 뺀 마디 — 2자 마디 포함 — 도 같은 라벨로), 그 밖(홈 경로 구성 요소, 서버·토큰 환경변수 값,
     배치 스크립트 경로·배치 환경 값)은 3자 이상 조각(라벨 `redacted`)으로 넣는다. 서버·노드 이름 변수(`_ENV_HOST_NAME`:
-    LIC·SERVER·HOST·NODE·SCHEDULER·CLUSTER)의 값은 버전 꼴이어도, 2자여도 이름 조각으로 넣는다(`_host_tokens`).
-    이름에 LIC·SERVER·HOST·TOKEN·KEY·SECRET·PASS가 든 환경변수는 값 전체도 넣는다."""
+    LIC·SERVER·HOST·NODE·SCHEDULER·CLUSTER)의 값과 배치 명령 인자·배치 환경 값(이름 무관 — 숫자·옵션 플래그·알려진 실행 파일
+    이름 제외)은 버전 꼴이어도, 2자여도 이름 조각으로 넣는다(`_host_tokens`, `_arg_tokens`). UNC·URL 의 서버 자리도 버전 꼴
+    필터 없이. 펼치기에 너무 큰 대괄호 목록은 라벨 `RANGE`(접두사+숫자 패턴). 이름에 LIC·SERVER·HOST·TOKEN·KEY·SECRET·
+    PASS가 든 환경변수는 값 전체도 넣는다."""
     e = os.environ if env is None else env
     found: list[tuple[str, str]] = []
 
@@ -679,13 +768,14 @@ def collect_sensitive(env: Mapping[str, str] | None = None, cfg: Any = None, ext
         if _ENV_SENSITIVE_NAME.search(key):
             found += [(DERIVED, p) for p in _pieces(v)]
         if _ENV_HOST_NAME.search(key):
-            found += [(DERIVED, p) for p in _host_tokens(v)]
+            found += [(_token_label(p), p) for p in _host_tokens(v)]
         if _ENV_WHOLE_VALUE_NAME.search(key):
             whole = _whole_value(v)
             if whole:
                 found.append((DERIVED, whole))
     if cfg is not None:
         vals: list[str] = []
+        args: list[str] = []
         for key in ("solver.lsdyna.script", "solver.lsdyna.executable", "matnexus.base_url", "matnexus.token"):
             try:
                 v = cfg.get(key)
@@ -698,14 +788,19 @@ def collect_sensitive(env: Mapping[str, str] | None = None, cfg: Any = None, ext
                 v = cfg.get(key)
             except Exception:  # noqa: BLE001
                 v = None
-            vals += [str(a) for a in (v or [])]
+            args += [str(a) for a in (v or [])]
         try:
             for k, a in dict(cfg.get("solver.lsdyna.batch_env") or {}).items():
-                vals.append(str(a))
+                args.append(str(a))
                 if _ENV_HOST_NAME.search(str(k)):  # 배치 환경의 라이선스 서버·노드 변수도 환경변수와 같이
-                    found += [(DERIVED, p) for p in _host_tokens(str(a))]
+                    found += [(_token_label(p), p) for p in _host_tokens(str(a))]
         except Exception:  # noqa: BLE001
             pass
+        # 배치 명령 인자·배치 환경 값(이름 무관): 이름 조각은 버전 꼴이어도(`_arg_tokens`), 경로 꼴이면 경로 조각도(`_pieces`)
+        for a in args:
+            found += [(_token_label(p), p) for p in _arg_tokens(a)]
+            if "\\" in a or "/" in a:
+                vals.append(a)
         for v in vals:
             found += [(DERIVED, p) for p in _pieces(v)]
     found += [(DERIVED, p) for v in extra_values for p in _pieces(str(v))]
@@ -822,16 +917,53 @@ def _is_mixed_token(s: str) -> bool:
     return bool(re.search(r"[A-Za-z]", s) and re.search(r"\d", s))
 
 
-def _sub_outside_placeholders(rx: re.Pattern[str], rep: str, s: str) -> str:
-    """자리표시 구간(`_PH_SPAN`) 밖에서만 `rx`를 `rep`로 바꾼다."""
+#: 이 도구의 고정 어휘 가운데 하이픈 낱말. 짧은 이름(2자 도메인 마디 `LS`·`MS`, 3–4자 `dyna`·`mpi`)이 이 낱말의 일부일 때는
+#: 이 낱말 안을 치환·검사하지 않는다(`LS-DYNA`가 `<domain>-DYNA`가 되지 않게). 이름이 이 낱말보다 길면 보호하지 않는다
+PROTECTED_WORDS = frozenset(w for w in VOCAB if "-" in w) | frozenset(
+    "ls-dyna ms-mpi intel-mpi open-mpi platform-mpi ls-prepost ls-opt ls-run".split())
+_PROTECTED_CORE = "|".join(re.escape(w) for w in sorted(PROTECTED_WORDS, key=lambda w: (-len(w), w)))
+_PH_OR_PROTECTED_SPAN = re.compile(r"(%s|(?<![0-9A-Za-z])(?i:%s)(?![0-9A-Za-z]))"
+                                   % (_PH_SPAN.pattern[1:-1], _PROTECTED_CORE))
+
+
+def _protects(v: str) -> bool:
+    """이름이 고정 어휘 하이픈 낱말의 일부인가(그 낱말 안은 치환·검사하지 않는다)."""
+    low = v.casefold()
+    return any(low in w for w in PROTECTED_WORDS)
+
+
+def _sub_outside_placeholders(rx: re.Pattern[str], rep: str, s: str, protect: bool = False) -> str:
+    """자리표시 구간(`_PH_SPAN`) 밖에서만 `rx`를 `rep`로 바꾼다. `protect`: 고정 어휘 하이픈 낱말(`PROTECTED_WORDS`) 안도
+    건드리지 않는다."""
+    if protect:
+        return "".join(p if i % 2 else rx.sub(lambda _m: rep, p) for i, p in enumerate(_PH_OR_PROTECTED_SPAN.split(s)))
     if "<" not in s:
         return rx.sub(lambda _m: rep, s)
     return "".join(p if i % 2 else rx.sub(lambda _m: rep, p) for i, p in enumerate(_PH_SPAN.split(s)))
 
 
-def _outside_placeholders(s: str) -> str:
-    """검사용: 자리표시 구간을 공백으로 바꾼 문자열."""
-    return _PH_SPAN.sub(" ", s)
+def _outside_placeholders(s: str, protect: bool = False) -> str:
+    """검사용: 자리표시 구간(`protect`면 고정 어휘 하이픈 낱말도)을 공백으로 바꾼 문자열."""
+    return (_PH_OR_PROTECTED_SPAN if protect else _PH_SPAN).sub(" ", s)
+
+
+#: 대소문자 무시 정규식에서 ASCII 글자와 같게 보는 비ASCII 글자(İ ı → i, ſ → s, K(켈빈) → k). 사전 검사용 접기
+_FOLD = str.maketrans({0x130: "i", 0x131: "i", 0x17F: "s", 0x212A: "k"})
+
+
+def _prefold(s: str) -> str:
+    """치환 정규식(대소문자 무시)을 돌리기 전 사전 검사용 접기: 이 결과에 값의 접기가 부분 문자열로 없으면 정규식도 맞지 않는다
+    (값이 ASCII·대소문자 없는 글자로만 된 경우 — `_prefold_key`)."""
+    return s.translate(_FOLD).lower()
+
+
+def _prefold_key(label: str, v: str) -> str | None:
+    """사전 검사 열쇠: 값(범위 값은 대괄호 밖 가장 긴 조각)이 ASCII 와 대소문자 없는 글자(한글 등)로만 되어 있으면 그 접기,
+    아니면 None(사전 검사 없이 정규식을 돌린다)."""
+    key = max(_range_literals(v), key=len) if label == RANGE else v
+    if not key or not all(c.isascii() or (c.lower() == c == c.upper() and c.casefold() == c) for c in key):
+        return None
+    return _prefold(key)
 
 
 #: 짧은(2자 이하) 한글 호스트·도메인 마디·서버 이름과 3–4자 한글 조각은 앞이 한글이 아닐 때만 이름으로 본다(뒤에 조사가
@@ -842,6 +974,25 @@ _HANGUL_BEFORE = r"(?<![가-힣])"
 #: 가린다). Masker 와 잔류 검사가 같은 경계를 쓴다
 _ASCII_WORD_BEFORE = r"(?<![0-9A-Za-z_-])"
 _ASCII_WORD_AFTER = r"(?![0-9A-Za-z_-])"
+
+
+def _match_mode(label: str, v: str) -> str:
+    """민감 값을 찾는 방식: `range`(범위 패턴, 영숫자 경계), `alnum`(2자 이하 ASCII — 영숫자 경계), `hangul`(2자 이하 한글
+    호스트·도메인 마디·서버 이름, 3–4자 한글 조각 — 앞이 한글이 아닐 때), `word`(3–4자 ASCII 조각 — ASCII 영숫자·밑줄·하이픈
+    경계, 한글은 경계), `sub`(그 밖 — 부분 문자열)."""
+    if label == RANGE:
+        return "range"
+    if len(v) <= 2 and v.isascii():
+        return "alnum"
+    if len(v) <= 2 and label in _SHORT_NON_ASCII_LABELS:
+        return "hangul"
+    if label == DERIVED and len(v) < 5:
+        return "word" if v.isascii() else "hangul"
+    return "sub"
+
+
+_MODE_EDGES = {"range": (r"(?<![0-9A-Za-z])", r"(?![0-9A-Za-z])"), "alnum": (r"(?<![0-9A-Za-z])", r"(?![0-9A-Za-z])"),
+               "hangul": (_HANGUL_BEFORE, ""), "word": (_ASCII_WORD_BEFORE, _ASCII_WORD_AFTER), "sub": ("", "")}
 
 
 class Masker:
@@ -858,17 +1009,16 @@ class Masker:
     def __init__(self, sensitive: Iterable[tuple[str, str]] = (), repo: Path | None = REPO) -> None:
         self.sensitive = [(label, v) for label, v in sensitive if v and v.strip()]
         self.repo = repo.resolve() if repo else None
-        self._values = []
+        #: (정규식, 자리표시, 사전 검사 열쇠, 하이픈 어휘 보호) — 긴 값부터
+        self._values: list[tuple[re.Pattern[str], str, str | None, bool]] = []
         norm = {(label, normalize_text(v).strip()) for label, v in self.sensitive}  # 텍스트와 같은 정규화
         for label, v in sorted((t for t in norm if t[1]), key=lambda t: (-len(t[1]), t[1], t[0])):
-            pat = re.escape(v)
-            if len(v) <= 2 and v.isascii():
-                pat = rf"(?<![0-9A-Za-z]){pat}(?![0-9A-Za-z])"  # 밑줄·하이픈에 붙은 것도 치환한다
-            elif label in _SHORT_NON_ASCII_LABELS and len(v) <= 2:
-                pat = _HANGUL_BEFORE + pat
-            elif label == DERIVED and len(v) < 5:  # ASCII \ub294 \ub0b1\ub9d0 \ub2e8\uc704(\ud55c\uae00 \uc870\uc0ac \ud5c8\uc6a9), \ud55c\uae00\uc774 \ub4e0 \uc870\uac01\uc740 \uc55e \uacbd\uacc4\ub9cc
-                pat = _ASCII_WORD_BEFORE + pat + _ASCII_WORD_AFTER if v.isascii() else _HANGUL_BEFORE + pat
-            self._values.append((re.compile(pat, re.IGNORECASE), f"<{label}>"))
+            if label == RANGE and not _is_range_value(v):
+                continue
+            before, after = _MODE_EDGES[_match_mode(label, v)]
+            rx = re.compile(before + _value_core(label, v) + after, re.IGNORECASE)
+            rep = "<redacted>" if label == RANGE else f"<{label}>"
+            self._values.append((rx, rep, _prefold_key(label, v), _protects(v)))
 
     # ---- 경로 ----
     def _repo_rel(self, raw: str) -> str | None:
@@ -966,9 +1116,10 @@ class Masker:
         s = _IP_CAND.sub(lambda m: "<ip>" if _is_ip(m.group(0)) else m.group(0), s)
         s = _HOST_PORT.sub(self._host_port, s)
         s = _DOTTED.sub(self._dotted, s)
-        for rx, rep in self._values:
-            if rx.search(s):
-                s = _sub_outside_placeholders(rx, rep, s)
+        folded = _prefold(s)  # 사전 검사: 값이 부분 문자열로도 없으면 정규식을 돌리지 않는다(치환 뒤 문자열의 자리표시 밖은
+        for rx, rep, key, protect in self._values:  # 이 문자열의 부분이므로 처음 한 번만 접어도 된다)
+            if (key is None or key in folded) and rx.search(s):
+                s = _sub_outside_placeholders(rx, rep, s, protect)
         s = _PREFIXED_TOKEN.sub("<token>", s)
         s = _HEX.sub("<hex>", s)
         return _LONG_TOKEN.sub(lambda m: "<token>" if _is_mixed_token(m.group(0)) else m.group(0), s)
@@ -1046,8 +1197,89 @@ def known_value_labels(s: str, sensitive: Sequence[tuple[str, str]]) -> list[str
     닫힌 어휘 낱말과 한 글자 토큰은 이 도구의 낱말이지 이 PC의 이름이 아니므로 보지 않는다 — 사용자명·도메인이
     `run`·`lsdyna`·`SMP`·`an`·`in`·`ok`·한 글자여도 정상 보고서를 막지 않는다. 닫힌 어휘가 아닌 토큰(숫자·버전·이름
     문법 꼴)만 민감 값과 통째로 같은지 본다(부분 일치는 `validate_report`의 형식 검사가 막는다)."""
+    idx = _sens_index(tuple(sensitive))
     loose = _loose_tokens(s)
-    return sorted({label for label, v in sensitive if normalize_text(v).casefold() in loose})
+    labels = {lab for t in loose for lab in idx.exact.get(t, ())}
+    labels |= {e.label for e in idx.ranges if any(e.rx.fullmatch(t) for t in loose)}
+    return sorted(labels)
+
+
+@dataclasses.dataclass(frozen=True)
+class _SensEntry:
+    """잔류 검사용으로 미리 만든 민감 값 하나(정규화·casefold). Masker 의 정규식(원문·대소문자 무시)과 따로 만든다:
+    토큰 비교가 되는 값은 줄을 한 번 나눈 토큰 집합에서 찾고, 나머지는 casefold 텍스트용 경계 정규식으로."""
+    label: str
+    value: str
+    mode: str
+    protect: bool
+    key: str  # 사전 검사용 부분 문자열(이것이 없으면 맞을 수 없다)
+    split: str | None  # 토큰 비교 방식(`alnum`·`word`)이면 그 이름
+    rx: re.Pattern[str] | None
+
+
+@dataclasses.dataclass(frozen=True)
+class _SensIndex:
+    entries: tuple[_SensEntry, ...]
+    exact: Mapping[str, frozenset[str]]  # 엄격 모드: 값 → 라벨
+    ranges: tuple[_SensEntry, ...]  # 엄격 모드: 범위 패턴(통째 일치)
+
+
+_SPLIT_RX = {"alnum": re.compile(r"[^0-9a-z]+"), "word": re.compile(r"[^0-9a-z_-]+")}
+_SPLIT_TOKEN = {"alnum": re.compile(r"[0-9a-z]+"), "word": re.compile(r"[0-9a-z_-]+")}
+
+
+@functools.lru_cache(maxsize=16)
+def _sens_index(sensitive: tuple[tuple[str, str], ...]) -> _SensIndex:
+    """민감 값 목록 → 잔류 검사 색인(값의 정규화·경계 정규식을 줄마다 다시 만들지 않게)."""
+    entries: list[_SensEntry] = []
+    exact: dict[str, set[str]] = {}
+    for label, v in sensitive:
+        vl = normalize_text(v).casefold().strip()
+        if not vl or (label == RANGE and not _is_range_value(vl)):
+            continue
+        mode = _match_mode(label, vl)
+        split = mode if mode in _SPLIT_TOKEN and _SPLIT_TOKEN[mode].fullmatch(vl) else None
+        rx = None
+        if mode != "sub" and split is None:
+            before, after = _MODE_EDGES[mode]
+            rx = re.compile(before.replace("A-Za-z", "a-z") + _value_core(label, vl) + after.replace("A-Za-z", "a-z"))
+        key = max(_range_literals(vl), key=len) if label == RANGE else vl
+        entries.append(_SensEntry(label, vl, mode, _protects(vl), key, split, rx))
+        if label == RANGE:
+            continue
+        exact.setdefault(vl, set()).add(label)
+    ranges = tuple(dataclasses.replace(e, rx=re.compile(_value_core(RANGE, e.value))) for e in entries if e.mode == "range")
+    return _SensIndex(tuple(entries), {k: frozenset(v) for k, v in exact.items()}, ranges)
+
+
+def _known_value_in_line(s: str, idx: _SensIndex) -> bool:
+    """자유 텍스트 한 줄(정규화됨)에 민감 값이 남았는가 — Masker 와 같은 경계, 자리표시(`<redacted>` ⊃ `ted`) 안은 보지 않는다.
+    값마다 부분 문자열 사전 검사 → 토큰 집합(줄마다 한 번 나눈다) 또는 경계 정규식."""
+    bares: dict[bool, str] = {False: _outside_placeholders(s).casefold()}
+    splits: dict[tuple[bool, str], set[str]] = {}
+    for e in idx.entries:
+        if e.key not in bares[False]:
+            continue
+        if e.protect not in bares:
+            bares[e.protect] = _outside_placeholders(s, protect=True).casefold()
+        text = bares[e.protect]
+        if e.mode == "sub":
+            hit = e.value in text
+        elif e.split is not None:
+            toks = splits.get((e.protect, e.split))
+            if toks is None:
+                toks = splits[(e.protect, e.split)] = set(_SPLIT_RX[e.split].split(text))
+            hit = e.value in toks
+        else:
+            hit = bool(e.rx.search(text))
+        if hit:
+            return True
+    return False
+
+
+#: 드라이브 경로(`C:\`, `C:/` — 앞이 영숫자가 아닐 때)와 낱말 사이 역슬래시(`a\b`, `x.\d`)
+_DRIVE_RX = re.compile(r"(?<![^\W_])[A-Za-z]:[\\/]")
+_BACKSLASH_RX = re.compile(r"(?:[^\W_]|[._~])\\(?=[^\W_])")
 
 
 def _leaks_in(s: str, sensitive: Sequence[tuple[str, str]], strict: bool) -> list[str]:
@@ -1057,34 +1289,13 @@ def _leaks_in(s: str, sensitive: Sequence[tuple[str, str]], strict: bool) -> lis
     if strict:
         if known_value_labels(s, sensitive):
             kinds.append("known_value")
-    else:
-        bare = _outside_placeholders(s).casefold()  # \uc774 \ub3c4\uad6c\uc758 \uc790\ub9ac\ud45c\uc2dc(`<redacted>` \u2283 `ted`) \uc548\uc740 \ubcf4\uc9c0 \uc54a\ub294\ub2e4
-        for label, v in sensitive:
-            vl = normalize_text(v).casefold().strip()
-            if not vl:
-                continue
-            if len(vl) <= 2 and vl.isascii():  # Masker \uc640 \uac19\uc740 \uacbd\uacc4
-                hit = vl in re.split(r"[^0-9a-z]+", bare)
-            elif len(vl) <= 2 and label in _SHORT_NON_ASCII_LABELS:
-                hit = bool(re.search(_HANGUL_BEFORE + re.escape(vl), bare))
-            elif label != DERIVED or len(vl) >= 5:
-                hit = vl in bare
-            elif vl.isascii():  # Masker \uc640 \uac19\uc740 \uacbd\uacc4: ASCII \uc601\uc22b\uc790\u00b7\ubc11\uc904\u00b7\ud558\uc774\ud508\ub9cc \ub0b1\ub9d0 \uae00\uc790(\ud55c\uae00 \uc870\uc0ac\ub294 \uacbd\uacc4)
-                hit = vl in re.split(r"[^0-9a-z_-]+", bare)
-            else:
-                hit = bool(re.search(_HANGUL_BEFORE + re.escape(vl), bare))
-            if hit:
-                kinds.append("known_value")
-                break
-    for i, ch in enumerate(s):
-        if ch == ":" and 0 < i < len(s) - 1 and s[i + 1] in "\\/" and s[i - 1].isascii() and s[i - 1].isalpha() \
-                and (i == 1 or not s[i - 2].isalnum()):
-            kinds.append("drive_path")
-            break
+    elif sensitive and _known_value_in_line(s, _sens_index(tuple(sensitive))):
+        kinds.append("known_value")
+    if _DRIVE_RX.search(s):
+        kinds.append("drive_path")
     if "\\\\" in s:
         kinds.append("unc_or_escaped_path")
-    elif "\\" in s and (strict or any(s[i] == "\\" and (s[i - 1].isalnum() or s[i - 1] in "._~") and s[i + 1].isalnum()
-                                      for i in range(1, len(s) - 1))):
+    elif "\\" in s and (strict or _BACKSLASH_RX.search(s)):
         kinds.append("backslash_path")
     if "://" in s:
         kinds.append("url")
@@ -2011,7 +2222,7 @@ def prepare_workdir(work_root: Path) -> None:
 #: 로그에서 온 줄이 들어가는 필드(규칙표 경로 꼴). 여기서만 이 PC의 이름과 같은 토큰을 `<redacted>`로 바꾼다
 LOG_LINE_FIELDS = ("cases/*/*log_probes/*/examples/#", "cases/*/*logs/*/head/#", "cases/*/*logs/*/tail/#")
 LABEL_WORDS = {"user": "user name", "host": "host name", "domain": "domain name", "masked": "--mask word",
-               DERIVED: "piece of a path or server/token variable"}
+               DERIVED: "piece of a path or server/token variable", RANGE: "server/node name range"}
 
 
 def _is_log_field(path: Sequence[str]) -> bool:
@@ -2022,13 +2233,14 @@ def redact_known_in_logs(report: Any, sensitive: Sequence[tuple[str, str]]) -> A
     """로그에서 온 줄(예시·앞뒤 줄)에서 이 PC의 사용자·호스트·도메인·`--mask` 단어·환경 조각과 같은 낱말을 `<redacted>`로.
     이 줄들은 `sanitize_line`이 고정 어휘로 걸렀지만, 이름이 우연히 어휘 낱말(`master`, `run`)이나 숫자(사번)와 같으면
     거기서 이름이 드러날 수 있다. 낱말 경계로만 바꾼다(`run`이 이름이어도 `running`은 그대로)."""
-    pats = [re.compile(rf"(?<![0-9A-Za-z가-힣]){re.escape(normalize_text(v))}(?![0-9A-Za-z가-힣])",
-                       re.IGNORECASE) for _label, v in sorted(sensitive, key=lambda t: -len(t[1])) if v.strip()]
+    pats = [(re.compile(rf"(?<![0-9A-Za-z가-힣]){_value_core(label, normalize_text(v))}(?![0-9A-Za-z가-힣])",
+                        re.IGNORECASE), _protects(v))
+            for label, v in sorted(sensitive, key=lambda t: -len(t[1])) if v.strip()]
 
     def fix(line: str) -> str:
         line = normalize_text(line)
-        for rx in pats:
-            line = _sub_outside_placeholders(rx, "<redacted>", line)
+        for rx, protect in pats:
+            line = _sub_outside_placeholders(rx, "<redacted>", line, protect)
         return re.sub(r"<redacted>(?:\s*<redacted>)+", "<redacted>", line)
 
     def walk(o: Any, path: tuple[str, ...]) -> Any:
