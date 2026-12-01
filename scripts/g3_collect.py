@@ -639,7 +639,15 @@ CODE_HEADS = frozenset("""matobserver numpy np scipy pytest lasso gmsh pluggy ya
     worker runtime logging doctor registry recipes cli mesh geometry objective cases identifiability material result
     uncertainty spec prep prepared case settings ref info tok rep res cfg ss st ex rec raw report adapter mod obj
     exc excinfo monkeypatch capsys tmp_path request""".split())
-_ZERO_WIDTH = re.compile("[\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff\u00ad\u034f\u180e]")
+#: \ubcf4\uc774\uc9c0 \uc54a\ub294 \ubb38\uc790: \uc81c\ub85c\ud3ed\u00b7\ubc29\ud5a5 \uc81c\uc5b4\u00b7\uc11c\uc2dd \ubb38\uc790, \ud55c\uae00 \ucc44\uc6c0 \ubb38\uc790(U+115F\u00b7U+1160\u00b7U+3164\u00b7U+FFA0), \ud06c\uba54\ub974 \ubaa8\uc74c(U+17B4\u00b7U+17B5),
+#: \ubabd\uace8 \uc790\ud615 \uc120\ud0dd\uc790, \uc774\uccb4 \uc120\ud0dd\uc790, \ud0dc\uadf8 \ubb38\uc790, \uc810\uc790 \ube48\uce78, C0\u00b7C1 \uc81c\uc5b4 \ubb38\uc790(\ud0ed\u00b7\uc904\ubc14\uafc8 \uc81c\uc678)
+_ZERO_WIDTH = re.compile("[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e"
+                         "\u2060-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0\U000e0000-\U000e007f"
+                         "\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+#: ANSI \uc774\uc2a4\ucf00\uc774\ud504(CSI `ESC[31m`, OSC `ESC]\u2026BEL`, 2\uae00\uc790 `ESC x`) \u2014 \ub0b1\ub9d0 \uc911\uac04\uc5d0 \ub4e0 \uc0c9 \ucf54\ub4dc\ub3c4 \uc9c0\uc6b4\ub2e4
+_ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x9b[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b[@-_]")
+#: JSON\u00b7\ud30c\uc774\uc36c \ubb38\uc790\uc5f4\uc758 `\uXXXX`(\uc11c\ub85c\uac8c\uc774\ud2b8 \uc30d \ud3ec\ud568) \uc774\uc2a4\ucf00\uc774\ud504 \u2014 \ud480\uc5b4\uc11c \uac80\uc0ac\ud55c\ub2e4
+_U_ESCAPE = re.compile(r"\\u(d[89ab][0-9a-f]{2})\\u(d[c-f][0-9a-f]{2})|\\u([0-9a-f]{4})", re.IGNORECASE)
 _LONG_TOKEN = re.compile(r"[A-Za-z0-9+=]{24,}")
 _SECRET_KV = re.compile(
     r"(?i)([\w.-]*(?:token|secret|passw(?:or)?d|pwd|api[_-]?key|credential|auth)[\w.-]*)([\"']?\s*[:=]\s*[\"']?)([^\s\"',;<][^\s\"',;]*)")
@@ -650,9 +658,27 @@ _SENSITIVE_KEY = re.compile(
 _LICENSE_LINE = re.compile(r"(?i)licen[sc]|lmgrd|flexnet|flexlm|lstc_|ansyslmd|checkout")
 
 
+def _unescape_u(m: re.Match[str]) -> str:
+    if m.group(3):
+        cp = int(m.group(3), 16)
+        if 0xD800 <= cp <= 0xDFFF:
+            return ""  # 짝 없는 서로게이트
+    else:
+        cp = 0x10000 + ((int(m.group(1), 16) - 0xD800) << 10) + (int(m.group(2), 16) - 0xDC00)
+    return " " if cp in (0x0A, 0x0D) else chr(cp)  # 줄 구조는 바꾸지 않는다
+
+
 def normalize_text(s: str) -> str:
-    """전각·호환 문자 변형(NFKC)과 제로폭·방향 제어 문자를 없앤다 — 마스킹과 검사 전에(전각 kc, 사이에 제로폭 공백이 든 kc → kc)."""
-    return _ZERO_WIDTH.sub("", unicodedata.normalize("NFKC", s))
+    """마스킹과 검사 전 정규화: `\\uXXXX` 이스케이프를 풀고(겹친 것도 몇 번), 전각·호환 문자 변형(NFKC)을 바꾸고, ANSI
+    이스케이프와 보이지 않는 문자(제로폭·방향 제어·한글 채움 문자·제어 문자)를 없앤다. 전각 kc, 사이에 제로폭 공백·색
+    코드가 든 kc, `\\u006bc` → kc."""
+    for _ in range(3):
+        un = _U_ESCAPE.sub(_unescape_u, s)
+        if un == s:
+            break
+        s = un
+    s = unicodedata.normalize("NFKC", s)
+    return _ZERO_WIDTH.sub("", _ANSI.sub("", s))
 
 
 def _ext_of(path: str) -> str:
