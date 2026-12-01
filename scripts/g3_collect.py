@@ -18,7 +18,8 @@
 남는 한계는 docs/lsdyna-checklist.md §3 참고.
 
 LS-DYNA가 없거나 배치 스크립트가 설정되지 않은 PC에서는 "LS-DYNA 없음"을 보고하고 종료 코드 0으로 끝난다.
-종료 코드: 0 = 보고서 작성(LS-DYNA 없음 포함), 2 = 인자·설정 오류, 3 = 쓰기 전 검사에 걸려 아무것도 쓰지 않음.
+종료 코드: 0 = 보고서 작성(LS-DYNA 없음 포함), 1 = 처리되지 않은 예외(화면에는 예외 종류와 단계 이름만, 쓰다 만 출력
+파일은 지운다), 2 = 인자·설정 오류, 3 = 쓰기 전 검사에 걸려 아무것도 쓰지 않음.
 출력은 이 clone 의 data/g3/ 아래에만 쓴다(기존 파일은 --overwrite 가 있어야 덮어쓴다).
 
 시험용 덱·메시는 tests/fixtures/solver/(개발 clone에만 있음)를 쓴다. `src/`는 읽기만 한다.
@@ -108,6 +109,8 @@ VOCAB = frozenset("""
     procs cpus cores threads thread rank ranks mpi ms-mpi msmpi intel distributed shared parallel
     ls-dyna lsdyna dyna ansys lstc d3hsp messag d3plot binout glstat rcforc nodout matsum elout d3dump
     state mode mode_used fallback fallback_used timeout license_timeout cancelled true false none null yes
+    mon tue wed thu fri sat sun jan feb mar apr jun jul aug sep oct nov dec am pm utc kst gmt
+    월 화 수 목 금 토 일 월요일 화요일 수요일 목요일 금요일 토요일 일요일 오전 오후
     passed failed skipped deselected xfailed xpassed pytest test tests assert assertionerror
     value values expected got actual less greater equal zero first last next previous current new old all any each
     status code exit exited returned return batch command script process killed
@@ -116,7 +119,14 @@ VOCAB = frozenset("""
     """.split())
 #: 닫힌 형식 정규식은 모두 ASCII 숫자만(`re.ASCII`) — 전각·다른 문자 체계의 숫자는 숫자로 보지 않는다
 _NUM = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eEdD][-+]?\d+)?%?", re.ASCII)
-_DATE_TIME = re.compile(r"\d{1,4}([/-])\d{1,2}\1\d{1,4}|\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?", re.ASCII)
+#: 날짜·시각(숫자와 구분자뿐인 닫힌 형식): 2026-12-02 · 2026.12.02 · 12/02/26 · 10:00:00(.12 / ,123) · ISO 결합
+#: 2026-12-02T10:00:00(.123)(Z / +09:00). 요일·월·오전/오후 낱말은 `VOCAB`에 있다(한국어 Windows `%DATE%`)
+_DT_DATE = r"\d{1,4}(?P<ds>[-/.])\d{1,2}(?P=ds)\d{1,4}"
+_DT_TIME = r"\d{1,2}:\d{2}(?::\d{2}(?:[.,]\d{1,9})?)?"
+_DT_ZONE = r"(?:Z|[+-]\d{2}(?::?\d{2})?)?"
+_DATE_TIME = re.compile(rf"{_DT_DATE}(?:[T_]{_DT_TIME}{_DT_ZONE})?|{_DT_TIME}{_DT_ZONE}", re.ASCII)
+#: 문장 속 날짜·시각(앞뒤가 영숫자에 붙지 않은 것) — `closed_text`가 토큰으로 나누기 전에 지운다
+_DATE_TIME_IN_TEXT = re.compile(rf"(?<![0-9A-Za-z.:/-])(?:{_DATE_TIME.pattern})(?![0-9A-Za-z]|[-/.:]\d)", re.ASCII)
 _VERSION_TOKEN = re.compile(r"R\d+(?:\.\d+){0,3}", re.ASCII)
 #: 로그 줄에서 남기는 버전 토큰: 점이 하나 이상 있는 꼴만(`R2` 같은 짧은 토큰은 이름일 수 있다)
 _LOG_VERSION_TOKEN = re.compile(r"R\d+(?:\.\d+){1,3}", re.ASCII)
@@ -143,7 +153,7 @@ def _closed_log_token(tok: str) -> bool:
     if re.search(r"[0-9]{%d,}" % (_MAX_INT_DIGITS + 1), core):
         return False  # 긴 숫자열(일련번호·사번 꼴)
     if len(core) == 1:
-        return core.isascii() and core.isalnum()
+        return (core.isascii() and core.isalnum()) or core in VOCAB  # 한 글자: ASCII 영숫자, 요일 약자(수)
     return (core.lower() in VOCAB or bool(_NUM.fullmatch(core)) or bool(_DATE_TIME.fullmatch(core))
             or bool(_LOG_VERSION_TOKEN.fullmatch(core)))
 
@@ -316,9 +326,10 @@ def error_codes() -> frozenset[str]:
 
 
 def closed_text(s: str) -> bool:
-    """문장의 모든 토큰이 닫힌 어휘·닫힌 형식인가(규칙표 머리말 참고)."""
+    """문장의 모든 토큰이 닫힌 어휘·닫힌 형식인가(규칙표 머리말 참고). 날짜·시각(`_DATE_TIME`: 2026-12-02,
+    2026-12-02T10:00:00+09:00, 10:00:00.12)은 `sanitize_line`과 같이 닫힌 형식으로 받는다."""
     closed = _closed_tokens()
-    for tok in _V_SPLIT.split(_PLACEHOLDER.sub(" ", _ISO.sub(" ", s))):
+    for tok in _V_SPLIT.split(_PLACEHOLDER.sub(" ", _DATE_TIME_IN_TEXT.sub(" ", _ISO.sub(" ", s)))):
         t = tok.strip(".-+%")
         if not t or (len(t) == 1 and t.isascii()) or t.casefold() in closed:
             continue
@@ -722,7 +733,8 @@ class Masker:
         self.sensitive = [(label, v) for label, v in sensitive if v and v.strip()]
         self.repo = repo.resolve() if repo else None
         self._values = []
-        for label, v in sorted(self.sensitive, key=lambda t: (-len(t[1]), t[1])):
+        norm = {(label, normalize_text(v).strip()) for label, v in self.sensitive}  # 텍스트와 같은 정규화
+        for label, v in sorted((t for t in norm if t[1]), key=lambda t: (-len(t[1]), t[1], t[0])):
             pat = re.escape(v)
             if label != DERIVED and len(v) <= 2 and v.isascii():
                 pat = rf"(?<![0-9A-Za-z]){pat}(?![0-9A-Za-z])"  # 밑줄·하이픈에 붙은 것도 치환한다
@@ -1267,11 +1279,15 @@ PROBES = {  # 로그에서 세고 예시 줄을 남길 문구(판정이 아니�
 PROBES_COUNT_ONLY = frozenset({"license", "queue_or_wait"})
 
 
-#: 버전 후보: 대문자 R + 숫자 마디. 앞뒤가 영숫자·`-`·`_`·`.`에 붙어 있으면(`R740-01`, `xR16`) 이름의 일부로 보고 버린다
-_VER_CAPTURE = re.compile(r"(?i:(?<![A-Za-z0-9._-])(smp|mpp)\s+([sd])\s+)?(?<![A-Za-z0-9._-])(R\d+(?:\.\d+){0,3})"
-                          r"(?![A-Za-z0-9_-]|\.\d)")
+#: 버전 후보: 대문자 R + 숫자 마디(점 0–2개 — LS-DYNA 버전 꼴 R16 / R16.1 / R16.1.0). 앞뒤가 영숫자·`-`·`_`·`.`에
+#: 붙어 있으면(`R740-01`, `xR16`, 점 3개인 IPv4 꼴 `R10.20.30.40`) 이름의 일부로 보고 버린다
+_VER_CAPTURE = re.compile(r"(?i:(?<![A-Za-z0-9._-])(smp|mpp)\s+([sd])\s+)?(?<![A-Za-z0-9._-])(R\d+(?:\.\d+){0,2})"
+                          r"(?![A-Za-z0-9_-]|\.\d)", re.ASCII)
+#: 점 없는 후보(`R16`)는 바로 앞에 이 문맥이 있을 때만 받는다(`Hostname R740 version`의 R740 은 버린다)
+_VER_CONTEXT_STRICT = re.compile(r"(?i)(?:version|revision|smp|mpp)\s*[:=]?\s*$")
+#: 후보가 여럿일 때 고르는 순서에 쓰는 문맥
 _VER_CONTEXT = re.compile(r"(?i)(?:version|revision|ls-dyna|lsdyna|dyna)\s*[:=]?\s*$")
-_REV_CAPTURE = re.compile(r"(?<![A-Za-z0-9._-])R\d+(?:\.\d+){0,3}-\d+-g[0-9a-f]{6,12}(?![A-Za-z0-9_-])")
+_REV_CAPTURE = re.compile(r"(?<![A-Za-z0-9._-])R\d+(?:\.\d+){0,2}-\d+-g[0-9a-f]{6,12}(?![A-Za-z0-9_-])", re.ASCII)
 _PREC_CAPTURE = re.compile(r"(?i)\b(double|single)\s+precision\b")
 _MODE_CAPTURE = re.compile(r"(?i)(?<![A-Za-z0-9_-])(smp|mpp)(?![A-Za-z0-9_-])")
 _FORM_PROBES = frozenset({"normal_termination", "error_termination"})
@@ -1279,13 +1295,15 @@ _FORM_PROBES = frozenset({"normal_termination", "error_termination"})
 
 def version_captures(line: str) -> dict[str, str]:
     """버전 줄에서 닫힌 형식만 뽑는다: 버전(R16.1.0 꼴), 리비전(R16.1-117-g… 꼴), smp/mpp, 정밀도. 원문 줄은 싣지 않는다.
-    버전 후보가 여럿이면 `smp d`·`mpp s` 바로 뒤 → `Version :`·`LS-DYNA` 바로 뒤 → 마지막 후보 순으로 고른다."""
+    버전 후보는 점이 1–2개인 꼴이거나, 바로 앞에 `Version :`·`Revision`·`smp`/`mpp` 문맥이 있는 것만 받는다.
+    여럿이면 `smp d`·`mpp s` 바로 뒤 → `Version :`·`LS-DYNA` 바로 뒤 → 마지막 후보 순으로 고른다."""
     out: dict[str, str] = {}
     rev = _REV_CAPTURE.search(line)
     if rev:
         out["revision"] = rev.group(0)
     rest = _REV_CAPTURE.sub(" ", line)
-    cands = list(_VER_CAPTURE.finditer(rest))
+    cands = [c for c in _VER_CAPTURE.finditer(rest)
+             if "." in c.group(3) or c.group(1) or _VER_CONTEXT_STRICT.search(rest[:c.start(3)])]
     m = (next((c for c in cands if c.group(1)), None)
          or next((c for c in cands if _VER_CONTEXT.search(rest[:c.start(3)])), None)
          or (cands[-1] if cands else None))
@@ -1970,8 +1988,10 @@ def resolve_workdir(arg: str | None, out_root: Path, out: Path) -> Path:
     return work
 
 
-def _mask_file(path: Path, out_arg: str | None, masker: Masker, out_root: Path, overwrite: bool) -> int:
+def _mask_file(path: Path, out_arg: str | None, masker: Masker, out_root: Path, overwrite: bool,
+               state: dict[str, Any] | None = None) -> int:
     """임의 텍스트 파일(pytest 출력)을 같은 규칙으로 마스킹. 실패하면 이전 결과 파일을 남기지 않는다."""
+    state = {} if state is None else state
     dst = resolve_out(out_arg, out_root / f"{path.stem}.masked.txt", out_root, overwrite)
     try:
         same = path.resolve() == dst or (path.exists() and dst.exists() and path.samefile(dst))
@@ -1984,16 +2004,23 @@ def _mask_file(path: Path, out_arg: str | None, masker: Masker, out_root: Path, 
     if not path.is_file():
         _say("FAILED: input file not found")
         return 2
+    state["stage"] = "mask"
     text, n_lines, leaks = mask_text_checked(read_text(path), masker)
     if leaks:
         _say(f"FAILED: sensitive strings remain after masking ({', '.join(leaks)}); nothing written")
         return 3
+    state.update(stage="write", partial=dst)
     dst.parent.mkdir(parents=True, exist_ok=True)
     dst.write_text(text, encoding="utf-8", newline="\n")
+    state["partial"] = None
     _say(f"masked copy written: {dst.relative_to(out_root.resolve()).as_posix()} (in data/g3) - post this file, "
          f"not the original. {n_lines} line(s) were removed entirely by the residue check.")
     _say("Read it once before posting: names this tool cannot know (company, project) need --mask WORD.")
     return 0
+
+
+#: 처리되지 않은 예외의 화면 안내에 싣는 예외 이름 꼴(코드의 클래스 이름). 메시지·트레이스백은 경로가 들 수 있어 싣지 않는다
+_EXC_NAME_FORM = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,60}", re.ASCII)
 
 
 def main(argv: Sequence[str] | None = None, out_root: Path | None = None) -> int:
@@ -2020,7 +2047,25 @@ def main(argv: Sequence[str] | None = None, out_root: Path | None = None) -> int
     ap.add_argument("--keep-workdir", action="store_true", help="keep the run folder (default: deleted when all pass)")
     ap.add_argument("--mask-file", help="only mask this text file (e.g. pytest output) and exit")
     args = ap.parse_args(argv)
+    state: dict[str, Any] = {"stage": "setup", "partial": None}
+    try:
+        return _run(args, out_root, state)
+    except (Exception, KeyboardInterrupt) as e:  # noqa: BLE001 - 트레이스백(경로 포함)을 화면에 내지 않는다
+        name = type(e).__name__
+        _say(f"FAILED: unexpected {name if _EXC_NAME_FORM.fullmatch(name) else 'error'} during stage "
+             f"'{state['stage']}'. Details are not shown because they can contain paths. Post this line as it is.")
+        partial = state.get("partial")
+        if partial is not None:  # 쓰다 만 출력 파일은 지운다(게시되지 않게)
+            try:
+                Path(partial).unlink(missing_ok=True)
+            except OSError:
+                pass
+        return 1
 
+
+def _run(args: argparse.Namespace, out_root: Path, state: dict[str, Any]) -> int:
+    """`main`의 본문. `state["stage"]`에 지금 단계(setup·mask·config·collect·check·write·summary)를,
+    `state["partial"]`에 쓰는 중인 파일을 적는다(처리되지 않은 예외의 안내·정리용)."""
     extra = list(args.mask) + [t for t in os.environ.get("MATOBSERVER_G3_MASK", "").split(",") if t.strip()]
     try:
         if args.mask_file:
@@ -2031,13 +2076,14 @@ def main(argv: Sequence[str] | None = None, out_root: Path | None = None) -> int
             except Exception:  # noqa: BLE001
                 mcfg = None
             masker = default_masker(extra, cfg=mcfg, extra_values=[str(Path.cwd()), str(REPO), str(out_root)])
-            return _mask_file(Path(args.mask_file), args.out, masker, out_root, args.overwrite)
+            return _mask_file(Path(args.mask_file), args.out, masker, out_root, args.overwrite, state)
         stamp = _dt.datetime.now(_dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         out = resolve_out(args.out, out_root / f"g3_report_{stamp}.json", out_root, args.overwrite)
         work = resolve_workdir(args.workdir, out_root, out)
     except UsageError as e:
         _say(f"FAILED: {e}")
         return 2
+    state["stage"] = "config"
     try:
         from matobserver.core.config import load_config
 
@@ -2051,12 +2097,14 @@ def main(argv: Sequence[str] | None = None, out_root: Path | None = None) -> int
     only = [s.strip() for s in args.only.split(",") if s.strip()] if args.only else None
 
     _say(f"matobserver G3 collect - started {utc_now()}")
+    state["stage"] = "collect"
     try:
         report = collect(cfg, work, only=only, dense=not args.skip_dense, timeout_s=args.timeout, ncpu=args.ncpu,
                          log_excerpts=args.log_excerpts, label=args.label, progress=_say)
     except WorkdirNotOwned as e:
         _say(f"FAILED: {e}")
         return 2
+    state["stage"] = "check"
     text, leaks = finalize(report, masker)
     if leaks:
         _say(f"FAILED: the pre-write check stopped the report ({', '.join(leaks)}); report NOT written.")
@@ -2070,8 +2118,10 @@ def main(argv: Sequence[str] | None = None, out_root: Path | None = None) -> int
              "coincidence - run again). Other kinds = a path, address or token-like string.")
         _say("Do not post anything else from this run.")
         return 3
+    state.update(stage="write", partial=out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(text + "\n", encoding="utf-8", newline="\n")
+    state.update(stage="summary", partial=None)
     final = json.loads(text)
     _say("")
     if not final["lsdyna"]["available"]:
