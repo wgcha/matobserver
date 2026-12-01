@@ -226,7 +226,7 @@ def test_o28_mode_b_plastic(tmp_path_factory):
 
 
 @pytest.mark.slow
-@pytest.mark.xfail(strict=True, reason=XFAIL_O28)
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=XFAIL_O28)
 def test_o28_mode_b_plastic_table(tmp_path_factory):
     r = _o28(tmp_path_factory)
     for s in ("a", "b"):

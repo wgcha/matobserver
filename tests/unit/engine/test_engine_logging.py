@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 from pathlib import Path
 
@@ -247,3 +248,99 @@ def test_log_text_keeps_plain_text_single_line_and_bounded():
     assert log_text("t1/t1-c1 3.2 N/mm at 1e-3 m/s") == "t1/t1-c1 3.2 N/mm at 1e-3 m/s"
     assert log_text("E r r o r  termination\n at   cycle 12") == "E r r o r termination at cycle 12"
     assert len(log_text("x" * 1000)) == 240
+
+
+# ---------------------------------------------------------------- (I2) 경로 가림 보강·설정 없는 실행의 조용함
+@pytest.mark.parametrize("raw, expect", [
+    # 슬래시 UNC(//host/share)
+    ("open //fs01/share/run/main.k failed", "open <path> failed"),
+    ("open //fs01/share name/run 1/main.k failed", "open <path> failed"),
+    # 공백 든 긴 파일명·폴더명의 뒷단어(POSIX 2단어 이상, Windows 4단어 이상)
+    ("open /data/run/my test file.k failed", "open <path> failed"),
+    ("open /data/run/my long test file name here.k failed", "open <path> failed"),
+    ("open /data/my long dir name/x.k failed", "open <path> failed"),
+    (r"open C:\dir\a b c d e.k failed", "open <path> failed"),
+    (r"open C:\dir\my very long file name for the run.k failed", "open <path> failed"),
+    (r"open C:\a very long folder name here\x.k failed", "open <path> failed"),
+    (r"license \\srv\share\one two three four five.lic missing", "license <path> missing"),
+    # 탭·U+3000(전각 공백)·NBSP 뒤
+    ("open C:\\work\\run\tdir\\main.k failed", "open <path> failed"),
+    ("open C:\\work\\시험\u3000결과\\main.k failed", "open <path> failed"),
+    ("open /data/시험\u3000결과/main.k failed", "open <path> failed"),
+    ("open /data/run/a b\tc.k failed", "open <path> failed"),
+    ("open /data/run/a\u00a0b.k failed", "open <path> failed"),
+    # 경로 뒤 경로 아닌 글자는 남는다
+    ("open /data/x/a.k at 3.2 N/mm for case t1/t1-c1", "open <path> at 3.2 N/mm for case t1/t1-c1"),
+    ("open //fs01/x.k (code 2); case t1/t1-c1", "open <path> (code 2); case t1/t1-c1"),
+    ("a // b and c//d", "a // b and c//d"),
+])
+def test_log_text_hides_unc_forward_long_names_and_unicode_spaces(raw, expect):
+    assert log_text(raw) == expect
+
+
+_LONG = {
+    "win_words": lambda n: "C:\\x" + " word" * n,
+    "posix_words": lambda n: "/a/b" + " word" * n,
+    "posix_alternating": lambda n: "/a/b w " * n,
+    "win_alternating": lambda n: "C:\\a b " * n,
+    "unc_fwd_dots": lambda n: "//h/s" + " w.w" * n,
+    "open_quote": lambda n: "'/" + "x " * n,
+    "terminated_at_end": lambda n: "C:\\x" + " a" * n + " b.k",
+    "posix_terminated_at_end": lambda n: "/x/y" + "\u3000a" * n + "\tb.k",
+    "dotted_word": lambda n: "/x/y " + "a." * n,
+    "slash_token": lambda n: "/x/y a/" + "b" * n,
+    "slashes": lambda n: "/" * n,
+    "drives": lambda n: "C:\\" * n,
+}
+
+
+def _best_time(s: str) -> float:
+    import time
+
+    best = math.inf
+    for _ in range(3):
+        t = time.perf_counter()
+        log_text(s)
+        best = min(best, time.perf_counter() - t)
+    return best
+
+
+@pytest.mark.parametrize("kind", sorted(_LONG))
+def test_log_text_linear_time_on_long_lines(kind):
+    """긴 줄(수십만 자)에서도 선형 시간: 입력 16배 → 시간 16배 근처(2차면 256배). 끝에서야 종결되는 경로는 전부 가린다."""
+    make = _LONG[kind]
+    t_small, t_big = _best_time(make(4000)), _best_time(make(64000))
+    assert t_big < 2.0 and t_big < 64 * t_small + 0.05, (t_small, t_big)
+    if kind.endswith("terminated_at_end"):
+        assert log_text(make(64000)) == "<path>"
+
+
+def test_unconfigured_run_is_silent_but_job_log_keeps_warnings(tmp_path, monkeypatch):
+    """로깅 설정이 없는 실행(루트 핸들러 없음): 실패·폴백 평가 WARNING 이 logging.lastResort(stderr)로 나가지 않는다.
+    잡 폴더 engine.log 에는 WARNING 줄이 그대로 남는다."""
+    root = logging.getLogger()
+    hits: list[logging.LogRecord] = []
+
+    class _Probe(logging.Handler):
+        def emit(self, record):
+            hits.append(record)
+
+    monkeypatch.setattr(logging, "lastResort", _Probe(logging.WARNING))
+    saved = root.handlers[:]
+    for h in saved:  # pytest 캡처 핸들러도 뗀다 = 설정 없는 CLI 실행
+        root.removeHandler(h)
+    try:
+        assert logging.getLogger(LOGGER).getEffectiveLevel() == logging.WARNING
+        svc = _svc(tmp_path, "a")
+        run_calibration(_spec(tmp_path, solver=("flaky_beam", {"fail_rate": 0.3, "seed": 4}), n_eval=20), svc)
+        svc_fb = _svc(tmp_path, "fb")
+        run_calibration(_spec(tmp_path, solver=("fallback_beam", {"fallback_calls": list(range(5))}), n_eval=12), svc_fb)
+    finally:
+        for h in saved:
+            root.addHandler(h)
+    assert hits == []
+    lines = (svc.workdir() / RUN.JOB_LOG_NAME).read_text(encoding="utf-8").splitlines()
+    assert sum(" WARNING " in ln and "status=failed" in ln for ln in lines) == sum(
+        "error" in h["run_status"].values() for h in svc.evals) > 0
+    fb = (svc_fb.workdir() / RUN.JOB_LOG_NAME).read_text(encoding="utf-8")
+    assert "fallback=1" in fb and " WARNING " in fb
