@@ -1,4 +1,4 @@
-schema_version: 1.7 · 상태: 초안(MINOR 1.7 — `window` 탐색·잡음 필드, `runs[].curve_source`, `cases[].output_steps`, `termination` 세부 사유·plastic 2구간, 경고 7종) · 2026-12-01
+schema_version: 1.7 · 상태: 초안(MINOR 1.7 — `window` 탐색·잡음 필드, `runs[].curve_source`·`curve_fetch`, `cases[].output_steps`, `termination` 세부 사유·plastic 2구간, 경고 8종) · 2026-12-02
 
 # 결과 스키마 계약
 
@@ -178,6 +178,7 @@ MatNexus `elastic` 블록은 온도별 행을 가질 수 있으나 이 SW는 온
 | `window.toe_search_reductions` | (1.7) 탐색 영역 축소 횟수(run 최대, 0 = 1.6과 같은 맞춤). `max_slope`가 아니면 null |
 | `window.noise_ratio` | (1.7) 잡음 백색성 비 R([testspec.md §5.4](testspec.md), run 평균, 계산 못 한 run 제외·전부 없으면 null). > `alignment.noise_ratio_max`(1.5)이면 축약 곡선으로 보고 σ̂를 보정했다는 뜻 |
 | `runs[].curve_source` | (1.7) `original` \| `downsampled` \| null(요청·MatNexus 조회 경로가 표기한 값, api.md §4.5·§4.5.1) |
+| `runs[].curve_fetch` | (1.7) MatNexus run을 받은 경로 `source`(원본 파일, api.md §4.5.2) \| `curve`(`/curve`). inline run은 null |
 | `cases[].output_steps` | (1.7) 그 케이스의 해석 출력 스텝 수 = mo_tend/dt_out 반올림([testspec.md §5.3](testspec.md)). implicit 최대 증분이 이 간격이므로 implicit 스텝 수의 하한 |
 | `window.x_final` | 배럴링 응답이 활성일 때 run별 x_final(아니면 null) |
 | `window.cut_by` | X_u를 정한 규칙: `data_end` \| `failure` \| `user_window` \| `max_nominal_strain` |
@@ -290,11 +291,11 @@ MatNexus `elastic` 블록은 온도별 행을 가질 수 있으나 이 SW는 온
 | 필드 | 정의 |
 | --- | --- |
 | `per_stage.<stage>.reason_detail` | `reason = converged`면 최적화기 `StopSignal.detail`(lsq 1.1.0: `small_steps` \| `radius_collapsed` \| `zero_gradient` \| `all_at_bounds` \| `no_trial_point` \| `zero_objective` \| `no_variables` \| `max_iter`, 확장 가능 문자열), 그 밖에는 `reason`과 같은 값 |
-| `per_stage.<stage>.optimizer_stats` | `Optimizer.diagnostics()` 그대로(없으면 `{}`). lsq 1.1.0: `{iterations, retries, frozen_columns, scalar_fallbacks, rejected_trials, final_radius, degraded}` |
+| `per_stage.<stage>.optimizer_stats` | `Optimizer.diagnostics()` 그대로(없으면 `{}`). lsq 1.1.0: `{iterations, retries, frozen_columns, scalar_fallbacks, rejected_trials, fallback_center_iterations, final_radius, degraded}`(plugins.md §4.1. `fallback_center_iterations` = 중심점이 폴백 평가였던 반복 수) |
 | `per_stage.<stage>.evaluations_failed`, `evaluations_penalized`, `evaluations_fallback` | 그 단계의 곡선 없는 평가 수, 벌점 평가 수, explicit 폴백을 쓴 평가 수 |
 | `per_stage.<stage>.best_objective_sq` | 단계 최적점의 선택 목적 Φ = ‖r‖²([testspec.md §8](testspec.md)). `J`와 다른 값이다(J는 노름의 합, 보고용) |
 | `per_stage.plastic.phases` | plastic 2구간([testspec.md §8.7](testspec.md))일 때만: `[{index: 1\|2, fixed_params: ["a.eps0", ...], evaluations, reason, reason_detail, best_eval_index}]`. 단일 구간이면 키 없음 |
-| `per_stage.joint.reserved_evaluations` | joint 예약 평가 수(하한 n_it·(d_j + 1) 적용 뒤, [testspec.md §8.2](testspec.md)) |
+| `per_stage.joint.reserved_evaluations` | joint 예약 평가 수(하한 n_it·(d_j + 1)과 plastic 시작 시 클램프를 적용한 값, [testspec.md §8.2](testspec.md). `max_evaluations` 명시값이면 그 값) |
 | `budget_recommended` | 권장 최소 예산 N_rec(testspec.md §8.2). `evaluations` 상한보다 크면 경고 `BUDGET_BELOW_RECOMMENDED` |
 
 ### 4.9 `roundtrip` — 솔버 중립 테이블 왕복 검사
@@ -341,7 +342,8 @@ Verifier 기능을 결과 확정 단계에서 자동 실행: 슬롯별 `card_blo
 | `ALIGN_TOE_SEARCH_REDUCED` | `max_slope` 맞춤 구간에 꺾임이 있어 탐색 영역을 줄여 다시 맞춤(탄성 구간이 짧은 재료·대변형 — 이 결과의 E는 판정 기준 밖). `test_key`·`run_id`, context `{reductions, search_ratio}` | [testspec.md §5.2](testspec.md) |
 | `ALIGN_TOE_FIT_NONLINEAR` | 축소를 끝까지 해도 맞춤 구간이 직선이 아님(k₀·x₀·탄성 구간 경계 신뢰 불가). `test_key`·`run_id`, context `{rho}` | 같음 |
 | `CURVE_NOISE_NOT_WHITE` | 잡음 백색성 비 R > `alignment.noise_ratio_max`(축약·재표본 곡선 의심, σ̂를 R로 보정). `test_key`·`run_id`, context `{noise_ratio}` | testspec.md §5.4 |
-| `CURVE_DOWNSAMPLED_INPUT` | 입력이 `curve_source = downsampled`(MatNexus `/curve` 상한 점 수 또는 요청 표기). 원본 제출 권고 | testspec.md §5.4, api.md §4.5 |
+| `CURVE_DOWNSAMPLED_INPUT` | 입력이 `curve_source = downsampled`(MatNexus `/curve` 응답 `row_count` > `matnexus.curve_max_points`인데 원본을 받지 않음·못 받음, 또는 요청 표기). 원본 제출 권고 | testspec.md §5.4, api.md §4.5·§4.5.1 |
+| `SOURCE_FETCH_FALLBACK` | (2026-12-02) `source_fetch = auto`에서 MatNexus 원본을 읽지 못해 `/curve` 축약 곡선으로 대체함. `run_id`, context `{reason}`(`SOURCE_NOT_AVAILABLE` \| `SOURCE_FORMAT_UNSUPPORTED` \| `SOURCE_FORMAT_MISMATCH` \| `SOURCE_TOO_LARGE`). 잡 생성 응답 `warnings`에도 같은 경고 | api.md §4.5.2, testspec.md §5.5 |
 | `OUTPUT_INTERVAL_CAPPED` | 해석 출력 스텝 수가 `alignment.output_max_steps`에 걸려 간격을 늘림. `test_key`, context `{steps_requested, steps_applied}` | testspec.md §5.3 |
 | `BUDGET_BELOW_RECOMMENDED` | `max_evaluations` < 권장 최소 N_rec(단계별 3반복). context `{max_evaluations, recommended, d_elastic, d_plastic, d_joint}` | testspec.md §8.2 |
 | `OPTIMIZER_STOP_DEGRADED` | 단계가 `converged`로 끝났지만 오염된 평가(벌점·폴백)로 열 고정·스칼라 전환·시험점 거절이 있었음. context `{stage, reason_detail, frozen_columns, scalar_fallbacks, rejected_trials}` | testspec.md §8.8 |
@@ -547,3 +549,4 @@ LS-DYNA 카드(.k)는 `card_blocks`에서 파생한 2차 산출물이다(artifac
 | 1.5 → 1.6 | 2026-11-30 | TestSummary `window.x_toe_window_m`(§4.1, `max_slope` 창 폭), `window.x_toe_fit_hi`의 run 평균 명시, 경고 `ALIGN_TOE_WINDOW_CAPPED`(§4.10). 필드 의미 불변. 정렬 1단계 순서·`max_slope` 창·s_ref 개정(testspec.md 1.6)으로 같은 요청의 결과 수치가 바뀔 수 있다(굽힘은 C가 있을 때와 `mat024_table` 정칙화) — 「같은 input_hash → 같은 결과」는 1.6의 `config_hash`가 1.5와 달라 유지된다 |
 | 1.6 → 1.7 | 2026-12-01 | TestSummary `window.x_toe_search_hi`·`toe_search_reductions`·`noise_ratio`, `runs[].curve_source`, `cases[].output_steps`(§4.1), `termination.per_stage.*`의 `reason_detail`·`optimizer_stats`·`evaluations_failed/penalized/fallback`·`best_objective_sq`, `per_stage.plastic.phases`, `per_stage.joint.reserved_evaluations`, `budget_recommended`(§4.8 — `reason` 값 집합 불변), 경고 `ALIGN_TOE_SEARCH_REDUCED`·`ALIGN_TOE_FIT_NONLINEAR`·`CURVE_NOISE_NOT_WHITE`·`CURVE_DOWNSAMPLED_INPUT`·`OUTPUT_INTERVAL_CAPPED`·`BUDGET_BELOW_RECOMMENDED`·`OPTIMIZER_STOP_DEGRADED`(§4.10), `traceability.plugins.optimizer.lsq` 값 `1.1.0`. 필드 의미 불변. 출력 간격·`lsq` 1.1.0·선택 목적 Φ(testspec.md·plugins.md 1.7)로 같은 요청의 결과 수치가 1.6과 달라진다 |
 | 1.6 → 1.7 | 2026-12-01 | (조정 반영) §4.11 예시 `plugins.optimizer.lsq` 값 `1.1.0` |
+| 1.6 → 1.7 | 2026-12-02 | (Verifier 검토·사용자 결정 반영) `runs[].curve_fetch`(§4.1), `optimizer_stats`에 `fallback_center_iterations`·`reserved_evaluations` 정의에 클램프(§4.8), 경고 `SOURCE_FETCH_FALLBACK`·`CURVE_DOWNSAMPLED_INPUT` 조건 `row_count` 기준(§4.10). 수치 변경 요인 정정: 출력 간격(압축)·`lsq` 1.1.0·선택 목적 Φ에 더해 joint 예산 하한(하한 > 20% 예약인 구성)·plastic 2구간(모드 B)·MatNexus 원본 조회(`/curve` 축약 run의 입력 데이터)도 결과를 바꾼다. 폴리머형 압축의 「1.6과 같음」은 시험측 정렬(k₀·x₀·w)에 한정 |

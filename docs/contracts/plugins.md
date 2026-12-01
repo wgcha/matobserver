@@ -1,4 +1,4 @@
-schema_version: 1.7 · 상태: 초안(MINOR 1.7 — `lsq` 1.1.0 강건화·`StopSignal.detail`·`Optimizer.diagnostics()`, `components.fallback_used`, `MaterialCapabilities.plastic_phase1_fixed`, 라이선스 대기 분류, `specimen_meta.curve_source`) · 2026-12-01
+schema_version: 1.7 · 상태: 초안(MINOR 1.7 — `lsq` 1.1.0 강건화·`StopSignal.detail`·`Optimizer.diagnostics()`, `components.fallback_used`, `MaterialCapabilities.plastic_phase1_fixed`, 라이선스 대기 분류, `specimen_meta.curve_source`·`curve_fetch`) · 2026-12-02
 
 # 플러그인 계약
 
@@ -384,7 +384,7 @@ class SolverAdapter(Protocol):
 
 - `materials`는 슬롯 이름 → `NeutralMaterial`. 키워드 작성(*PART, *SECTION, *MAT, *DEFINE_CURVE)은 어댑터 책임. `NeutralMaterial.extensions`에 지원하지 않는 키가 있으면 `IncompatibleMaterial` 예외.
 - `run`: 사내 배치 실행을 `solver.lsdyna.batch_command`(설정, 인자 템플릿 리스트)로 감싸 호출. (1.4) `solver.lsdyna.batch_env`(맵, 기본 `{"MO_NCPU": "{ncpu}"}`): 배치 스크립트 자식 프로세스 환경변수에 더한다(부모 환경 상속 + 덮어쓰기). 값의 `{ncpu}`·`{main}`·`{script}`·`{workdir}`는 `batch_command`와 같은 규칙으로 치환 — 사내 MPP 배치가 코어 수 등을 환경변수로 받는 경우. Windows .bat 예: `batch_command: ["cmd", "/c", "{script}", "i={main}"]`(LS-DYNA 인자 문법 `i=`). 라이선스 오류는 `solver.license_retry.interval_s` 간격으로 `max_wait_s`까지 재시도. 시간 초과는 강제 종료 후 `TIMEOUT`. implicit 비정상 종료이고 `case.analysis_fallback == "explicit"`이면 같은 작업 폴더 하위 `explicit/`에서 자동 재실행하고 `fallback_used=True`.
-- (1.7) **라이선스 대기 분류**([testspec.md §8.8](testspec.md)): 실행 시간 초과로 강제 종료한 시도에서 (a) 로그(messag·d3hsp·표준 출력)에 `solver.lsdyna.license_wait_patterns`(정규식 목록) 중 하나가 있고 (b) 결과 출력(binout 시간 단계)이 한 건도 없으면 `TIMEOUT`으로 돌려주지 않는다. 그 시도의 경과 시간을 라이선스 대기 누적에 더하고 `license_waits`를 1 올린 뒤 `solver.license_retry` 규칙으로 재시도하며, 누적이 `max_wait_s`를 넘으면 `LICENSE_TIMEOUT`. 패턴 목록이 비면(기본) 분류하지 않는다(1.6 동작). LS-DYNA가 라이선스를 오류 없이 대기열에서 기다리는 설정인지와 그때의 문구는 G3-16에서 확인한다. `RunStatus.termination_message`에는 분류 근거 문구를 남긴다. 대리모델 솔버는 해당 없음.
+- (1.7) **라이선스 대기 분류**([testspec.md §8.8](testspec.md)): 실행 시간 초과로 강제 종료한 시도에서 (a) 로그(messag·d3hsp·표준 출력)에 `solver.lsdyna.license_wait_patterns`(정규식 목록) 중 하나가 있고 (b) 결과 출력(binout 시간 단계)이 한 건도 없고 (c) 로그에 `solver.lsdyna.license_acquired_patterns`(라이선스 획득 문구, 정규식 목록) 중 어느 것도 없으면 `TIMEOUT`으로 돌려주지 않는다((c): 대기 문구 뒤에 라이선스를 받고 첫 출력 전에 멈춘 계산을 대기로 오분류하지 않기 위함). 그 시도의 경과 시간을 라이선스 대기 누적에 더하고 `license_waits`를 1 올린 뒤 `solver.license_retry` 규칙으로 재시도하며, 누적이 `max_wait_s`를 넘으면 `LICENSE_TIMEOUT`. 패턴 목록이 비면(기본) 분류하지 않는다(1.6 동작). LS-DYNA가 라이선스를 오류 없이 대기열에서 기다리는 설정인지와 그때의 문구는 G3-16에서 확인한다. `RunStatus.termination_message`에는 분류 근거 문구를 남긴다. 대리모델 솔버는 해당 없음.
 - `extract`는 `NORMAL`이 아니어도 부분 곡선을 돌려줄 수 있다(범위 부족 페널티 계산용). 곡선이 없으면 빈 배열.
 - `cleanup`: 작업 폴더 **내부에서만** 삭제. 엔진이 위 매핑표대로 keep을 고른다.
 - `CancelToken`: `is_set() -> bool` 하나. 어댑터는 `solver.poll_interval_s` 간격으로 확인해 프로세스를 종료하고 `CANCELLED`.
@@ -634,6 +634,9 @@ class RunRecord:                     # MatNexus run 또는 inline run을 Backend
     #       fetched_hash 계산에는 넣지 않는다(1.3 해시 불변)
     # (1.7) "curve_source"("original"|"downsampled"|None): 곡선 표본의 원천(api.md §4.5·§4.5.1, testspec.md §5.4).
     #       경고·결과 기록 전용이며 수치 규칙에 쓰이지 않는다. fetched_hash에 넣지 않는다
+    # (1.7, 2026-12-02) "curve_fetch"("source"|"curve", inline은 키 없음): MatNexus에서 받은 경로(api.md §4.5.2),
+    #       "source_fallback"({"reason": 오류 코드}, 대체가 없으면 키 없음): `auto`에서 원본을 못 읽고 /curve로 대체한 사유.
+    #       둘 다 경고·결과 기록 전용, fetched_hash 밖. /source로 받은 run의 channels는 원본 행 그대로(SI, testspec.md §5.5)
 
 @dataclass(frozen=True)
 class TestData:                      # TestSpec.map_run 결과
@@ -765,7 +768,7 @@ class RateInfo:
 | S16 | (1.4) `nodout_radial_max`: `evaluate_at = final_x` 응답은 `curves[response_key]`(x 단조, y > 0), 아니면 `scalars`. 직경 = 2·max r(현재 좌표) | `surrogate_compression`: 해석식과 ≤1e-9 / `lsdyna`: 기준 binout 픽스처 |
 | S17 | (1.4) `material_families`: `j2_plasticity` 외 family의 NeutralMaterial → `IncompatibleMaterial` | 통과 |
 | S18 | (1.4) 대칭 배율 출처: `specimen_mesh.symmetry = none`(stp)이면 매니페스트 quarter여도 배율 1, `field_percentile`(체적 가중 p90)이 기준 d3plot 픽스처 값과 일치(축대칭 요소 체적 2π·r_c·면적) | 통과 / ≤1e-9 |
-| S19 | (1.7, `lsdyna`) 라이선스 대기 분류: 가짜 배치 스크립트가 대기 문구만 쓰고 시간 초과까지 머무는 픽스처 — `license_wait_patterns`에 그 문구가 있으면 재시도 후 누적 초과 시 `LICENSE_TIMEOUT`·`license_waits ≥ 1`(`TIMEOUT` 아님), 패턴이 비었거나 binout 출력이 1건이라도 있으면 `TIMEOUT`(1.6 동작) | 통과 |
+| S19 | (1.7, `lsdyna`) 라이선스 대기 분류: 가짜 배치 스크립트가 대기 문구만 쓰고 시간 초과까지 머무는 픽스처 — `license_wait_patterns`에 그 문구가 있으면 재시도 후 누적 초과 시 `LICENSE_TIMEOUT`·`license_waits ≥ 1`(`TIMEOUT` 아님), 패턴이 비었거나 binout 출력이 1건이라도 있거나 대기 문구 뒤에 `license_acquired_patterns` 문구가 있으면 `TIMEOUT`(1.6 동작) | 통과 |
 
 ### 5.3 MaterialModel
 
@@ -881,3 +884,4 @@ class RateInfo:
 | 1.6 → 1.7 | 2026-12-01 | §4.1 `StopSignal.detail`(기본 ""), 선택 메서드 `Optimizer.diagnostics()`, `EvalOutcome.components["fallback_used"]`, 선택 목적 Φ 주, **`lsq` 1.1.0**(차분 간격 물리 하한 `fd_step_min_phys_rel` 0.01·`fd_step_max_unit` 0.25, 벌점·폴백 스텐실 격리·반대 방향 재평가·열 고정·스칼라 전환, `fallback_key`, 종료 세부 사유·`degraded`), 계약 O10–O13 |
 | 1.6 → 1.7 | 2026-12-01 | §4.2 라이선스 대기 분류(`solver.lsdyna.license_wait_patterns`, 계약 S19), §4.3 `MaterialCapabilities.plastic_phase1_fixed`(기본 `()`, 계약 M13), §4.5 `RunRecord.specimen_meta.curve_source`, P-15·P-16. 기존 필드 의미 불변, 새 필드는 기본값이 1.6 동작 |
 | 1.6 → 1.7 | 2026-12-01 | (조정 반영) §4.1 `components["fallback_used"]`는 0/1·최적화기 전달 전용(결과·이력 스키마에 싣지 않음) 명시. `lsq` 오염 판정을 「폴백이면 오염」에서 **「폴백 여부가 중심점과 다르면 오염」**으로 확정(implicit이 항상 실패하는 덱에서 매 반복 스칼라 모드로 도는 문제 해소), 시험점 예외(폴백 중심 → implicit 시험점 채택 가능), `diagnostics().fallback_center_iterations`, 계약 O12 전부 폴백·혼합 항목. 폴백이 없는 응답에서는 ask 수열이 바뀌지 않는다 — `lsq` 1.1.0이 릴리스 태그 전이므로 1.1.0 정의에 포함한다(태그 뒤라면 1.2.0) |
+| 1.6 → 1.7 | 2026-12-02 | (Verifier 검토 반영) §4.2 라이선스 대기 분류 조건 (c) `solver.lsdyna.license_acquired_patterns`(획득 문구가 있으면 대기 아님, 계약 S19 확장), §4.5 `RunRecord.specimen_meta`의 `curve_fetch`·`source_fallback`(MatNexus `/source` 직접 조회, api.md §4.5.2 — 기록 전용) |
