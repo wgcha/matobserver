@@ -86,7 +86,7 @@ schema_version: 1.7 · 상태: 초안(MINOR 1.7 — `window` 탐색·잡음 필�
 
 | 블록 | 키 | 단위 | 1차 | MatNexus 대응 |
 | --- | --- | --- | --- | --- |
-| `elastic` | `youngs_modulus` | Pa | 예 | `Need("elastic", values=("youngs_modulus", ...))` (`matcore/export/dyna.py` *MAT_001/*MAT_024) |
+| `elastic` | `youngs_modulus` | Pa | 예 | `Need("elastic", values=("youngs_modulus", ...))` (MatNexus 카드 내보내기 *MAT_001/*MAT_024) |
 | | `poisson_ratio` | 1 | 예(입력 기록) | 같음 |
 | | `density` | kg/m³ | 예(입력 기록, 없으면 기본값+경고) | 같음(dyna 렌더러는 RO 필수) |
 | `table` | 행 `{plastic_strain, true_stress}` | 1, Pa | 탄소성 슬롯 | `deck.pairs("table", "plastic_strain", "true_stress")` |

@@ -107,7 +107,7 @@ class CancelToken(Protocol):         # 취소 신호 (Backend 워커가 구현, 
 # MeshResult / JigResult / GeometrySpec 은 §4.4, RunRecord / TestData 는 §4.5.
 ```
 
-`to_card_blocks()` 출력(MatNexus `matcore/export/dyna.py`·export-profile의 `Need(block, values)` 어휘와 동일 키):
+`to_card_blocks()` 출력(MatNexus 카드 내보내기·export-profile의 `Need(block, values)` 어휘와 동일 키):
 
 ```json
 {
