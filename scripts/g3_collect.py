@@ -834,8 +834,9 @@ def _outside_placeholders(s: str) -> str:
     return _PH_SPAN.sub(" ", s)
 
 
-#: 짧은(2자 이하) 한글 호스트·도메인 마디는 앞이 한글이 아닐 때만 이름으로 본다(뒤에 조사가 붙은 `제타의`는 가린다)
-_SHORT_NON_ASCII_LABELS = ("host", "domain")
+#: 짧은(2자 이하) 한글 호스트·도메인 마디·서버 이름은 앞이 한글이 아닐 때만 이름으로 본다(뒤에 조사가 붙은 `제타의`는
+#: 가린다). 사용자명·`--mask` 단어는 한글이면 길이와 무관하게 부분 문자열
+_SHORT_NON_ASCII_LABELS = ("host", "domain", DERIVED)
 _HANGUL_BEFORE = r"(?<![가-힣])"
 
 
@@ -843,10 +844,10 @@ class Masker:
     """자유 텍스트에서 경로·주소·식별 문자열·토큰을 가린다.
 
     `sensitive`: `collect_sensitive()`가 모은 (라벨, 값). 식별 문자열(사용자·호스트·도메인·`--mask`)은 길이와 무관하게
-    전부 치환한다(대소문자 무시, 한글 포함; 2자 이하 ASCII 는 영숫자 낱말 경계에서만, 2자 이하 한글 호스트·도메인 마디는
-    앞이 한글이 아닐 때만). 조각(`redacted`)은 5자 이상이면 부분 문자열로, 3–4자(와 2자 서버·노드 이름)는 낱말 단위로
-    치환한다. 이 도구의 자리표시(`<redacted>` 등) 안은 치환하지 않는다. `repo`: 이 폴더 아래의 실제 파일을 가리키는 경로만
-    상대 경로로 남긴다.
+    전부 치환한다(대소문자 무시, 한글 포함). 조각(`redacted`)은 5자 이상이면 부분 문자열로, 3–4자는 낱말 단위(밑줄·하이픈
+    포함)로 치환한다. 2자 이하 값은 라벨과 무관하게 ASCII 면 영숫자 낱말 경계에서만, 한글 호스트·도메인 마디·서버 이름은
+    앞이 한글이 아닐 때만. 이 도구의 자리표시(`<redacted>` 등) 안은 치환하지 않는다. `repo`: 이 폴더 아래의 실제 파일을
+    가리키는 경로만 상대 경로로 남긴다.
     """
 
     def __init__(self, sensitive: Iterable[tuple[str, str]] = (), repo: Path | None = REPO) -> None:
@@ -856,7 +857,7 @@ class Masker:
         norm = {(label, normalize_text(v).strip()) for label, v in self.sensitive}  # 텍스트와 같은 정규화
         for label, v in sorted((t for t in norm if t[1]), key=lambda t: (-len(t[1]), t[1], t[0])):
             pat = re.escape(v)
-            if label != DERIVED and len(v) <= 2 and v.isascii():
+            if len(v) <= 2 and v.isascii():
                 pat = rf"(?<![0-9A-Za-z]){pat}(?![0-9A-Za-z])"  # 밑줄·하이픈에 붙은 것도 치환한다
             elif label in _SHORT_NON_ASCII_LABELS and len(v) <= 2:
                 pat = _HANGUL_BEFORE + pat
@@ -1057,15 +1058,14 @@ def _leaks_in(s: str, sensitive: Sequence[tuple[str, str]], strict: bool) -> lis
             vl = normalize_text(v).casefold().strip()
             if not vl:
                 continue
-            if label != DERIVED:
-                if len(vl) <= 2 and vl.isascii():
-                    hit = vl in re.split(r"[^0-9a-z]+", bare)
-                elif len(vl) <= 2 and label in _SHORT_NON_ASCII_LABELS:
-                    hit = bool(re.search(_HANGUL_BEFORE + re.escape(vl), bare))
-                else:
-                    hit = vl in bare
+            if len(vl) <= 2 and vl.isascii():  # Masker \uc640 \uac19\uc740 \uacbd\uacc4
+                hit = vl in re.split(r"[^0-9a-z]+", bare)
+            elif len(vl) <= 2 and label in _SHORT_NON_ASCII_LABELS:
+                hit = bool(re.search(_HANGUL_BEFORE + re.escape(vl), bare))
+            elif label != DERIVED or len(vl) >= 5:
+                hit = vl in bare
             else:
-                hit = vl in bare if len(vl) >= 5 else vl in re.split(r"[^0-9a-z_\uac00-\ud7a3-]+", bare)
+                hit = vl in re.split(r"[^0-9a-z_\uac00-\ud7a3-]+", bare)
             if hit:
                 kinds.append("known_value")
                 break

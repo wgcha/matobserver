@@ -1169,23 +1169,25 @@ def test_collect_sensitive_host_variables_skip_version_filter_and_ports():
 
 #: 2자 마디(두 글자 회사명)·2음절 한글 마디: 도메인 값에서는 최상위 도메인·2단계·일반 접미사만 빼고 넣는다
 SHORT_LABEL_CASES = [
-    ({"USERDNSDOMAIN": "RND.LG.LOCAL"}, ["login LG ok", "site lg, done", "x LG_TEAM y", "(lg) and lg-1"], "lg"),
-    ({"USERDNSDOMAIN": "rnd.제타.kr"}, ["connect 제타 ok", "제타의 서버", "사내 망 제타서버"], "제타"),
-    ({"LSTC_LICENSE_SERVER": "lic7.lg.co.kr"}, ["connect lg refused", "server lg, retry"], "lg"),
+    ({"USERDNSDOMAIN": "RND.LG.LOCAL"}, ["login LG ok", "site lg, done", "x LG_TEAM y", "(lg) and lg-1"], ("lg",)),
+    ({"USERDNSDOMAIN": "rnd.제타.kr"}, ["connect 제타 ok", "제타의 서버", "사내 망 제타서버"], ("제타",)),
+    ({"LSTC_LICENSE_SERVER": "lic7.lg.co.kr"}, ["connect lg refused", "server lg, retry", "lg_x and lg-1"], ("lg",)),
+    ({"LM_LICENSE_FILE": "27000@ab;27000@서버7.제타.kr"}, ["connect ab and ab_x, 제타의 서버7"], ("ab", "제타", "서버7")),
 ]
 
 
-@pytest.mark.parametrize("env, lines, name", SHORT_LABEL_CASES)
-def test_cli_mask_file_two_letter_domain_labels(tmp_path, capsys, monkeypatch, env, lines, name):
+@pytest.mark.parametrize("env, lines, names", SHORT_LABEL_CASES)
+def test_cli_mask_file_two_letter_domain_labels(tmp_path, capsys, monkeypatch, env, lines, names):
     for var in ("USERDNSDOMAIN", "USERDOMAIN") + _LICENSE_VARS:
         monkeypatch.delenv(var, raising=False)
     _set_env(monkeypatch, env)
     rc, text = _mask_file_cli(tmp_path, lines)
     assert rc == 0, capsys.readouterr().out
-    if name.isascii():
-        assert name not in re.split(r"[^0-9a-z]+", text.lower()), text  # 영숫자 낱말 경계에서
-    else:
-        assert not re.search(r"(?<![가-힣])" + name, text), text  # 앞이 한글이 아닌 곳(뒤의 조사 포함)
+    for name in names:
+        if name.isascii():
+            assert name not in re.split(r"[^0-9a-z]+", text.lower()), text  # 영숫자 낱말 경계에서
+        else:
+            assert not re.search(r"(?<![가-힣])" + name, text), text  # 앞이 한글이 아닌 곳(뒤의 조사 포함)
     assert g.LINE_REDACTED not in text, text  # 줄째 가리지 않고 낱말만
     vals = {v.lower() for _l, v in g.default_masker().sensitive}
     assert not vals & {"co", "kr", "local"}  # 2단계·최상위·일반 접미사는 넣지 않는다
