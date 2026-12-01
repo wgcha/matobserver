@@ -26,9 +26,11 @@
   않는다. 폴백 중심은 벌점 없는 implicit 시험점으로 대체할 수 있다(implicit 쪽으로 옮겨 가는 것은 허용).
 * **고정 열이 있는 반복**: 수렴(`converged`) 판정과 작은 단계(`small_steps`) 집계를 하지 않는다(고정 변수는 움직여 보지
   못했으므로). 그 반복이 수렴으로 끝날 상황(단계가 `xtol` 아래·기울기 0·신뢰 반경 붕괴·작은 개선)이면 「정체」로 세고,
-  같은 중심에서 고정 변수만 간격을 반으로 줄여(최소 1/16배) 다시 잰다(다른 열은 재사용). 고정이 `frozen_max_stalls`회
-  연속 풀리지 않으면 사유 `frozen`으로 끝낸다(`StopSignal.reason`은 `exhausted`, 사유 문자열은 `state()["impl"]
-  ["stop_reason"]`). 고정이 풀린 변수의 간격은 반복마다 2배씩 원래 값으로 돌아간다. 잔차 0(J ≤ 1e-28)은 고정과 무관하게 수렴.
+  같은 중심에서 고정 변수만 간격을 반으로 줄여(최소 1/16배) 다시 잰다(다른 열은 재사용; 고정이 풀리면 신뢰 반경·감쇠를
+  초기 수준으로 되돌린다). 고정 열이 없는 반복이 한 번도 끼지 않은 채 정체가 `frozen_max_stalls`회를 넘으면 사유
+  `frozen`으로 끝낸다(`StopSignal.reason`은 `exhausted`, 사유 문자열은 `state()["impl"]["stop_reason"]` — 엔진은 아직
+  종료 사유를 구분하지 않는다). 고정이 풀린 변수의 간격은 반복마다 2배씩 원래 값으로 돌아간다. 잔차 0(J ≤ 1e-28)은 고정과
+  무관하게 수렴.
 * 횟수는 `state()["impl"]["robust"]`에 남는다: `retries`·`frozen_columns`·`frozen_stalls`·`scalar_fallbacks`·
   `rejected_trials`·`fallback_center_iterations`(중심점이 폴백 평가였던 반복 수).
   엔진은 `EvalRecord.outcome()`에서 케이스 `RunStatus.fallback_used`를 `components["fallback_used"]`(0/1)로 싣는다.
