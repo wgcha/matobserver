@@ -242,7 +242,7 @@ class Optimizer(Protocol):
 | 시험점 | 중심이 깨끗하면 오염된 시험점은 중심을 대체하지 못한다(거절로 처리) | — |
 | `StopSignal.detail` | `small_steps`(상대 개선 < `ftol` 또는 스텝 < `xtol` 2회 연속) \| `radius_collapsed`(신뢰 반경 < `xtol` 또는 감쇠 상한 — 시험점 연속 거절) \| `zero_gradient` \| `all_at_bounds` \| `no_trial_point` \| `zero_objective` \| `no_variables` \| `max_iter`(reason `exhausted`) | — |
 | `diagnostics()` | `{iterations, retries, frozen_columns, scalar_fallbacks, rejected_trials, final_radius, degraded}`. `degraded = true`: 종료 사유가 `radius_collapsed`·`no_trial_point`이고 단계 중 `frozen_columns + scalar_fallbacks + rejected_trials > 0`, 또는 마지막 반복의 야코비안에 고정 열이 있었음 | — |
-| 재현성 | 재평가·전환은 평가 결과에만 의존하므로 같은 seed·같은 응답이면 같은 ask 수열(O4·O5 유지). 재평가도 예산 1회 | — |
+| 재현성 | 재평가·전환은 평가 결과에만 의존하므로 같은 seed·같은 응답이면 같은 ask 수열(O4·O5 유지). 재평가도 예산 1회. `StopSignal.detail`·`diagnostics()`는 기록용이며 ask 수열을 바꾸지 않는다(decisions 2026-12-01의 1.1.0 구현에 더하는 부분) | — |
 
 - `bo` 기본 옵션 키: `n_initial`(기본 `max(4, 2·d)`), `acquisition`(`ei`), `kernel`(`matern52`), `xi`(0.01). `lsq` 옵션: `fd_step_rel`(0.01), `max_iter`, `ftol`.
 
