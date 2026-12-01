@@ -1369,3 +1369,37 @@ def test_cli_unexpected_exception_with_unknown_class_name_shows_other(tmp_path, 
     rc = g.main(["--config", str(_fake_cfg_file(tmp_path)), "--out", str(root / "r.json")], out_root=root)
     out = capsys.readouterr().out
     assert rc == 1 and "FAILED: unexpected other during stage 'collect'" in out and "Zetacorp" not in out
+
+
+# ================================================================ 5차 Verifier: 조사 붙은 조각, 배치 인자, 범위 목록, 하이픈 어휘, 속도
+#: B1 재현: 3–4자 서버·노드 조각(ASCII·한글) 뒤에 한글 조사가 붙은 줄
+B1K_ENV = {"LM_LICENSE_FILE": "27000@r750,r760", "CCP_NODES": "cn01 4 hpca 4", "LSTC_LICENSE_SERVER": "27000@제타서버",
+           "ANSYSLI_SERVERS": "2325@서버팜"}
+B1K_LINES = ["r750에 연결 실패", "r750에서 라이선스 대기", "cn01의 메모리", "hpca로 전송", "제타서버의 라이선스",
+             "서버팜에 접속, r760은 대기"]
+B1K_NAMES = ("r750", "r760", "cn01", "hpca", "제타서버", "서버팜")
+
+
+def _clear_host_env(monkeypatch):
+    for var in _LICENSE_VARS + ("CCP_NODES", "CCP_SCHEDULER", "SLURM_NODELIST", "SLURM_JOB_NODELIST", "LSB_HOSTS",
+                                "LSB_MCPU_HOSTS", "MPI_HOSTS", "USERDNSDOMAIN", "USERDOMAIN"):
+        monkeypatch.delenv(var, raising=False)
+
+
+def test_cli_mask_file_names_followed_by_korean_particles(tmp_path, capsys, monkeypatch):
+    """B1: 3–4자 ASCII 조각은 한글을 경계로(조사 허용), 3–4음절 한글 조각은 앞 경계만 — Masker 와 잔류 검사 모두."""
+    _clear_host_env(monkeypatch)
+    _set_env(monkeypatch, B1K_ENV)
+    m = g.default_masker()
+    for ln in B1K_LINES:  # 독립 잔류 검사도 원문을 잡는다
+        assert g.find_leaks([ln], m.sensitive) == [(0, "known_value")], ln
+    rc, text = _mask_file_cli(tmp_path, B1K_LINES)
+    assert rc == 0, capsys.readouterr().out
+    for name in B1K_NAMES:
+        assert name not in text, (name, text)
+    assert text.split("\n")[:-1] == ["<redacted>에 연결 실패", "<redacted>에서 라이선스 대기", "<redacted>의 메모리",
+                                     "<redacted>로 전송", "<redacted>의 라이선스", "<redacted>에 접속, <redacted>은 대기"]
+    # 경계는 그대로: ASCII 낱말·밑줄·하이픈에 붙은 꼴, 앞이 한글인 한글 조각은 이름으로 보지 않는다(오탐 없음)
+    keep = ["xr750 r750x r750_a", "베제타서버 시험"]
+    out, n, left = g.mask_text_checked("\n".join(keep), m)
+    assert out.split("\n") == keep and n == 0 and left == []

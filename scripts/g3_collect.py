@@ -834,18 +834,23 @@ def _outside_placeholders(s: str) -> str:
     return _PH_SPAN.sub(" ", s)
 
 
-#: 짧은(2자 이하) 한글 호스트·도메인 마디·서버 이름은 앞이 한글이 아닐 때만 이름으로 본다(뒤에 조사가 붙은 `제타의`는
-#: 가린다). 사용자명·`--mask` 단어는 한글이면 길이와 무관하게 부분 문자열
+#: 짧은(2자 이하) 한글 호스트·도메인 마디·서버 이름과 3–4자 한글 조각은 앞이 한글이 아닐 때만 이름으로 본다(뒤에 조사가
+#: 붙은 `제타의`·`제타서버의`는 가린다). 사용자명·`--mask` 단어는 한글이면 길이와 무관하게 부분 문자열
 _SHORT_NON_ASCII_LABELS = ("host", "domain", DERIVED)
 _HANGUL_BEFORE = r"(?<![가-힣])"
+#: 3–4자 ASCII 조각의 낱말 경계: ASCII 영숫자·밑줄·하이픈만 낱말 글자로 본다 — 한글은 경계(조사가 붙은 `r750에`·`cn01의`도
+#: 가린다). Masker 와 잔류 검사가 같은 경계를 쓴다
+_ASCII_WORD_BEFORE = r"(?<![0-9A-Za-z_-])"
+_ASCII_WORD_AFTER = r"(?![0-9A-Za-z_-])"
 
 
 class Masker:
     """자유 텍스트에서 경로·주소·식별 문자열·토큰을 가린다.
 
     `sensitive`: `collect_sensitive()`가 모은 (라벨, 값). 식별 문자열(사용자·호스트·도메인·`--mask`)은 길이와 무관하게
-    전부 치환한다(대소문자 무시, 한글 포함). 조각(`redacted`)은 5자 이상이면 부분 문자열로, 3–4자는 낱말 단위(밑줄·하이픈
-    포함)로 치환한다. 2자 이하 값은 라벨과 무관하게 ASCII 면 영숫자 낱말 경계에서만, 한글 호스트·도메인 마디·서버 이름은
+    전부 치환한다(대소문자 무시, 한글 포함). 조각(`redacted`)은 5자 이상이면 부분 문자열로, 3–4자 ASCII 는 낱말 단위(밑줄·
+    하이픈은 낱말 글자, 한글은 경계 — `r750에`의 `r750`도)로, 3–4자 한글 조각은 앞이 한글이 아닐 때만(뒤 조사 허용) 치환한다.
+    2자 이하 값은 라벨과 무관하게 ASCII 면 영숫자 낱말 경계에서만, 한글 호스트·도메인 마디·서버 이름은
     앞이 한글이 아닐 때만. 이 도구의 자리표시(`<redacted>` 등) 안은 치환하지 않는다. `repo`: 이 폴더 아래의 실제 파일을
     가리키는 경로만 상대 경로로 남긴다.
     """
@@ -861,8 +866,8 @@ class Masker:
                 pat = rf"(?<![0-9A-Za-z]){pat}(?![0-9A-Za-z])"  # 밑줄·하이픈에 붙은 것도 치환한다
             elif label in _SHORT_NON_ASCII_LABELS and len(v) <= 2:
                 pat = _HANGUL_BEFORE + pat
-            elif label == DERIVED and len(v) < 5:
-                pat = rf"(?<![0-9A-Za-z_\uac00-\ud7a3-]){pat}(?![0-9A-Za-z_\uac00-\ud7a3-])"
+            elif label == DERIVED and len(v) < 5:  # ASCII \ub294 \ub0b1\ub9d0 \ub2e8\uc704(\ud55c\uae00 \uc870\uc0ac \ud5c8\uc6a9), \ud55c\uae00\uc774 \ub4e0 \uc870\uac01\uc740 \uc55e \uacbd\uacc4\ub9cc
+                pat = _ASCII_WORD_BEFORE + pat + _ASCII_WORD_AFTER if v.isascii() else _HANGUL_BEFORE + pat
             self._values.append((re.compile(pat, re.IGNORECASE), f"<{label}>"))
 
     # ---- 경로 ----
@@ -1064,8 +1069,10 @@ def _leaks_in(s: str, sensitive: Sequence[tuple[str, str]], strict: bool) -> lis
                 hit = bool(re.search(_HANGUL_BEFORE + re.escape(vl), bare))
             elif label != DERIVED or len(vl) >= 5:
                 hit = vl in bare
+            elif vl.isascii():  # Masker \uc640 \uac19\uc740 \uacbd\uacc4: ASCII \uc601\uc22b\uc790\u00b7\ubc11\uc904\u00b7\ud558\uc774\ud508\ub9cc \ub0b1\ub9d0 \uae00\uc790(\ud55c\uae00 \uc870\uc0ac\ub294 \uacbd\uacc4)
+                hit = vl in re.split(r"[^0-9a-z_-]+", bare)
             else:
-                hit = vl in re.split(r"[^0-9a-z_\uac00-\ud7a3-]+", bare)
+                hit = bool(re.search(_HANGUL_BEFORE + re.escape(vl), bare))
             if hit:
                 kinds.append("known_value")
                 break
