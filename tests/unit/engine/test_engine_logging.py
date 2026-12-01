@@ -102,9 +102,9 @@ def test_stage_and_eval_log_content(tmp_path, caplog):
                        r"best_J=(\S+)", m)
         if mt:
             stage_evals[mt.group(1)] = int(mt.group(4))
-            # 최적화기가 멈췄으면(reason=converged) 그 내부 사유, 엔진이 끝냈으면 none
+            # 최적화기가 멈췄으면 그 내부 사유(예산·정체와 겹쳐 reason 이 엔진 사유여도), 멈추지 않았으면 none
             assert (mt.group(3) in ("converged", "max_iter", "frozen") if mt.group(2) == "converged"
-                    else mt.group(3) == "none"), m
+                    else mt.group(3) in ("none", "converged", "max_iter", "frozen")), m
     hist_stages = [h["stage"] for h in svc.evals]
     for st, n in stage_evals.items():
         assert n == hist_stages.count(st)
@@ -138,8 +138,8 @@ def _stage_ends(caplog) -> dict[str, tuple[str, str]]:
 
 
 def test_stage_end_logs_optimizer_stop_reason(tmp_path, caplog):
-    """`stage end` 줄(계약 1.7 로그 키): `reason=` 엔진 사유(결과 JSON per_stage.reason 과 같은 값), `opt_stop=` 최적화기
-    내부 종료 사유 — 최적화기가 스스로 멈췄으면 그 사유(lsq: converged·max_iter·frozen), 엔진이 끝냈으면 none."""
+    """`stage end` 줄(계약 1.7 로그 키): `reason=` 단계 종료 사유(결과 JSON per_stage.reason 과 같은 값), `opt_stop=` 최적화기
+    내부 종료 사유 — 최적화기가 스스로 멈췄으면 그 사유(lsq: converged·max_iter·frozen), 멈추지 않았으면 none."""
     import dataclasses
 
     spec = dataclasses.replace(_spec(tmp_path, n_eval=60), elastic_optimizer=("lsq", {"max_iter": 2}))
@@ -149,31 +149,37 @@ def test_stage_end_logs_optimizer_stop_reason(tmp_path, caplog):
     ends = _stage_ends(caplog)
     assert ends["elastic"] == ("converged", "max_iter"), ends  # max_iter 2 → lsq 스스로 끝냄, 엔진 사유는 converged
     for st, (reason, stop) in ends.items():
-        assert stop in ("converged", "max_iter", "frozen") if reason == "converged" else stop == "none", (st, ends)
-    assert any(reason != "converged" for reason, _ in ends.values()), ends  # 엔진이 끝낸 단계도 하나 이상 확인
+        assert stop in ("converged", "max_iter", "frozen") if reason == "converged" else stop != "-", (st, ends)
+    assert ("budget", "none") in ends.values(), ends  # 엔진이 끝낸 단계(최적화기는 멈추지 않음)도 하나 이상 확인
     per = res["metadata"]["termination"]["per_stage"]
     assert per["elastic"]["reason"] == "converged" and "opt_stop" not in per["elastic"]
     assert {st: per[st]["reason"] for st in ends} == {st: r for st, (r, _) in ends.items()}
 
 
-def test_optimizer_stop_on_last_budget_evaluation_is_converged(tmp_path, caplog):
-    """lsq 수렴과 단계 예산 소진이 같은 평가에서 겹치면 lsq 정지를 먼저 판정한다: `reason=converged opt_stop=converged`,
-    결과 per_stage.reason 도 converged(수정 전: 예산 검사가 먼저라 budget/none)."""
+def test_optimizer_stop_on_last_budget_evaluation_keeps_budget_reason(tmp_path, caplog):
+    """겹침: 예산 17 → 탄성 상한 ceil(0.3·17) = 6, 탄성 lsq 가 바로 6번째 평가에서 converged. 결과 per_stage.reason 은 main
+    (07dede4)·계약 1.7과 같이 엔진 사유 budget, 로그는 `reason=budget opt_stop=converged`(lsq 사유는 로그에만)."""
     import dataclasses
 
     spec = dataclasses.replace(_spec(tmp_path, n_eval=60), elastic_optimizer=("lsq", {}))
     with caplog.at_level(logging.INFO, logger=LOGGER):
         res = run_calibration(spec, _svc(tmp_path, "free"))
     assert _stage_ends(caplog)["elastic"] == ("converged", "converged")
-    m = res["metadata"]["termination"]["per_stage"]["elastic"]["evaluations"]  # 예산이 넉넉할 때 lsq 가 쓰는 평가 수
-    n_eval = next(n for n in range(2, 1000) if math.ceil(0.3 * n) == m)  # elastic 상한 ceil(0.3·N) = m
+    assert res["metadata"]["termination"]["per_stage"]["elastic"]["evaluations"] == 6  # 예산이 넉넉할 때 lsq 평가 수
     caplog.clear()
-    spec = dataclasses.replace(_spec(tmp_path, n_eval=n_eval), elastic_optimizer=("lsq", {}))
+    spec = dataclasses.replace(_spec(tmp_path, n_eval=17), elastic_optimizer=("lsq", {}))
     with caplog.at_level(logging.INFO, logger=LOGGER):
         res = run_calibration(spec, _svc(tmp_path, "tight"))
-    per = res["metadata"]["termination"]["per_stage"]["elastic"]
-    assert per["evaluations"] == m and per["reason"] == "converged"
-    assert _stage_ends(caplog)["elastic"] == ("converged", "converged")
+    term = res["metadata"]["termination"]
+    # main(07dede4, lsq 1.0.0)으로 같은 요청을 돌린 termination(wall_time_s 빼고 e_by_stage 까지 같음)
+    assert term["per_stage"] == {
+        "elastic": {"reason": "budget", "evaluations": 6, "best_eval_index": 2},
+        "plastic": {"reason": "budget", "evaluations": 7, "best_eval_index": 6},
+        "joint": {"reason": "budget", "evaluations": 4, "best_eval_index": 13, "accepted": True}}
+    assert (term["reason"], term["evaluations"], term["evaluations_failed"], term["final_stage"]) == ("budget", 17, 0, "joint")
+    ends = _stage_ends(caplog)
+    assert ends["elastic"] == ("budget", "converged")
+    assert {st: r for st, (r, _) in ends.items()} == {st: v["reason"] for st, v in term["per_stage"].items()}
 
 
 class _StubOpt:
@@ -201,14 +207,15 @@ class _StubOpt:
 
 
 @pytest.mark.parametrize("stop_after, cap, expect", [
-    (4, 4, ("converged", "frozen", 4)),  # 최적화기 정지 = 예산 소진 평가 → 최적화기 우선
-    (11, 100, ("converged", "frozen", 11)),  # 최적화기 정지 = 정체 판정 평가(창 5·(1+1) = 10, 11번째) → 최적화기 우선
+    (4, 4, ("budget", "frozen", 4)),  # 최적화기 정지 = 예산 소진 평가 → 사유는 budget(1.6), 로그 opt_stop 은 최적화기 사유
+    (11, 100, ("stagnation", "frozen", 11)),  # 최적화기 정지 = 정체 판정 평가(창 5·(1+1) = 10, 11번째) → stagnation
     (10, 4, ("budget", "none", 4)),
     (100, 100, ("stagnation", "none", 11)),
     (3, 100, ("converged", "frozen", 3)),
 ])
-def test_run_stage_checks_optimizer_stop_before_engine_reasons(caplog, stop_after, cap, expect):
-    """run_stage 판정 순서: 최적화기 정지 → 정체 → 예산 → 시간. 엔진이 끝낸 단계의 opt_stop 은 none."""
+def test_run_stage_reason_order_and_opt_stop(caplog, stop_after, cap, expect):
+    """run_stage 판정 순서는 1.6 그대로(예산 → 시간 → 최적화기 정지, 정체는 평가 직후). opt_stop 은 최적화기가 멈췄으면
+    그 사유(겹침 포함), 아니면 none."""
     import time
     from types import SimpleNamespace
 

@@ -31,7 +31,7 @@
   초기 수준으로 되돌린다). 고정 열이 없는 반복이 한 번도 끼지 않은 채 정체가 `frozen_max_stalls`회를 넘으면 사유
   `frozen`으로 끝낸다(`StopSignal.reason`은 `exhausted`, 사유 문자열은 `stop_detail()`·`state()["impl"]["stop_reason"]` —
   엔진은 이 내부 사유를 잡 로그의 `stage end` 줄(`opt_stop=`)에만 남기고, 결과 JSON `per_stage.reason`은 계약 1.6대로
-  `converged`다).
+  `converged`다 — 예산·정체 판정과 같은 평가에서 겹치면 엔진 사유).
   고정이 풀린 변수의 간격은 반복마다 2배씩 원래 값으로 돌아간다. 잔차 0(J ≤ 1e-28)은 고정과 무관하게 수렴.
 * 횟수는 `state()["impl"]["robust"]`에 남는다: `retries`·`frozen_columns`·`frozen_stalls`·`scalar_fallbacks`·
   `rejected_trials`(벌점 시험점만 나와 채택하지 못한 횟수).

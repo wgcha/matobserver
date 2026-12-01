@@ -183,6 +183,14 @@ def _opt_stop_detail(opt: Any) -> str:
         return "-"
 
 
+def _opt_stopped(opt: Any) -> bool:
+    """최적화기가 정지 신호를 내고 있는가(로그 전용 — 실패하면 False)."""
+    try:
+        return bool(opt.suggest_stop().stop)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def run_stage(stage: str, space: ParamSpace, opt_spec: tuple[str, Mapping[str, Any]], base_theta: dict[str, float],
               cap: int, ev: Evaluator, services: Any, spec: CalibrationSpec, t_start: float, wall: float,
               first_stage: bool, total_offset: int, total_budget: int, *, record_stage: str | None = None,
@@ -210,22 +218,18 @@ def run_stage(stage: str, space: ParamSpace, opt_spec: tuple[str, Mapping[str, A
     tag = ev.log_tag
     log.info("%sstage %s start: optimizer=%s/%s params=[%s] cap=%d used=%d/%d elastic_only=%d window=%d", tag, hstage,
              oname, oentry.version, ",".join(names), cap, total_offset, total_budget, int(bool(elastic_only)), window)
-    stagnated = False
     while True:
-        # 판정 순서: 최적화기 정지 → 정체 → 예산 → 시간. 최적화기가 마지막 평가(예산·정체와 같은 평가)에서 멈췄으면
-        # `converged`(계약 1.6 per_stage.reason: 최적화기가 stop 을 내면 converged). 그 밖의 상대 순서는 이전과 같다.
-        sig = opt.suggest_stop()
-        if sig.stop:
-            reason = "converged"
-            break
-        if stagnated:
-            reason = "stagnation"
-            break
+        # 판정 순서(계약 1.6·1.7): 예산 → 시간 → 최적화기 정지, 정체는 평가 직후. 최적화기 정지가 예산·정체와 같은 평가에서
+        # 겹치면 per_stage.reason 은 엔진 사유(budget·stagnation) — 최적화기 사유는 로그 opt_stop 에만 남는다
         if n >= cap:
             reason = "budget"
             break
         if time.monotonic() - t_start >= wall:
             reason = "wall_time"
+            break
+        sig = opt.suggest_stop()
+        if sig.stop:
+            reason = "converged"
             break
         th = opt.ask(1)[0]
         rec = ev.evaluate({**base_theta, **th}, hstage, elastic_only=elastic_only)
@@ -250,10 +254,12 @@ def run_stage(stage: str, space: ParamSpace, opt_spec: tuple[str, Mapping[str, A
         if n > window:
             old = hist[-window - 1]
             if math.isfinite(old) and old > 0 and (old - hist[-1]) / old < rel_tol:
-                stagnated = True  # 다음 판정에서 끝낸다(최적화기가 이 평가로 멈췄으면 converged가 먼저)
-    # reason = 엔진 사유(결과 JSON per_stage.reason, 계약 1.6 그대로). opt_stop = 최적화기 내부 종료 사유(로그 전용, 계약 1.7
-    # 로그 키): 최적화기가 스스로 멈췄으면 그 사유(lsq: converged·max_iter·frozen), 엔진이 단계를 끝냈으면 none
-    opt_stop = _opt_stop_detail(opt) if reason == "converged" else "none"
+                reason = "stagnation"
+                break
+    # reason = 단계 종료 사유(결과 JSON per_stage.reason 과 같은 값, 계약 1.6 그대로). opt_stop = 최적화기 내부 종료 사유(로그
+    # 전용, 계약 1.7 로그 키): 최적화기가 스스로 멈췄으면 그 사유(lsq: converged·max_iter·frozen — 예산·정체와 같은 평가에서
+    # 겹쳐 reason 이 budget·stagnation 이어도), 멈추지 않았는데 엔진이 단계를 끝냈으면 none
+    opt_stop = _opt_stop_detail(opt) if (reason == "converged" or _opt_stopped(opt)) else "none"
     log.info("%sstage %s end: reason=%s opt_stop=%s evals=%d failed=%d best_eval=%s best_J=%s best_valid=%s "
              "elapsed_s=%.1f", tag, hstage, reason, opt_stop, n, failed,
              f"{best.eval_index:05d}" if best is not None else "-",
