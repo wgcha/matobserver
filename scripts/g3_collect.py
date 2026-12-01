@@ -80,7 +80,7 @@ _COMMON_PARTS = frozenset("""users user home root documents desktop downloads ap
     none null network http https file ftp set empty yes no on off auto path cmd exe bat""".split()) | {
     "program files", "program files (x86)", "ansys inc"}
 _ENV_SENSITIVE_NAME = re.compile(
-    r"(?i)licen|lstc|ansys|lm_|flex|server|host|token|secret|passw|pwd|credential|auth|proxy|domain|user|logon|computer|"
+    r"(?i)lic|lstc|ansys|lm_|flex|server|host|token|secret|pass|key|pwd|credential|auth|proxy|domain|user|logon|computer|"
     r"home|client|onedrive|session")
 _IDENTITY_ENV = (("user", "USERNAME"), ("user", "USER"), ("user", "LOGNAME"), ("host", "COMPUTERNAME"),
                  ("host", "HOSTNAME"), ("domain", "USERDOMAIN"), ("domain", "USERDNSDOMAIN"), ("host", "LOGONSERVER"),
@@ -477,31 +477,80 @@ def _own_words() -> frozenset[str]:
 # ---- 민감 값 수집 ------------------------------------------------------------------------
 DERIVED = "redacted"  # 라벨: 환경변수·경로에서 나눈 조각. 그 밖의 라벨(user, host, domain, masked)은 식별 문자열
 #: 버전·숫자 꼴 조각(3.12.7, R16.1.0, v241, 900m)은 식별 정보가 아니고 보고서의 버전 값과 겹친다 → 조각에서 뺀다
+#: (단 `포트@호스트`·`호스트:포트`의 호스트 자리는 이 필터를 건너뛴다 — 서버 이름 `r750`)
 _VERSIONISH = re.compile(r"[vVrR]?\d+(?:[._-]\d+)*[A-Za-z]?")
+#: 점 표기 값(FQDN·도메인·파일명)에서 민감 조각으로 보지 않는 일반 마디: 흔한 최상위 도메인·사내망 접미사(`GTLDS`:
+#: local, lan, corp, internal …), 파일 확장자, 그 밖의 일반 마디. 2글자 마디(국가 도메인 kr·jp, co)는 길이로 빠진다
+GENERIC_LABELS = GTLDS | FILE_EXTS | frozenset("www lic dat dll ad dc domain ac".split())
+#: `포트@호스트`(FlexLM `27000@srv`), `호스트:포트`의 호스트 자리
+_PORT_AT_HOST = re.compile(r"(?<![\w.-])\d{1,5}@([A-Za-z0-9][\w.-]*)", re.ASCII)
+_HOST_COLON_PORT = re.compile(r"(?<![\w.-])([A-Za-z0-9][\w.-]*):\d{1,5}(?![\w.:])", re.ASCII)
+#: 이름에 이 낱말이 든 환경변수는 값 전체도 민감 값으로 넣는다(표준 밖 이름 `LSDYNA_LIC`, `SITE_KEY` 포함)
+_ENV_WHOLE_VALUE_NAME = re.compile(r"(?i)lic|server|host|token|key|secret|pass")
+
+
+def _common_word(s: str) -> bool:
+    """흔한 경로·환경 이름, 로그 어휘, 이 도구의 낱말 — 민감 조각으로 보지 않는다(보고서 어휘와 겹쳐 오탐을 만든다)."""
+    low = s.lower()
+    return low in _COMMON_PARTS or low in VOCAB or low in _own_words() or low in _closed_tokens()
+
+
+def _dotted_labels(value: str) -> list[str]:
+    """점 표기 값의 3자 이상 마디(대소문자 그대로): 일반 최상위 도메인·사내망 접미사·확장자(`GENERIC_LABELS`)와 숫자뿐인
+    마디는 뺀다. `RND.ZETACORP.LOCAL` → RND, ZETACORP."""
+    return [lab for lab in value.split(".") if len(lab) >= 3 and lab.lower() not in GENERIC_LABELS
+            and not lab.replace("-", "").isdigit()]
+
+
+def _host_positions(value: str) -> list[str]:
+    """`포트@호스트`·`호스트:포트`의 호스트 자리(숫자·점뿐인 IP 는 뺀다 — IP 규칙이 가린다)."""
+    hosts = [m.group(1) for rx in (_PORT_AT_HOST, _HOST_COLON_PORT) for m in rx.finditer(value or "")]
+    return [h.strip(".") for h in hosts if not re.fullmatch(r"[\d.]+", h.strip("."))]
 
 
 def _pieces(value: str) -> list[str]:
-    """환경변수·설정 값을 조각(서버 이름, 경로 구성 요소 등)으로 나눈다. 흔한 이름·숫자·짧은 조각은 뺀다."""
+    """환경변수·설정 값을 조각(서버 이름, 경로 구성 요소 등)으로 나눈다. 점 표기 조각은 통째로와 3자 이상 마디 모두
+    (`_dotted_labels`). 흔한 이름·이 도구의 낱말·짧은 조각은 빼고, 숫자·버전 꼴은 호스트 자리(`_host_positions`)가
+    아니면 뺀다."""
     out = []
-    own = _own_words()
+    hosts = {h.lower() for h in _host_positions(value)}
+    hosts |= {lab.lower() for h in list(hosts) for lab in _dotted_labels(h)}
     for piece in re.split(r"[;,\s@=|:\\/\"']+", value or ""):
         piece = piece.strip(".")
-        for cand in ([piece, piece.split(".")[0]] if "." in piece else [piece]):
-            low = cand.lower()
-            if len(cand) < 3 or _VERSIONISH.fullmatch(cand) or low in _COMMON_PARTS or low in VOCAB or low in own:
+        for cand in ([piece, *_dotted_labels(piece)] if "." in piece else [piece]):
+            if len(cand) < 3 or _common_word(cand) or (_VERSIONISH.fullmatch(cand) and cand.lower() not in hosts):
                 continue
-            if "{" in cand or "}" in cand or cand.startswith("<"):
+            if "{" in cand or "}" in cand or cand.startswith("<") or re.fullmatch(r"[\d.]+", cand):
                 continue
             out.append(cand)
     return out
 
 
+def _whole_value(value: str) -> str | None:
+    """이름이 `_ENV_WHOLE_VALUE_NAME`에 걸린 환경변수의 값 전체(따옴표·공백 제거). 3자 미만, 숫자·점뿐(포트·IP),
+    자리표시, 흔한 낱말(`network`, `ansys`)이면 None."""
+    v = (value or "").strip("\"' ")
+    if len(v) < 3 or re.fullmatch(r"[\d.]+", v) or re.fullmatch(r"\{[^{}]*\}", v) or _common_word(v):
+        return None
+    return v
+
+
 def collect_sensitive(env: Mapping[str, str] | None = None, cfg: Any = None, extra_terms: Iterable[str] = (),
                       extra_values: Iterable[str] = (), probe_machine: bool = True) -> list[tuple[str, str]]:
-    """(라벨, 값) 목록. 사용자·호스트·도메인·`--mask` 단어는 길이와 무관하게, 그 밖(홈 경로 구성 요소, 서버·토큰
-    환경변수 값, 배치 스크립트 경로·배치 환경 값)은 3자 이상 조각(라벨 `redacted`)으로 넣는다."""
+    """(라벨, 값) 목록. 사용자·호스트·도메인·`--mask` 단어는 길이와 무관하게(점 표기 호스트·도메인은 첫 마디와 3자 이상
+    마디도 같은 라벨로), 그 밖(홈 경로 구성 요소, 서버·토큰 환경변수 값, 배치 스크립트 경로·배치 환경 값)은 3자 이상
+    조각(라벨 `redacted`)으로 넣는다. 이름에 LIC·SERVER·HOST·TOKEN·KEY·SECRET·PASS가 든 환경변수는 값 전체도 넣는다."""
     e = os.environ if env is None else env
     found: list[tuple[str, str]] = []
+
+    def identity(label: str, v: str) -> None:
+        found.append((label, v))
+        if "." in v:  # FQDN·DNS 도메인: 첫 마디(호스트·NetBIOS 이름)와 가운데 마디(회사·부서 이름)
+            first = v.split(".")[0]
+            if first:
+                found.append((label, first))
+            found.extend((label, lab) for lab in _dotted_labels(v) if not _common_word(lab))
+
     if probe_machine:
         for label, getter in (("host", socket.gethostname), ("host", platform.node), ("host", socket.getfqdn),
                               ("user", getpass.getuser)):
@@ -510,9 +559,7 @@ def collect_sensitive(env: Mapping[str, str] | None = None, cfg: Any = None, ext
             except Exception:  # noqa: BLE001 - 환경에 따라 조회가 실패할 수 있다
                 continue
             if v and not v.lower().startswith("localhost"):
-                found.append((label, v))
-                if label == "host" and "." in v:
-                    found.append((label, v.split(".")[0]))
+                identity(label, v)
         try:
             found += [(DERIVED, p) for p in _pieces(str(Path.home()))]
         except (OSError, RuntimeError):
@@ -520,10 +567,16 @@ def collect_sensitive(env: Mapping[str, str] | None = None, cfg: Any = None, ext
     for label, key in _IDENTITY_ENV:
         v = (e.get(key) or "").strip("\\ ")
         if v:
-            found.append((label, v))
+            identity(label, v)
     for key, v in e.items():
-        if _ENV_SENSITIVE_NAME.search(key) and v:
+        if not v:
+            continue
+        if _ENV_SENSITIVE_NAME.search(key):
             found += [(DERIVED, p) for p in _pieces(v)]
+        if _ENV_WHOLE_VALUE_NAME.search(key):
+            whole = _whole_value(v)
+            if whole:
+                found.append((DERIVED, whole))
     if cfg is not None:
         vals: list[str] = []
         for key in ("solver.lsdyna.script", "solver.lsdyna.executable", "matnexus.base_url", "matnexus.token"):
