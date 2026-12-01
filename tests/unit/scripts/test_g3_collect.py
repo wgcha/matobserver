@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -176,13 +177,20 @@ def test_collect_sensitive_reads_config_values():
 
 # ================================================================ 어휘 허용 목록
 @pytest.mark.parametrize("raw, expected", [
-    (" *** Error 10234 (KEY+234) nonlinear solver failed to converge at cycle 12", None),
+    (" *** Error 10234 nonlinear solver failed to converge at cycle 12", None),
+    (" *** Error 10234 (KEY+234) bad deck", " *** Error 10234 <redacted> deck"),
     (" N o r m a l    t e r m i n a t i o n   11/30/26 10:00:00", None),
     ("     |  Version : mpp d R16.1.0    Date: 06/27/2025    |", None),
     (" *** Error could not connect to license server licsrv01", " *** Error could not connect to license server <redacted>"),
     ("input file C:\\cae\\x.k on host box7 at 10.1.2.3", "input file <redacted> on host <redacted> at <redacted>"),
     ("normal.termination weird.host.name", "<redacted>"),
     ("Traceback: KeyError 'acme_secret' in projX", "Traceback: <redacted> in <redacted>"),
+    # 2차 Verifier: 낱말+숫자 꼴 호스트명은 낱말이 어휘에 있어도 가린다
+    (" Executing on host cpu-12 with master-3 version R16", " <redacted> on host <redacted> with <redacted> version <redacted>"),
+    (" error on node-07 (linux-x64-01) host-1 R16.1.0", " error on <redacted> R16.1.0"),
+    (" memory 230m serial 1234567890 x 12345678", " memory <redacted> serial <redacted> x 12345678"),
+    # 꺾쇠에 든 낱말은 이 도구의 자리표시 목록에 있을 때만 자리표시로 본다
+    ("user <kimcs> at <cpu-node> in <module> <redacted>", "user <redacted> at <redacted> in <module> <redacted>"),
 ])
 def test_sanitize_line_keeps_only_known_words(raw, expected):
     assert g.sanitize_line(raw) == (raw if expected is None else expected)
@@ -201,6 +209,10 @@ def test_sanitize_line_keeps_only_known_words(raw, expected):
     ("retry box7:27000", "host_port", False),
     ("Hostname : box7", "sensitive_key_value", False),
     ("key ghp_0123456789abcdefghijABCDEFGHIJ0123", "long_token", False),
+    ("key ghp_0123456789abcdefghij0123456789abcd", "long_token", False),   # 소문자·숫자뿐인 접두_긴토큰
+    ("key mnx_k3j4h5g6f7d8s9a0q1w2e3r4", "long_token", True),
+    ("hosts srv01.rnd.acmecorp", "hostname", False),                    # 목록 밖 최상위 도메인이라도 점 2개 이상
+    ("see acme/dept/run here", "relative_path", False),                  # 확장자 없는 슬래시 상대 경로
     ("sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", "long_token", False),
     ("svn://box/repo", "url", False),
     ("C:/x", "drive_path", False),
@@ -219,12 +231,15 @@ def test_find_leaks_returns_kinds_not_values_and_respects_safe_strings():
     assert g.find_leaks(safe, m.sensitive, strict=True) == []
 
 
-def test_strict_check_ignores_usernames_inside_this_tools_own_words():
-    """사용자명이 보고서 키·문구 낱말의 일부(예: `mode_used` 안의 `use`)여도 오탐하지 않고, 따로 나오면 잡는다."""
-    sens = [("user", "use"), ("user", "lee")]
-    assert g.find_leaks(["mode_used", "fallback_used", "elapsed_s", "no license wait observed"], sens, strict=True) == []
-    assert g.find_leaks(["run by use", "host of lee", "x-use_d"], sens, strict=True) == [
-        (0, "known_value"), (1, "known_value"), (2, "known_value")]
+def test_strict_check_ignores_names_that_are_this_tools_own_words():
+    """보고서(엄격) 검사는 닫힌 어휘 낱말·한 글자 토큰을 이름과 비교하지 않는다(그 자리의 글자는 이 도구가 정한 것).
+    닫힌 어휘가 아닌 토큰(숫자·버전·이름 꼴)이 이름과 통째로 같으면 잡는다."""
+    sens = [("user", "use"), ("user", "lee"), ("domain", "SMP"), ("user", "d"), ("host", "20231234")]
+    assert g.find_leaks(["mode_used", "fallback_used", "run by use", "R13.1.1 SMP d", "no license wait observed"],
+                        sens, strict=True) == []
+    assert g.find_leaks(["host of lee", "steps=20231234", "x-use_d"], sens, strict=True) == [(0, "known_value"),
+                                                                                           (1, "known_value")]
+    assert g.known_value_labels("host of lee and 20231234", sens) == ["host", "user"]
     assert g.find_leaks(["mode_used"], sens) == [(0, "known_value")]  # 자유 텍스트 모드는 그대로 부분 문자열
 
 
@@ -242,16 +257,20 @@ def test_config_summary_never_carries_values():
     cfg = ss.fake_config(**{
         "solver.lsdyna.script": r"D:\cae_team7\dyna\run_site.bat",
         "solver.lsdyna.batch_command": ["cmd", "/c", "{script}", "i={main}", r"lic=31010@licbox9", r"E:\mpi_acme\x.exe"],
-        "solver.lsdyna.batch_env": {"LSTC_LICENSE_SERVER": "licbox9", "MO_NCPU": "{ncpu}", "EMPTY": "", "bad key!": "v"},
+        "solver.lsdyna.batch_env": {"LSTC_LICENSE_SERVER": "licbox9", "MO_NCPU": "{ncpu}", "EMPTY": "", "bad key!": "v",
+                                    "ACME_SITE_LIC": "x", "MO_ACME_PROJ": "y", "OMP_NUM_THREADS": ""},
         "solver.lsdyna.license_error_patterns": ["licbox9 is down"],
         "solver.lsdyna.version_pattern": r"acme-build (?P<ver>R\d+)",
     })
     summ = g.config_summary(cfg)
     text = json.dumps(summ)
-    for bad in ("cae_team7", "run_site", "licbox9", "31010", "mpi_acme", "acme-build", "is down", "bad key"):
+    for bad in ("cae_team7", "run_site", "licbox9", "31010", "mpi_acme", "acme-build", "is down", "bad key", "ACME", "EMPTY"):
         assert bad not in text, bad
-    assert summ["batch_command"] == {"n_args": 6, "launcher": "cmd", "placeholders": ["main", "script"], "is_default": False}
-    assert summ["batch_env"] == {"LSTC_LICENSE_SERVER": "set", "MO_NCPU": "placeholder", "EMPTY": "empty", "<redacted>": "set"}
+    assert summ["batch_command"] == {"n_args": 6, "launcher": "cmd", "placeholders": ["main", "script"],
+                                     "unknown_placeholders": 0, "is_default": False}
+    # 2차 Verifier: 이름은 고정 목록(MO_NCPU, LS-DYNA·OpenMP 표준 변수)만, 나머지(MO_ACME_PROJ 포함)는 개수만
+    assert summ["batch_env"] == {"known": {"LSTC_LICENSE_SERVER": "set", "MO_NCPU": "placeholder", "OMP_NUM_THREADS": "empty"},
+                                 "other_count": 4}
     assert summ["script"] == {"configured": True, "exists": False, "extension": ".bat"}
     assert summ["solver.lsdyna.license_error_patterns"] == {"is_default": False, "n": 1}
     assert summ["solver.lsdyna.termination_patterns"]["is_default"] is True
@@ -259,11 +278,20 @@ def test_config_summary_never_carries_values():
 
 
 def test_external_names_versions_and_files_are_allowlisted():
-    assert g.ident("x_force") == "x_force" and g.ident("C:\\x") == "<redacted>" and g.ident("a b") == "<redacted>"
+    assert g.closed_name("x_force") and g.closed_name("sliding_interface_energy")
+    for bad in ("C:\\x", "a b", "acme_force", "cpu12", "x_force2"):
+        assert not g.closed_name(bad), bad
     assert g.safe_version("R16.1.0 MPP d") == "R16.1.0 MPP d" and g.safe_version("R13.1.1 SMP d") == "R13.1.1 SMP d"
-    assert g.safe_version("R16 built on licbox9") == "unrecognized-format" and g.safe_version(None) is None
+    assert g.safe_version("R16 built on licbox9") == "other" and g.safe_version(None) is None
     assert g.safe_filename("explicit/mo_specimen.k") == "explicit/mo_specimen.k" and g.safe_filename("mes0003") == "mes0003"
-    assert g.safe_filename("PC-HONG.log") == "other.log" and g.safe_filename("acme/run.out") == "other"
+    for std in ("d3hsp", "messag", "glstat", "binout", "binout0003", "d3plot", "d3plot12", "d3dump01", "mo_controls.k"):
+        assert g.safe_filename(std) == std, std
+    # 2차 Verifier: 모르는 파일명은 이름 없이 <other> + 아는 확장자만
+    for name, out in (("PC-HONG.log", "<other>.log"), ("acme/run.out", "<other>.out"), ("cpu-12", "<other>"),
+                      ("d3plot_acme", "<other>"), ("binout_kc", "<other>"), ("acme_secret_project.k", "<other>.k"),
+                      ("sub/d3hsp", "<other>"), ("node-07.bin", "<other>")):
+        assert g.safe_filename(name) == out, name
+    assert g.enum("float64", g.DTYPES) == "float64" and g.enum("acme", g.DTYPES) == "other"
 
 
 def test_probe_logs_counts_and_sanitized_examples():
@@ -273,20 +301,42 @@ def test_probe_logs_counts_and_sanitized_examples():
     assert p["normal_termination"]["count"] == 1 and p["warning"]["count"] == 1 and p["error"]["count"] == 1
     assert p["convergence"]["examples"] == ["[messag] convergence failure"]
     assert p["license"] == {"count": 1, "examples": []} and p["queue_or_wait"] == {"count": 1, "examples": []}
+    assert p["normal_termination"]["forms"] == ["N o r m a l    t e r m i n a t i o n"]
     text = json.dumps(p)
     assert "licsrv01" not in text and "cae" not in text and "box7" not in text
-    assert all(isinstance(e, g.Ext) for v in p.values() for e in v["examples"])
 
 
-def test_finalize_masks_external_strings_only_and_keeps_schema():
-    m = _masker()
+@pytest.mark.parametrize("line, cap", [
+    ("     |  Version : mpp d R16.1.0    Date: 06/27/2025    |", {"version": "R16.1.0", "mode": "mpp", "precision": "d"}),
+    ("     |  Revision: R16.1-117-g4b5b2b2   Time: 10:00:00  |", {"revision": "R16.1-117-g4b5b2b2"}),
+    (" Executing on host cpu-12 with master-3 ... version R16", {"version": "R16"}),
+    (" host R740-01 runs ls-dyna version R13.1.1 smp", {"version": "R13.1.1", "mode": "smp"}),
+    (" ls-dyna version R9.3.1 on host R2 double precision", {"version": "R9.3.1", "precision": "double"}),
+    (" version unknown on node-07", {}),
+])
+def test_version_line_keeps_only_closed_format_captures(line, cap):
+    """2차 Verifier: 버전 줄은 원문을 싣지 않고 닫힌 형식(버전·리비전·smp/mpp·정밀도)만 뽑는다."""
+    assert g.version_captures(line) == cap
+    p = g.probe_logs({"d3hsp": line + "\n"})["version_line"]
+    assert "examples" not in p and p["captures"] == ([cap] if cap else [])
+    for bad in ("cpu-12", "master-3", "node-07", "R740", "R2\"", "host"):
+        assert bad not in json.dumps(p), bad
+
+
+def test_finalize_redacts_this_pcs_names_only_in_log_lines_and_keeps_schema():
+    m = g.Masker([("host", "master"), ("user", "run"), ("user", "20231234")])
     raw = {"lsdyna": {"available": True, "reason": None},
-           "cases": {"bending": {"license_waits": 0, "note": g.Ext("seen on PC by 완기"), g.Ext("x_force"): 1}},
-           "config": {"batch_env": {"MO_NCPU": "placeholder"}, "solver.lsdyna.mode": "smp"},
-           "judgement": [{"id": "G3-L", "title": "no license wait observed", "status": "pass", "detail": "ok"}]}
+           "cases": {"bending": {"license_waits": 0, "describe": "run on master",
+                                 "logs": {"d3hsp": {"n_lines": 3, "head": ["run on master 20231234 running"]}},
+                                 "log_probes": {"warning": {"count": 1, "examples": ["[d3hsp] warning on master"]}}}},
+           "config": {"batch_env": {"known": {"MO_NCPU": "placeholder"}, "other_count": 0}, "solver.lsdyna.mode": "smp"},
+           "judgement": [{"id": "G3-L", "title": "no license wait observed", "status": "pass", "detail": "no normal run"}]}
     text, leaks = g.finalize(raw, m)
     out = json.loads(text)
-    assert leaks == [] and out["cases"]["bending"] == {"license_waits": 0, "note": "seen on <host> by <user>", "x_force": 1}
+    b = out["cases"]["bending"]
+    assert leaks == [] and b["describe"] == "run on master"  # 이 도구가 쓴 문구는 그대로
+    assert b["logs"]["d3hsp"]["head"] == ["<redacted> on <redacted> running"]
+    assert b["log_probes"]["warning"]["examples"] == ["[d3hsp] warning on <redacted>"]
     assert out["config"] == raw["config"] and out["judgement"][0] == raw["judgement"][0]
     assert out["masking"] == {"applied": True, "leak_check": []}
     assert out["judgement"][-1] == {"id": "G3-M", "title": "report masking check", "status": "pass", "detail": "clean"}
@@ -296,9 +346,68 @@ def test_finalize_masks_external_strings_only_and_keeps_schema():
     ("licsrv.corpnet", "hostname"), ("by 완기", "known_value"), ("C:\\x\\y", "drive_path"), ("fe80::1", "ip_address"),
 ])
 def test_finalize_reports_residue_in_plain_strings(value, kind):
-    """허용 목록을 빠져나온 문자열(일반 str — Masker 를 거치지 않음)은 잔류 검사가 잡는다."""
+    """규칙표에 없는 필드(`unlisted_field`)와, 규칙표의 필드라도 형식에 맞지 않는 값(`format`)은 막고 잔류 검사도 잡는다."""
     text, leaks = g.finalize({"lsdyna": {"available": True}, "cases": {"x": {"oops": value}}}, _masker())
+    assert kind in leaks and "unlisted_field" in leaks and json.loads(text)["judgement"][-1]["status"] == "fail"
+    text, leaks = g.finalize({"lsdyna": {"available": True}, "cases": {"x": {"describe": value}}}, _masker())
+    assert kind in leaks and "format" in leaks
+
+
+# ================================================================ 보고서 규칙표(필드별 허용 형식)
+def _table_violations(report) -> list:
+    """보고서 JSON 을 재귀 순회해, 모든 키가 닫힌 어휘이고 모든 문자열이 규칙표(`FIELD_RULES`)의 경로·형식에 맞는지 본다.
+    (`validate_report`와 별도로 시험 쪽에서 순회한다.)"""
+    bad = []
+
+    def walk(o, path):
+        if isinstance(o, dict):
+            for k, v in o.items():
+                if not g._key_ok(path, str(k)):  # 닫힌 어휘 + 데이터에서 오는 키는 그 사전의 목록(KEY_RULES)
+                    bad.append(("/".join(path), "key"))
+                walk(v, path + (str(k),))
+        elif isinstance(o, list):
+            for v in o:
+                walk(v, path + ("#",))
+        elif isinstance(o, str):
+            rule = g._rule_for(path)
+            if rule is None:
+                bad.append(("/".join(path), "unlisted_field"))
+            elif not rule(o):
+                bad.append(("/".join(path), "format"))
+        else:
+            assert o is None or isinstance(o, (bool, int, float)), path
+
+    walk(report, ())
+    return bad
+
+
+@pytest.mark.parametrize("patch, kind", [
+    ({"cases": {"bending": {"note": "R16.1.0"}}}, "unlisted_field"),                   # 표에 없는 문자열 필드
+    ({"cases": {"bending": {"state": "normal on cpu-12"}}}, "format"),                 # 열거 밖 값
+    ({"cases": {"bending": {"solver_version": "R16 cpu-12"}}}, "format"),              # 닫힌 형식 밖
+    ({"cases": {"bending": {"disk": {"largest_files": [{"name": "cpu-12.log"}]}}}}, "format"),
+    ({"cases": {"bending": {"log_probes": {"warning": {"examples": ["on master-3"]}}}}}, "format"),
+    ({"config": {"batch_env": {"known": {"ACME_LIC": "set"}}}}, "key"),
+    ({"config": {"batch_env": {"known": {"MATOBSERVER_G3_MASK": "set"}}}}, "key"),      # 닫힌 어휘여도 그 사전의 목록 밖
+    ({"cases": {"bending": {"disk": {"by_kind_bytes": {"acme": 1}}}}}, "key"),
+    ({"cases": {"node-07": {"elapsed_s": 1.0}}}, "key"),                               # 닫힌 어휘가 아닌 키
+    ({"environment": {"os": "Linux 6.1-acme"}}, "format"),
+    ({"cases": {"bending": {"describe": "run on <kimcs>"}}}, "format"),                # 목록 밖 자리표시 꼴
+])
+def test_validate_report_rejects_values_outside_the_table(patch, kind):
+    assert kind in {k for _p, k in g.validate_report(patch)} and kind in {k for _p, k in _table_violations(patch)}
+    text, leaks = g.finalize(patch, _masker())
     assert kind in leaks and json.loads(text)["judgement"][-1]["status"] == "fail"
+    shown = [w for w, _k in g.check_report(patch, [])]
+    assert not any(x in " ".join(shown) for x in ("cpu-12", "master-3", "node-07", "ACME", "acme")), shown
+
+
+def test_tool_vocabulary_has_no_example_names():
+    """닫힌 어휘(보고서 검증)와 이 도구의 낱말(민감 조각 제외)은 독스트링을 빼고 만든다 — 설명용 예시 이름이
+    닫힌 어휘가 되거나, 같은 이름의 실제 환경 조각이 민감 값에서 빠지지 않게."""
+    for name in ("cpu-12", "node-07", "master-3", "acme", "srv01", "kimcs", "hong", "licsrv01", "hanbit", "kc"):
+        assert name not in g._closed_tokens() and name not in g._own_words(), name
+    assert {"normal", "termination", "bending", "known_value"} <= g._closed_tokens()
 
 
 # ================================================================ 보조 함수
@@ -315,7 +424,7 @@ def test_head_tail_and_dir_usage(tmp_path):
     assert u["total_bytes"] == 623 and u["n_files"] == 7
     assert u["by_kind_bytes"] == {"binout": 400, "d3plot": 200, "deck": 7, "log": 15, "other": 1}
     assert u["largest_files"][0] == {"name": "binout0000", "bytes": 300}
-    assert u["largest_files"][-1] == {"name": "other", "bytes": 1}  # 모르는 파일명은 싣지 않는다
+    assert u["largest_files"][-1] == {"name": "<other>", "bytes": 1}  # 모르는 파일명은 싣지 않는다
     assert g.disk_free(tmp_path / "not" / "yet")["free_bytes"] > 0
 
 
@@ -441,7 +550,9 @@ def test_cli_out_must_stay_in_output_folder_and_not_overwrite(tmp_path, capsys, 
     assert g.main(["--config", str(cfg), "--out", str(target), "--overwrite"], out_root=root) == 0
     assert json.loads(target.read_text(encoding="utf-8"))["schema"] == g.REPORT_SCHEMA
     assert "FAILED" in capsys.readouterr().out
-    assert g.main(["--config", str(cfg), "--label", "bad label!"], out_root=root) == 2
+    with pytest.raises(SystemExit) as e:  # --label 은 고정 선택지만
+        g.main(["--config", str(cfg), "--label", "bad label!"], out_root=root)
+    assert e.value.code == 2
 
 
 @pytest.mark.parametrize("workdir", ["ROOT", "ROOT/..", "ROOT/sub"])
@@ -470,6 +581,18 @@ def test_cli_exit_3_when_residue_check_fails(tmp_path, capsys, monkeypatch):
     assert not (root / "r.json").exists() and not list(root.glob("*.json"))
 
 
+def test_cli_exit_3_names_field_and_kind_of_name_but_never_the_value(tmp_path, capsys, monkeypatch):
+    root = tmp_path / "g3"
+    monkeypatch.setenv("USERNAME", "20231234")
+    leaky = {"schema": g.REPORT_SCHEMA, "lsdyna": {"available": True, "reason": None},
+             "cases": {"bending": {"describe": "steps 20231234", "state": "normal"}}, "config": {}, "judgement": []}
+    monkeypatch.setattr(g, "collect", lambda *a, **k: leaky)
+    rc = g.main(["--config", str(_fake_cfg_file(tmp_path)), "--out", str(root / "r.json")], out_root=root)
+    out = capsys.readouterr().out
+    assert rc == 3 and "field cases/bending/describe: known_value (equals this PC's user name)" in out
+    assert "20231234" not in out and not (root / "r.json").exists()
+
+
 def test_cli_mask_file(tmp_path, capsys):
     root = tmp_path / "g3"
     src = tmp_path / "pytest_raw.txt"
@@ -485,6 +608,70 @@ def test_cli_mask_file(tmp_path, capsys):
     assert g.main(["--mask-file", str(src), "--out", str(tmp_path / "outside.txt")], out_root=root) == 2
     assert g.main(["--mask-file", str(src)], out_root=root) == 0 and (root / "pytest_raw.masked.txt").is_file()
     assert str(tmp_path) not in capsys.readouterr().out
+
+
+def test_cli_mask_file_refuses_the_input_as_output(tmp_path, capsys):
+    root = tmp_path / "g3"
+    root.mkdir()
+    src = root / "pytest_raw.txt"
+    src.write_text("rootdir: C:\\Users\\kc\\x\n", encoding="utf-8")
+    assert g.main(["--mask-file", str(src), "--out", str(src), "--overwrite"], out_root=root) == 2
+    assert src.read_text(encoding="utf-8") == "rootdir: C:\\Users\\kc\\x\n"  # 원본을 지우거나 덮어쓰지 않았다
+    assert "different file" in capsys.readouterr().out
+
+
+#: pytest 출력 쪽 비차단 권고 재현: 2자 사용자명+밑줄, 전각·제로폭, 목록 밖 최상위 도메인 FQDN, 확장자 없는 상대 경로
+PYTEST_REPRO = [
+    ("E   AssertionError: assert 'kc_work' == 'x'", ["kc_work", "kc"], ["<user>_work"]),
+    ("E   kc-work and KC.", ["kc-work", "kc."], ["<user>-work"]),
+    ("user \uff4b\uff43 on \uff21\uff23\uff2d\uff25\uff23\uff2f\uff32\uff30 done", ["\uff4b", "ACME"], ["<user>", "<domain>"]),
+    ("user k\u200bc and AC\u200dMECORP", ["k\u200bc", "ACME"], ["<user>", "<domain>"]),
+    ("hosts srv01.rnd.acmecorp and lic.cae.acme-internal up", ["srv01", "rnd", "acmecorp", "acme-internal"], ["<host>", "up"]),
+    ("see acme/dept/run and N/mm/s", ["acme", "dept"], ["<path>", "N/mm/s"]),
+    ("sync C:\\Users\\kc\\OneDrive - Hanbit Tech\\x.k", ["Hanbit", "OneDrive"], ["<path>.k"]),
+    ("synced to Hanbit Tech today", ["Hanbit"], ["<redacted>", "today"]),
+    ("client WS-HONG01 connected", ["WS-HONG01"], ["<host>"]),
+]
+
+
+@pytest.mark.parametrize("raw, absent, present", PYTEST_REPRO)
+def test_mask_pytest_output_advisories(raw, absent, present):
+    env = {"USERNAME": "kc", "USERDOMAIN": "ACMECORP", "CLIENTNAME": "WS-HONG01",
+           "OneDriveCommercial": "C:\\Users\\kc\\OneDrive - Hanbit Tech"}
+    m = g.default_masker(env=env)
+    text, _n, left = g.mask_text_checked(raw, m)
+    for a in absent:
+        assert a.lower() not in text.lower(), text
+    for x in present:
+        assert x in text, text
+    assert left == [] and g.find_leaks(raw.split("\n"), m.sensitive), raw
+
+
+@pytest.mark.parametrize("raw", [
+    "lasso.dyna.binout.Binout matobserver.solvers.lsdyna.runner.SolverUnavailable np.testing.assert_allclose",
+    "concurrent.futures.process.BrokenProcessPool importlib.metadata.version os.path.join",
+    "platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 conftest.py R16.1.0 0.6.0",
+    "tests/unit/solvers_lsdyna/test_adapter.py::test_x PASSED tests/unit/scripts and/or input/output",
+])
+def test_mask_pytest_output_keeps_module_paths_files_and_versions(raw):
+    m = _masker()
+    assert m.text(raw) == raw and _clean(raw, m) == []
+
+
+def test_cli_mask_file_also_masks_cwd_repo_clientname_and_onedrive(tmp_path, monkeypatch):
+    root = tmp_path / "g3"
+    work = tmp_path / "Hanbit_CAE_team" / "matobserver_clone"
+    work.mkdir(parents=True)
+    monkeypatch.chdir(work)
+    monkeypatch.setenv("CLIENTNAME", "WS-HONG01")
+    monkeypatch.setenv("OneDriveCommercial", str(tmp_path / "OneDrive - Daejin Precision"))
+    monkeypatch.setattr(g, "REPO", tmp_path / "Hanbit_CAE_team" / "matobserver_clone")
+    src = tmp_path / "raw.txt"
+    src.write_text("cwd Hanbit_CAE_team / matobserver_clone from WS-HONG01, sync Daejin Precision\n", encoding="utf-8")
+    assert g.main(["--mask-file", str(src), "--out", str(root / "m.txt")], out_root=root) == 0
+    text = (root / "m.txt").read_text(encoding="utf-8")
+    for bad in ("Hanbit", "matobserver_clone", "WS-HONG01", "Daejin"):
+        assert bad not in text, text
 
 
 def test_cli_mask_file_failure_removes_the_previous_result(tmp_path, monkeypatch):
@@ -508,8 +695,8 @@ def test_collect_with_fake_solver_end_to_end(tmp_path):
     ss = g.load_support()
     work = tmp_path / "work"
     cfg = ss.fake_config()
-    raw = g.collect(cfg, work, dense=False, log_excerpts=True, label="unit-test")
-    assert raw["lsdyna"]["available"] is True and raw["lsdyna"]["version"] == "R13.1.1 SMP d" and raw["label"] == "unit-test"
+    raw = g.collect(cfg, work, dense=False, log_excerpts=True, label="rerun")
+    assert raw["lsdyna"]["available"] is True and raw["lsdyna"]["version"] == "R13.1.1 SMP d" and raw["label"] == "rerun"
     assert list(raw["cases"]) == ["error_deck", "bending", "compression"]
     for name in ("bending", "compression"):
         c = raw["cases"][name]
@@ -521,7 +708,7 @@ def test_collect_with_fake_solver_end_to_end(tmp_path):
         assert c["logs"]["d3hsp"]["head"] and c["log_probes"]["normal_termination"]["count"] >= 1
         assert c["judge"] == {"verdict": "normal", "phrase_matched": True, "version": "R13.1.1 SMP d",
                               "license_pattern_hits": [0, 0, 0, 0, 0]}
-        assert c["log_probes"]["version_line"]["examples"][0].split() == "[d3hsp] | Version : smp d R13.1.1 |".split()
+        assert c["log_probes"]["version_line"]["captures"] == [{"version": "R13.1.1", "mode": "smp", "precision": "d"}]
         assert "termination_message" not in c and "warnings" not in c  # 자유 텍스트 필드는 없다
     err = raw["cases"]["error_deck"]
     assert err["state"] == "error" and "termination_message" not in err
@@ -535,7 +722,8 @@ def test_collect_with_fake_solver_end_to_end(tmp_path):
     st = {i["id"]: i["status"] for i in out["judgement"]}
     assert st["G3-V"] == st["G3-T1"] == st["G3-B"] == st["G3-I"] == st["G3-L"] == st["G3-M"] == "pass"
     assert out["config"]["batch_command"]["launcher"] in ("python", "python.exe", "python3", "other")
-    assert out["config"]["batch_env"] == {"MO_NCPU": "placeholder"}
+    assert out["config"]["batch_env"] == {"known": {"MO_NCPU": "placeholder"}, "other_count": 0}
+    assert g.validate_report(out) == [] and _table_violations(out) == []
 
 
 def test_cli_with_fake_solver_writes_report_and_keeps_it(tmp_path, capsys):
@@ -546,6 +734,110 @@ def test_cli_with_fake_solver_writes_report_and_keeps_it(tmp_path, capsys):
     rep = json.loads((root / "r.json").read_text(encoding="utf-8"))
     assert list(rep["cases"]) == ["error_deck"] and rep["masking"]["leak_check"] == []
     assert str(tmp_path) not in capsys.readouterr().out
+
+
+#: 2차 Verifier 재현 입력(전부 환경에 없는 값 — find_leaks 가 아니라 보고서 구조가 막아야 한다)
+VERIFIER2_LOG_LINES = [
+    " Executing on host cpu-12 with master-3 ... version R16",
+    " Executing on host node-07 (linux-x64-01) host-1 version R16.1.0",
+    " *** Warning 21 memory on node-07 cpu-12 kc_work",
+    " *** Warning 22 penetration on host-1 master-3 at 10.1.2.3 and fe80::1",
+    " problem cycle = 5 on master-3 user kc",
+    " elapsed time on cpu-12.rnd.acmecorp in /home/kc/proj and C:\\Users\\kc\\x.k",
+    " implicit step on linux-x64-01 serial 1234567890",
+    "     |  Licensed to: ACME Advanced Institute       |",
+    "     |  Hostname : cpu-12                          |",
+    " reformation retry on node-07 by acme_secret 31010@licsrv01",
+]
+VERIFIER2_FILES = {"PC-HONG_report.bin": 3_000_000, "acme_secret_project.k": 2_900_000, "cpu-12.log": 2_800_000,
+                   "d3plot_acme": 2_700_000, "binout_kc": 2_600_000, "node-07": 2_500_000, "d3plot01": 2_400_000}
+VERIFIER2_ENV = {"ACME_SITE_LIC": "x", "CORP_PROXY_HOST": "proxy01", "kc_work_dir": "", "MO_ACME_PROJ": "y",
+                 "MO_NCPU": "{ncpu}", "LSTC_LICENSE": "network", "OMP_NUM_THREADS": "1"}
+VERIFIER2_ABSENT = ("cpu-12", "master-3", "node-07", "linux-x64-01", "host-1", "acme", "corp", "proxy", "kc_work", "pc-hong",
+                    "secret", "10.1.2.3", "fe80", "licsrv", "31010", "1234567890", "/home", "\\\\", "@", "binout_kc",
+                    "d3plot_acme", "institute", "hanbit")
+
+
+def _wrapped_fake_cfg(tmp_path, lines, files, batch_env) -> Path:
+    """가짜 솔버를 감싼 배치 스크립트: 원래 출력에 재현 줄(d3hsp·messag 앞, stdout)과 큰 파일을 더한다."""
+    ss = g.load_support()
+    d = tmp_path / "wrap"
+    d.mkdir()
+    (d / "inject.json").write_text(json.dumps({"lines": lines, "files": files}), encoding="utf-8")
+    wrapper = d / "wrap_lsdyna.py"
+    wrapper.write_text(
+        "import json, subprocess, sys\nfrom pathlib import Path\n"
+        f"FAKE = {str(ss.FAKE_SCRIPT)!r}\n"
+        "inj = json.loads((Path(__file__).parent / 'inject.json').read_text(encoding='utf-8'))\n"
+        "main = next(a.split('=', 1)[1] for a in sys.argv[1:] if a.lower().startswith('i='))\n"
+        "d = (Path.cwd() / main).resolve().parent\n"
+        "rc = subprocess.call([sys.executable, FAKE, *sys.argv[1:]])\n"
+        "head = ''.join(ln + '\\n' for ln in inj['lines'])\n"
+        "for name in ('d3hsp', 'messag'):\n"
+        "    p = d / name\n"
+        "    p.write_text(head + (p.read_text(encoding='utf-8') if p.is_file() else ''), encoding='utf-8')\n"
+        "for fname, size in inj['files'].items():\n"
+        "    (d / fname).write_bytes(b'x' * size)\n"
+        "print(head, flush=True)\n"
+        "sys.exit(rc)\n", encoding="utf-8")
+    cfg = tmp_path / "c.yaml"
+    env = "".join(f"      {k}: '{v}'\n" for k, v in batch_env.items())
+    cfg.write_text("solver:\n  poll_interval_s: 0.05\n  kill_grace_s: 1.0\n  run_timeout_s: 60\n"
+                   "  license_retry:\n    interval_s: 0.1\n    max_wait_s: 0.35\n"
+                   "  lsdyna:\n    script: '" + wrapper.as_posix() + "'\n    batch_command: ['"
+                   + Path(sys.executable).as_posix() + "', '{script}', 'i={main}']\n    batch_env:\n" + env, encoding="utf-8")
+    return cfg
+
+
+def test_cli_end_to_end_with_verifier2_inputs_writes_a_closed_report(tmp_path, capsys, monkeypatch):
+    """2차 Verifier 재현: 낱말+숫자 꼴 호스트명이 든 로그 줄, 고정 목록 밖 batch_env 이름, 모르는 파일명 —
+    환경에 없는 값이라 잔류 검사로는 못 잡는다. 보고서는 종료 코드 0으로 쓰이되 그 값은 하나도 없어야 한다."""
+    monkeypatch.setenv("USERNAME", "kc")
+    monkeypatch.setenv("USERDOMAIN", "HANBIT")
+    root = tmp_path / "g3"
+    cfg = _wrapped_fake_cfg(tmp_path, VERIFIER2_LOG_LINES, VERIFIER2_FILES, VERIFIER2_ENV)
+    rc = g.main(["--config", str(cfg), "--skip-dense", "--log-excerpts", "--label", "rerun", "--keep-workdir",
+                 "--out", str(root / "r.json")], out_root=root)
+    printed = capsys.readouterr().out
+    assert rc == 0, printed
+    text = (root / "r.json").read_text(encoding="utf-8")
+    rep = json.loads(text)
+    for bad in VERIFIER2_ABSENT:
+        assert bad not in text.lower(), bad
+    assert g.validate_report(rep) == [] and _table_violations(rep) == []
+    assert rep["masking"]["leak_check"] == [] and list(rep["cases"]) == ["error_deck", "bending", "compression"]
+    b = rep["cases"]["bending"]
+    # 1. 버전 줄은 닫힌 형식 캡처만, 그 밖의 예시 줄에서 이름+번호 꼴은 <redacted>
+    assert {"version": "R16"} in b["log_probes"]["version_line"]["captures"]
+    assert "examples" not in b["log_probes"]["version_line"]
+    assert b["log_probes"]["warning"]["examples"] and all("<redacted>" in e for e in b["log_probes"]["warning"]["examples"])
+    assert any("<redacted>" in ln for ln in b["logs"]["d3hsp"]["head"])
+    # 2. batch_env 이름은 고정 목록만, 나머지는 개수만
+    assert rep["config"]["batch_env"] == {"known": {"LSTC_LICENSE": "set", "MO_NCPU": "placeholder", "OMP_NUM_THREADS": "set"},
+                                          "other_count": 4}
+    # 3. 모르는 파일명은 <other>(+확장자), 표준 이름(d3plot01)은 그대로
+    names = [f["name"] for f in b["disk"]["largest_files"]]
+    assert names[:7] == ["<other>", "<other>.k", "<other>.log", "<other>", "<other>", "<other>", "d3plot01"], names
+    for bad in VERIFIER2_ABSENT:
+        assert bad not in printed.lower(), bad
+
+
+@pytest.mark.parametrize("name", ["run", "lsdyna", "SMP", "an", "in", "ok", "d"])
+def test_cli_short_names_that_are_tool_words_do_not_block_the_report(tmp_path, capsys, monkeypatch, name):
+    """사용자명·도메인이 이 도구의 어휘 낱말이거나 한 글자여도 정상 보고서는 막히지 않는다(종료 코드 0).
+    로그에서 온 줄에서는 그 낱말을 가린다."""
+    for var in ("USERNAME", "USERDOMAIN", "COMPUTERNAME"):
+        monkeypatch.setenv(var, name)
+    root = tmp_path / "g3"
+    rc = g.main(["--config", str(_fake_cfg_file(tmp_path)), "--only", "error,bending", "--log-excerpts",
+                 "--out", str(root / "r.json")], out_root=root)
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    rep = json.loads((root / "r.json").read_text(encoding="utf-8"))
+    assert rep["masking"]["leak_check"] == [] and rep["lsdyna"]["version"] == "R13.1.1 SMP d"
+    assert g.validate_report(rep) == []
+    lines = [ln for c in rep["cases"].values() for lg in (c.get("logs") or {}).values() for ln in lg.get("head", [])]
+    assert lines and not any(re.search(rf"(?<![0-9A-Za-z]){re.escape(name)}(?![0-9A-Za-z])", ln, re.I) for ln in lines)
 
 
 def test_dense_case_follows_engine_interval_rule(tmp_path):
@@ -604,6 +896,18 @@ def test_windows_wrappers_are_ascii_crlf_and_use_clone_venv(name):
     assert raw.endswith(b"\r\n") and b"\n" not in raw.replace(b"\r\n", b""), "CRLF 줄끝만"
     assert r".venv\Scripts\python.exe" in text and r"scripts\g3_collect.py" in text and "MATOBSERVER_NO_PAUSE" in text
     assert "activate" not in text.replace("activate.bat is not used", "")
+
+
+@pytest.mark.parametrize("name", ["g3_collect.bat", "g3_pytest.bat"])
+def test_windows_wrappers_echo_no_path_inside_blocks(name):
+    """괄호 블록 안의 echo 에 경로 변수(%~dp0, %CD% 등)가 있으면 경로에 `)`가 들었을 때 블록이 깨진다."""
+    depth = 0
+    for line in (WIN / name).read_bytes().decode("ascii").split("\r\n"):
+        body = line.strip()
+        if depth and body.lower().startswith("echo"):
+            assert "%~" not in body and "%CD%" not in body.upper() and "%MATOBSERVER_CONFIG%" not in body.upper(), line
+        if not body.lower().startswith("rem"):
+            depth += body.count("(") - body.count(")")
 
 
 def test_g3_pytest_bat_never_leaves_an_old_masked_file():

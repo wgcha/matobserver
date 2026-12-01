@@ -122,8 +122,11 @@ _LOG_VERSION_TOKEN = re.compile(r"R\d+(?:\.\d+){1,3}")
 _REVISION = re.compile(r"R\d+(?:\.\d+){0,3}-\d+-g[0-9a-f]{6,12}")
 _DOTNUM = re.compile(r"\d+(?:\.\d+){0,2}")
 _ISO = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
-_PLACEHOLDER = re.compile(r"<[a-z-]+>(?:\.[a-z0-9]{1,5})?")
-_PLACEHOLDER_TOKEN = re.compile(r"[\"'(\[]*(?:<[a-z-]+>(?:\.[a-z0-9]{1,5})?:?)+[\"')\],;:.|]*")
+#: 이 도구가 쓰는 자리표시(고정 목록). `<module>`·`<kimcs>`처럼 꺾쇠에 든 다른 낱말은 자리표시로 보지 않는다
+PLACEHOLDER_NAMES = ("redacted", "other", "path", "host", "port", "user", "domain", "ip", "url", "token", "hex", "masked")
+_PH = r"<(?:%s)>(?:\.(?:%s))?" % ("|".join(PLACEHOLDER_NAMES), "|".join(sorted(FILE_EXTS)))
+_PLACEHOLDER = re.compile(_PH)
+_PLACEHOLDER_TOKEN = re.compile(r"[\"'(\[]*(?:%s:?)+[\"')\],;:.|]*" % _PH)
 _EDGE = "\"'()[]{}<>,;:=|*.!?#"
 _MAX_INT_DIGITS = 8  # 이보다 긴 정수(일련번호 꼴)는 로그 예시에 남기지 않는다
 
@@ -267,18 +270,31 @@ def pkg_version(v: Any) -> str | None:
 
 
 @functools.lru_cache(maxsize=1)
-def _closed_tokens() -> frozenset[str]:
-    """이 파일의 문자열 상수에 나오는 토큰(보고서 키·문구의 닫힌 어휘) + matobserver 오류 코드."""
-    out: set[str] = set()
+def _source_strings() -> tuple[str, ...]:
+    """이 파일의 문자열 상수(독스트링 제외 — 독스트링에는 설명용 예시 이름이 든다)와 `f(key=...)`로 쓴 키 이름."""
     try:
         tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Constant) and isinstance(node.value, str):
-                out.update(t.strip(".-+%").casefold() for t in _V_SPLIT.split(node.value))
-            elif isinstance(node, ast.keyword) and node.arg:  # dict(key=...) / .update(key=...) 로 쓴 키
-                out.add(node.arg.casefold())
     except Exception:  # noqa: BLE001
-        pass
+        return ()
+    docs = set()
+    for node in ast.walk(tree):
+        body = getattr(node, "body", None)
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and body \
+                and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant):
+            docs.add(id(body[0].value))
+    out: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docs:
+            out.append(node.value)
+        elif isinstance(node, ast.keyword) and node.arg:  # dict(key=...) / .update(key=...) 로 쓴 키
+            out.append(node.arg)
+    return tuple(out)
+
+
+@functools.lru_cache(maxsize=1)
+def _closed_tokens() -> frozenset[str]:
+    """이 파일의 문자열 상수에 나오는 토큰(보고서 키·문구의 닫힌 어휘) + matobserver 오류 코드."""
+    out = {t.strip(".-+%").casefold() for v in _source_strings() for t in _V_SPLIT.split(v)}
     out |= {c.casefold() for c in error_codes()}
     out.discard("")
     return frozenset(out)
@@ -380,24 +396,57 @@ FIELD_RULES: tuple[tuple[str, Callable[[str], bool]], ...] = (
 )
 
 
+CASE_NAMES = frozenset({"error_deck", "bending", "compression", "compression_dense"})
+LICENSE_ENV_NAMES = ("LSTC_LICENSE", "LSTC_LICENSE_SERVER", "LSTC_FILE", "ANSYSLMD_LICENSE_FILE", "ANSYSLI_SERVERS",
+                     "LM_LICENSE_FILE", "LSTC_LICENSE_SERVER_PORT")
+DISK_KINDS = frozenset({"binout", "d3plot", "d3dump_restart", "log", "deck", "other"})
+WATCH_KEYS = frozenset({"run_log", "solver_log", "binout", "d3plot"})
+
+
+def _block_key(k: str) -> bool:
+    return all(closed_name(p) for p in k.split("/"))
+
+
+#: 키가 데이터에서 오는 사전(경로 꼴 → 허용 키). 그 밖의 사전 키는 이 도구가 코드에 적은 것이고 `closed_text`로 본다
+KEY_RULES: tuple[tuple[str, Callable[[str], bool]], ...] = (
+    ("cases", _in(CASE_NAMES)),
+    ("config/batch_env/known", _in(KNOWN_ENV_NAMES)),
+    ("environment/license_env", _in(LICENSE_ENV_NAMES)),
+    ("cases/*/first_file_s", _in(WATCH_KEYS)),
+    ("cases/*/disk/by_kind_bytes", _in(DISK_KINDS)), ("disk/work_total/by_kind_bytes", _in(DISK_KINDS)),
+    ("cases/*/*logs", is_safe_filename),
+    ("cases/*/binout/blocks", _block_key),
+    ("cases/*/binout/blocks/*", lambda k: k in ("_state_dirs_listed", "_other_names", "error") or closed_name(k)),
+    ("cases/*/binout/required_missing", closed_name),
+    ("cases/*/extract/energy", closed_name),
+)
+
+
+def _match(path: Sequence[str], pattern: str) -> bool:
+    segs = pattern.split("/")
+    return len(segs) == len(path) and all(fnmatch.fnmatchcase(p, s) for p, s in zip(path, segs))
+
+
 def _rule_for(path: tuple[str, ...]) -> Callable[[str], bool] | None:
-    for pattern, rule in FIELD_RULES:
-        segs = pattern.split("/")
-        if len(segs) == len(path) and all(fnmatch.fnmatchcase(p, s) for p, s in zip(path, segs)):
-            return rule
-    return None
+    return next((rule for pattern, rule in FIELD_RULES if _match(path, pattern)), None)
+
+
+def _key_ok(path: tuple[str, ...], key: str) -> bool:
+    rule = next((r for pattern, r in KEY_RULES if _match(path, pattern)), None)
+    return closed_text(key) and (rule is None or rule(key))
 
 
 def validate_report(report: Any) -> list[tuple[str, str]]:
-    """규칙표 위반 목록 (경로, 종류). 종류: `key`(닫힌 어휘가 아닌 키), `unlisted_field`(표에 없는 문자열 필드),
-    `format`(규칙에 맞지 않는 값). 경로는 닫힌 키만 보여 주고, 문제 된 키·값 자체는 싣지 않는다."""
+    """규칙표 위반 목록 (경로, 종류). 종류: `key`(닫힌 어휘가 아니거나 그 사전의 키 목록 `KEY_RULES`에 없는 키),
+    `unlisted_field`(표에 없는 문자열 필드), `format`(규칙에 맞지 않는 값). 경로는 닫힌 키만 보여 주고(아니면 `?`),
+    문제 된 키·값 자체는 싣지 않는다."""
     out: list[tuple[str, str]] = []
 
     def walk(o: Any, path: tuple[str, ...], shown: tuple[str, ...]) -> None:
         if isinstance(o, Mapping):
             for k, v in o.items():
                 k = str(k)
-                ok = closed_text(k)
+                ok = _key_ok(path, k)
                 if not ok:
                     out.append(("/".join(shown) or "(top)", "key"))
                 walk(v, path + (k,), shown + ((k if ok else "?"),))
@@ -417,16 +466,9 @@ def validate_report(report: Any) -> list[tuple[str, str]]:
 
 @functools.lru_cache(maxsize=1)
 def _own_words() -> frozenset[str]:
-    """이 스크립트의 문자열 상수에 나오는 낱말(보고서 키·문구). 환경에서 얻은 「조각」이 이와 같으면 민감 값으로 보지 않는다."""
-    try:
-        tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
-    except Exception:  # noqa: BLE001
-        return frozenset()
-    words: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            words.update(w.lower() for w in re.split(r"[^0-9A-Za-z\uac00-\ud7a3]+", node.value) if w)
-    return frozenset(words)
+    """이 스크립트의 문자열 상수(독스트링 제외)에 나오는 낱말(보고서 키·문구). 환경에서 얻은 「조각」이 이와 같으면
+    민감 값으로 보지 않는다."""
+    return frozenset(w.lower() for v in _source_strings() for w in re.split(r"[^0-9A-Za-z\uac00-\ud7a3]+", v) if w)
 
 
 # ---- 민감 값 수집 ------------------------------------------------------------------------
@@ -573,6 +615,15 @@ def _is_ip(tok: str) -> bool:
     return False
 
 
+def _many_label_host(labels: Sequence[str]) -> bool:
+    """점이 2개 이상인 호스트 꼴(`srv01.rnd.acme`, `lic.cae.acme-internal`): 최상위 도메인 목록과 무관하게 호스트로 본다.
+    첫 마디가 코드 머리말(`CODE_HEADS`: 모듈·속성 경로)이거나 한 글자이거나 숫자로 시작하면(버전 `10.2.0.dev3`), 또는
+    마지막 마디가 숫자로 시작하면(버전) 호스트가 아니다."""
+    return (len(labels) >= 3 and all(labels) and len(labels[0]) > 1 and labels[0][0].isalpha()
+            and labels[0].lower() not in CODE_HEADS and labels[-1][0].isalpha()
+            and labels[-1].lower() not in FILE_EXTS)
+
+
 def _is_mixed_token(s: str) -> bool:
     return bool(re.search(r"[A-Za-z]", s) and re.search(r"\d", s))
 
@@ -671,14 +722,11 @@ class Masker:
         tok = m.group(0)
         labels = tok.split(".")
         last = labels[-1].lower()
-        if not last.isalpha() or last in FILE_EXTS:
+        if last in FILE_EXTS:
             return tok
-        if len(last) == 2 or last in GTLDS:
+        if last.isalpha() and (len(last) == 2 or last in GTLDS):
             return "<host>"
-        # 점이 2개 이상인 호스트 꼴은 최상위 도메인과 무관하게 가린다(코드의 모듈·속성 경로는 허용 목록)
-        if len(labels) >= 3 and labels[0].lower() not in CODE_HEADS and len(labels[0]) > 1:
-            return "<host>"
-        return tok
+        return "<host>" if _many_label_host(labels) else tok
 
     @staticmethod
     def _host_port(m: re.Match[str]) -> str:
@@ -837,9 +885,9 @@ def _leaks_in(s: str, sensitive: Sequence[tuple[str, str]], strict: bool) -> lis
         if "." in core and core not in SAFE_DOTTED and all(c.isascii() and (c.isalnum() or c in ".-") for c in core):
             labels = core.split(".")
             last = labels[-1].lower()
-            if all(labels) and last.isalpha() and len(last) >= 2 and last not in FILE_EXTS \
-                    and (strict or len(last) == 2 or last in GTLDS
-                         or (len(labels) >= 3 and len(labels[0]) > 1 and labels[0].lower() not in CODE_HEADS)):
+            if all(labels) and last not in FILE_EXTS and (
+                    (last.isalpha() and len(last) >= 2 and (strict or len(last) == 2 or last in GTLDS))
+                    or _many_label_host(labels)):
                 kinds.append("hostname")
         if not strict and "/" in core and not core.startswith(("/", "~", ".")) and "://" not in core:
             rel = re.sub(r":\d+$", "", core.split("::")[0]).rstrip(".,:;")
@@ -1478,8 +1526,7 @@ def environment_info() -> dict[str, Any]:
     info["git_dirty"] = None if status is None else bool(status)
     # 라이선스 관련 환경변수: 이름과 설정 여부만 (LSTC_LICENSE 는 정해진 종류 값 3가지만)
     lic = {}
-    for key in ("LSTC_LICENSE", "LSTC_LICENSE_SERVER", "LSTC_FILE", "ANSYSLMD_LICENSE_FILE", "ANSYSLI_SERVERS",
-                "LM_LICENSE_FILE", "LSTC_LICENSE_SERVER_PORT"):
+    for key in LICENSE_ENV_NAMES:
         v = os.environ.get(key)
         if v is None:
             continue
@@ -1726,8 +1773,7 @@ LABEL_WORDS = {"user": "user name", "host": "host name", "domain": "domain name"
 
 
 def _is_log_field(path: Sequence[str]) -> bool:
-    return any(len(segs) == len(path) and all(fnmatch.fnmatchcase(p, s) for p, s in zip(path, segs))
-               for segs in (f.split("/") for f in LOG_LINE_FIELDS))
+    return any(_match(path, f) for f in LOG_LINE_FIELDS)
 
 
 def redact_known_in_logs(report: Any, sensitive: Sequence[tuple[str, str]]) -> Any:
