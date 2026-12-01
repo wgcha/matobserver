@@ -392,7 +392,8 @@ class FlakyAdapter(_SB):
 
 class FallbackAdapter(_SB):
     """옵션 `fallback_calls`(run 호출 순번, 0부터)의 해석을 "implicit 실패 → explicit 폴백 성공"으로 돌려준다:
-    `fallback_used=True`, `mode_used="explicit"`, 곡선은 `bias` 배(폴백 해석의 계통 편차). 엔진→lsq 폴백 격리 시험용."""
+    `fallback_used=True`, `mode_used="explicit"`, 곡선은 `bias` 배(폴백 해석의 계통 편차). 엔진 폴백 경로(폴백 평가가
+    최적화기에 다른 평가와 똑같이 쓰이는지, 로그·이력 기록) 시험용."""
 
     name: ClassVar[str] = "fallback_beam"
     version: ClassVar[str] = "0.0.1"
