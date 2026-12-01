@@ -159,6 +159,8 @@ def _own_words() -> frozenset[str]:
 
 # ---- 민감 값 수집 ------------------------------------------------------------------------
 DERIVED = "redacted"  # 라벨: 환경변수·경로에서 나눈 조각. 그 밖의 라벨(user, host, domain, masked)은 식별 문자열
+#: 버전·숫자 꼴 조각(3.12.7, R16.1.0, v241, 900m)은 식별 정보가 아니고 보고서의 버전 값과 겹친다 → 조각에서 뺀다
+_VERSIONISH = re.compile(r"[vVrR]?\d+(?:[._-]\d+)*[A-Za-z]?")
 
 
 def _pieces(value: str) -> list[str]:
@@ -169,7 +171,7 @@ def _pieces(value: str) -> list[str]:
         piece = piece.strip(".")
         for cand in ([piece, piece.split(".")[0]] if "." in piece else [piece]):
             low = cand.lower()
-            if len(cand) < 3 or cand.isdigit() or low in _COMMON_PARTS or low in VOCAB or low in own:
+            if len(cand) < 3 or _VERSIONISH.fullmatch(cand) or low in _COMMON_PARTS or low in VOCAB or low in own:
                 continue
             if "{" in cand or "}" in cand or cand.startswith("<"):
                 continue
@@ -450,15 +452,36 @@ SAFE_DOTTED = frozenset({"solver.lsdyna.script", "solver.lsdyna.mode", "solver.l
                          "solver.lsdyna.executable"})
 
 
+def _substring_hit(value: str, low: str, strict: bool) -> bool:
+    """`value`가 `low`에 부분 문자열로 있는가. 엄격 모드(보고서)에서는 이 도구의 키·문구 낱말 「안쪽」에만 걸친 일치는
+    세지 않는다(사용자명이 `used` 같은 낱말의 일부일 때의 오탐 방지). 낱말 전체와 같거나 낱말 경계를 넘으면 센다."""
+    start = low.find(value)
+    while start != -1:
+        if not strict:
+            return True
+        end = start + len(value)
+        a, b = start, end
+        while a > 0 and (low[a - 1].isalnum()):
+            a -= 1
+        while b < len(low) and low[b].isalnum():
+            b += 1
+        token = low[a:b]
+        inside_one_word = token.isalnum() and token != value
+        if not (inside_one_word and token in _own_words()):
+            return True
+        start = low.find(value, start + 1)
+    return False
+
+
 def _leaks_in(s: str, sensitive: Sequence[tuple[str, str]], strict: bool) -> list[str]:
     kinds: list[str] = []
     low = s.casefold()
     for label, v in sensitive:
         vl = v.casefold()
         if label != DERIVED:
-            hit = vl in low if len(vl) > 2 or not vl.isascii() else vl in re.split(r"[^0-9a-z_]+", low)
+            hit = _substring_hit(vl, low, strict) if len(vl) > 2 or not vl.isascii() else vl in re.split(r"[^0-9a-z_]+", low)
         else:
-            hit = vl in low if len(vl) >= 5 else vl in re.split(r"[^0-9a-z_\uac00-\ud7a3-]+", low)
+            hit = _substring_hit(vl, low, strict) if len(vl) >= 5 else vl in re.split(r"[^0-9a-z_\uac00-\ud7a3-]+", low)
         if hit:
             kinds.append("known_value")
             break
@@ -784,6 +807,7 @@ def binout_inventory(rundir: Path) -> dict[str, Any]:
 
 
 PROBES = {  # 로그에서 세고 예시 줄을 남길 문구(판정이 아니라 관찰용)
+    "version_line": r"(?i)\b(?:version|revision)\b",
     "normal_termination": r"(?i)n\s*o\s*r\s*m\s*a\s*l\s+t\s*e\s*r\s*m\s*i\s*n\s*a\s*t\s*i\s*o\s*n",
     "error_termination": r"(?i)e\s*r\s*r\s*o\s*r\s+t\s*e\s*r\s*m\s*i\s*n\s*a\s*t\s*i\s*o\s*n",
     "problem_cycle": r"(?i)problem\s+cycle",
@@ -954,7 +978,17 @@ def _judge_logs(adapter: Any, rundir: Path) -> tuple[dict[str, Any], dict[str, s
     logs = read_logs(rundir) if rundir.is_dir() else {}
     info = judge(logs, termination_patterns=s.termination_patterns, license_patterns=s.license_patterns,
                  divergence_patterns=s.divergence_patterns, version_pattern=s.version_pattern)
-    return {"verdict": info.verdict, "phrase_matched": bool(info.message), "version": safe_version(info.version)}, logs
+    text = "\n".join(logs.values())
+    return {"verdict": info.verdict, "phrase_matched": bool(info.message), "version": safe_version(info.version),
+            # 설정의 라이선스 문구가 각각 몇 번 나왔는지(순서 = license_error_patterns 순서). 문구 본문은 싣지 않는다
+            "license_pattern_hits": [_count(pat, text) for pat in s.license_patterns]}, logs
+
+
+def _count(pattern: str, text: str) -> int | None:
+    try:
+        return len(re.findall(pattern, text))
+    except re.error:
+        return None
 
 
 def run_structural_case(adapter: Any, spec: Mapping[str, Any], root: Path, ncpu: int, timeout_s: float,
@@ -1413,7 +1447,13 @@ def main(argv: Sequence[str] | None = None, out_root: Path | None = None) -> int
         if args.label and not LABEL_OK.fullmatch(args.label):
             raise UsageError("--label may contain only letters, digits, '-' and '_' (max 40)")
         if args.mask_file:
-            return _mask_file(Path(args.mask_file), args.out, default_masker(extra), out_root, args.overwrite)
+            try:  # 설정을 읽을 수 있으면 배치 스크립트 경로·배치 환경 값도 민감 값에 넣는다
+                from matobserver.core.config import load_config
+
+                mcfg = load_config(args.config) if args.config else load_config()
+            except Exception:  # noqa: BLE001
+                mcfg = None
+            return _mask_file(Path(args.mask_file), args.out, default_masker(extra, cfg=mcfg), out_root, args.overwrite)
         stamp = _dt.datetime.now(_dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         out = resolve_out(args.out, out_root / f"g3_report_{stamp}.json", out_root, args.overwrite)
         work = resolve_workdir(args.workdir, out_root, out)

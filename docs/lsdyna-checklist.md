@@ -39,9 +39,9 @@ MPP 결과는 분할 수에 따라 미세하게 달라지므로 한 잡 안에�
 | 1 | `git pull` | 최신 코드 | — |
 | 2 | `scripts\windows\dev_update.bat` | `.venv` 갱신, 토큰 준비, `matobserver doctor` | 수 분 |
 | 3 | `scripts\windows\g3_collect.bat` | G3 수집: 오류 덱 1회 + 굽힘·압축 최소 케이스 실행 → `data\g3\g3_report_<UTC>.json` | 케이스당 상한 30분(기본) |
-| 4 | `scripts\windows\g3_pytest.bat` | `pytest -m lsdyna -v -rA` 실행 → `data\g3\pytest_lsdyna.txt`(마스킹본) | 수십 분 이상 |
+| 4 | `scripts\windows\g3_pytest.bat` | `pytest -m lsdyna -v -rA` 실행 → `data\g3\pytest_lsdyna.txt`(마스킹본). 이전 마스킹본은 먼저 지운다 | 수십 분 이상 |
 
-- 3번은 `python scripts\g3_collect.py`, 4번은 `pytest -m lsdyna -v`와 같다. bat은 clone의 `.venv`를 쓰고, 4번은 출력에 섞이는 로컬 경로를 가린 사본까지 만든다. `pytest`를 직접 돌렸다면 출력을 파일로 저장한 뒤 `.venv\Scripts\python.exe scripts\g3_collect.py --mask-file <파일>`로 가린다.
+- 3번은 `python scripts\g3_collect.py`, 4번은 `pytest -m lsdyna -v`와 같다. bat은 clone의 `.venv`를 쓰고, 4번은 출력에 섞이는 경로·이름을 가린 사본까지 만든다. `pytest`를 직접 돌렸다면 출력을 파일로 저장한 뒤 `.venv\Scripts\python.exe scripts\g3_collect.py --mask-file <파일> --out data\g3\<이름>.txt`로 가린다.
 - 3번이 끝나면 화면에 항목별 `[PASS]`/`[FAIL]`/`[INFO]`가 나온다. `FAIL`이 있어도 4번까지 진행한 뒤 함께 게시한다. 단, 3번에서 `LS-DYNA not available (LS-DYNA 없음)`이 나오면 §1 설정을 먼저 고친다.
 - 4번의 `test_g3_collect_item[...]` 시험은 같은 커밋에서 3번이 만든 보고서를 판정한다(해석을 다시 돌리지 않는다).
 
@@ -53,13 +53,14 @@ MPP 결과는 분할 수에 따라 미세하게 달라지므로 한 잡 안에�
 | `--only bending` / `compression` / `compression_dense` / `error` | 일부 케이스만 (쉼표로 여러 개) |
 | `--timeout 600` | 케이스당 시간 상한(초). 기본 = min(`solver.run_timeout_s`, 1800), 오류 덱은 300 |
 | `--ncpu 2` | 코어 수(기본 `solver.lsdyna.ncpu`) |
-| `--label 문구` | 보고서에 남길 메모(예: `no-license`) |
+| `--label 태그` | 보고서에 남길 짧은 태그(영문·숫자·`-`·`_`, 예: `no-license`) |
 | `--mask 단어` | 추가로 가릴 단어(회사명·과제명 등). 여러 번 지정 가능, 환경변수 `MATOBSERVER_G3_MASK`(쉼표 구분)도 됨 |
-| `--no-log-excerpts` | d3hsp·messag 발췌(앞 45줄·끝 60줄)를 넣지 않는다 |
+| `--log-excerpts` | d3hsp·messag의 앞 45줄·끝 60줄도 싣는다. 허용 목록의 낱말·숫자만 남고 나머지는 `<redacted>`가 된다(기본은 싣지 않음) |
+| `--out 파일` / `--overwrite` | 보고서 파일명. `data\g3` 아래만 받고, 이미 있는 파일은 `--overwrite`가 있어야 덮어쓴다 |
 | `--keep-workdir` | 실행 폴더 `data\g3\work`를 지우지 않는다(기본: 전 항목 통과 시 삭제, 실패 시 보존) |
-| `--workdir 폴더` | 실행 폴더 변경. 시작할 때 비우므로, 이 도구가 만든 폴더나 빈 폴더만 받는다 |
+| `--workdir 폴더` | 실행 폴더 변경. 시작할 때 비우므로 이 도구가 만든 폴더나 빈 폴더만 받고, 출력 폴더(`data\g3`) 자체나 그 상위·보고서가 든 폴더는 거부한다 |
 
-선택 — 라이선스가 없는 상태 관찰(§5 G3-L): 라이선스를 쓸 수 없는 상태에서 아래를 한 번 실행한다. 오류 덱 1회만 돌려 로그 문구와 대기 시간을 남긴다.
+선택 — 라이선스가 없는 상태 관찰(§5 G3-L): 라이선스를 쓸 수 없는 상태에서 아래를 한 번 실행한다. 오류 덱 1회만 돌려 설정한 라이선스 문구의 일치 횟수와 대기 시간을 남긴다(로그 원문은 보고서에 싣지 않는다).
 
 ```
 scripts\windows\g3_collect.bat --only error --timeout 300 --label no-license
@@ -71,13 +72,13 @@ scripts\windows\g3_collect.bat --only error --timeout 300 --label no-license
 
 | 판정 ID | 내용 | 보고서 위치 | 관련 설정·설계 검토 |
 | --- | --- | --- | --- |
-| G3-V | LS-DYNA 버전 문자열이 `version_pattern`으로 잡히는가 | `lsdyna.version`, `cases.*.logs.d3hsp.head` | `solver.lsdyna.version_pattern` |
-| G3-T1 | 정상 종료 문구 | `cases.bending.judge`, `logs.*.tail` | `solver.lsdyna.termination_patterns.normal` |
-| G3-T2 | 오류 종료 문구(일부러 틀린 덱) | `cases.error_deck` | `termination_patterns.error`, 배치 종료 코드 |
+| G3-V | LS-DYNA 버전 문자열이 `version_pattern`으로 잡히는가 | `lsdyna.version`, `cases.*.log_probes.version_line` | `solver.lsdyna.version_pattern` |
+| G3-T1 | 정상 종료 문구 | `cases.bending.judge`, `log_probes.normal_termination` | `solver.lsdyna.termination_patterns.normal` |
+| G3-T2 | 오류 종료 문구(일부러 틀린 덱) | `cases.error_deck.judge`, `log_probes.error_termination` | `termination_patterns.error`, 배치 종료 코드 |
 | G3-B | binout에 추출기가 읽는 키가 있는가(rcforc·nodout·glstat) | `cases.*.binout.blocks`(블록 → 변수·모양, `ids`·`side` 값) | `rcforc_side_codes`, 변수명 |
 | G3-I | implicit이 explicit 폴백 없이 수렴했는가 | `cases.*.state`·`mode_used`·`fallback_used`·`log_probes` | 레시피 implicit 제어 카드 |
 | G3-S | 평가 1회 스텝 수·소요 시간 | `cases.*.steps`(`n_steps`, `min_steps_from_dtmax`, `seconds_per_step`), `elapsed_s` | 설계 검토 H3, `alignment.output_oversample`·`elastic_min_points` |
-| G3-L | 라이선스 대기가 없었는가 | `cases.*.started_utc`·`ended_utc`·`first_file_s`(시작 후 첫 로그·binout이 생긴 시각)·`license_waits` | 설계 검토 H5, `license_error_patterns` |
+| G3-L | 라이선스 대기가 없었는가 | `cases.*.started_utc`·`ended_utc`·`first_file_s`(시작 후 첫 로그·binout이 생긴 시각)·`license_waits`·`judge.license_pattern_hits`(설정 문구별 일치 횟수) | 설계 검토 H5, `license_error_patterns` |
 | G3-D | 잡 1건(기본 평가 횟수)의 디스크 여유 | `cases.*.disk`(종류별 바이트), `disk.work.free_bytes` | `solver.keep_all_files`·`keep_d3plot` |
 | G3-M | 보고서에 민감 문자열이 남지 않았는가 | `masking.leak_check` | — |
 
@@ -90,11 +91,24 @@ scripts\windows\g3_collect.bat --only error --timeout 300 --label no-license
 | `compression` | 축대칭 원기둥 D10·h10 mm, ELFORM 15 12×24, 폴리머형 테이블, μ 0.1, 공칭 변형률 0.3, 균일 출력 간격 | 압축 평가 1회 비용(기준) |
 | `compression_dense` | 위와 같고 출력 간격·implicit `DTMAX`만 엔진 규칙(탄성 구간이 비교 구간의 3%)으로 축소 → 최소 약 4,000스텝 | 설계 검토 H3의 실제 비용 |
 
-마스킹: 저장소·홈·임시 폴더는 `<repo>`·`<home>`·`<temp>`로, 그 밖의 절대 경로는 `<path>`로, 호스트명·사용자명·도메인은 `<host>`·`<user>`·`<domain>`으로 바꾼다. `포트@서버`, IP, 메일, URL, 긴 토큰·해시, d3hsp 머리말의 `Licensed to`·`Hostname` 값도 가린다. 가린 뒤 다시 검사해 남은 것이 있으면 보고서를 쓰지 않는다(종료 코드 3). 회사명처럼 스크립트가 알 수 없는 단어는 `--mask`로 지정한다.
+보고서에 싣는 것과 싣지 않는 것(공개 게시 전제):
+
+| 구분 | 내용 |
+| --- | --- |
+| 싣는다 | 숫자·불리언·열거 값(상태, 판정, 스텝 수, 시간, 바이트), binout 블록·변수 이름(영숫자·밑줄만), `R16.1.0 MPP d` 꼴 버전, 아는 파일명(`d3hsp`, `binout`, `main.k` 등), 문구별 일치 횟수 |
+| 걸러서 싣는다 | 로그 예시 줄(`log_probes.*.examples`, `--log-excerpts`의 앞·끝 줄): 허용 목록에 있는 낱말·숫자·날짜·버전 토큰만 남기고 나머지 토큰은 `<redacted>` |
+| 싣지 않는다 | 경로, 명령줄 인자, 환경변수 값, 정규식 본문, 종료 메시지 원문, 예외 메시지, 라이선스·대기 관련 줄(횟수만), 모르는 파일명 |
+| 설정 요약 | `batch_command`는 실행기 종류(`cmd`·`python` 등 아는 이름, 아니면 `other`)·인자 수·치환 키만, `batch_env`는 이름과 설정 여부만, 문구 정규식은 기본값 여부만 |
+
+쓰기 전 검사: 이 PC의 사용자명·호스트명·도메인(길이와 무관, 한글 포함), 홈 경로 구성 요소, 서버·토큰 환경변수 값, 배치 스크립트 경로 조각과 `--mask` 단어가 보고서에 남았는지, 그리고 IP(v4·v6)·호스트 이름 꼴·드라이브/UNC/상대 경로·`@` 토큰·긴 토큰이 있는지 마스킹과 별도 방식으로 다시 본다. 걸리면 보고서를 쓰지 않는다(종료 코드 3).
+
+`pytest` 출력(`g3_pytest.bat`, `--mask-file`)은 자유 텍스트라 같은 규칙으로 치환한다: 경로는 통째로 `<path>`(확장자만 남김, 저장소 안의 실제 파일만 상대 경로 유지), URL·IP·`호스트:포트`·호스트 이름·`@` 토큰·토큰 값은 자리표시로, 라이선스·호스트 정보 줄은 허용 목록 낱말만 남긴다. 검사에 걸린 줄은 줄 전체를 `<line redacted>`로 바꾼다.
+
+한계 — 게시 전에 직접 확인할 것: 스크립트는 이 PC의 환경에서 알 수 있는 이름만 안다. 환경변수·설정에 드러나지 않는 회사명·과제명·서버 이름이 `pytest` 출력의 문장 속에 섞여 있으면 걸러지지 않는다. 그런 단어는 `--mask 단어`(또는 `MATOBSERVER_G3_MASK`)로 지정하고, 두 파일을 한 번 읽어 본 뒤 게시한다.
 
 ## 4. 붙여 올 것
 
-GitHub 이슈 댓글에 아래를 붙인다. 게시 전에 한 번 훑어본다.
+GitHub 이슈 댓글에 아래를 붙인다. 게시 전에 두 파일을 직접 읽어 회사명·서버 이름 등이 남지 않았는지 확인한다(§3 한계).
 
 | # | 파일 | 붙이는 방법 |
 | --- | --- | --- |
@@ -114,16 +128,17 @@ GitHub 이슈 댓글에 아래를 붙인다. 게시 전에 한 번 훑어본다.
 | `LS-DYNA not available (LS-DYNA 없음)` | 배치 스크립트 미설정·파일 없음·실행 불가 | §1 설정 확인 후 3번 재실행. `matobserver doctor`의 D03·D04도 확인 |
 | `FAILED ... .venv not found` (코드 32) | 2번을 건너뜀 | `scripts\windows\dev_update.bat` 실행 |
 | 종료 코드 2 | 설정 파일 없음·YAML 오류·인자 오류 | 메시지대로 수정 |
-| 종료 코드 3 (마스킹 후 민감 문자열 남음) | 보고서를 쓰지 않음 | `--mask 단어` 추가 또는 `--no-log-excerpts`로 재실행 |
+| 종료 코드 3 (잔류 검사에 걸림) | 보고서를 쓰지 않음. 화면에 걸린 종류가 나온다(`known_value`, `hostname`, `ip_address` 등) | `--log-excerpts`를 썼다면 빼고 재실행. 그래도 같으면 화면의 종류를 알려 주고(값은 적지 않는다) `--only`로 케이스를 나눠 재실행 |
+| `g3_pytest.bat`이 `FAILED: masking did not succeed` (코드 3) | 마스킹본이 없다(이전 파일도 지워짐) | `pytest_lsdyna_raw.txt`는 게시하지 않는다. 통과·실패 테스트 이름만 손으로 적어 게시 |
 | 케이스 `state=timeout` | 케이스 상한 초과 | `--timeout`을 늘리거나 `--skip-dense`. 경과 시간·`first_file_s`를 그대로 게시 |
 | `error_deck`이 `state=timeout`, 뒤 케이스 `skipped` | 몇 초면 끝날 덱이 300초 안에 끝나지 않음 — 라이선스 대기열이거나 배치 기동이 멈춤 | 보고서 게시(`first_file_s`·`logs` 확인용). 라이선스 상태 확인 후 재실행 |
 | 케이스 `state=license_timeout`, 뒤 케이스 `skipped` | 라이선스를 받지 못함 | 라이선스 상태 확인 후 재실행. 보고서는 게시(문구 확인용) |
-| G3-V FAIL | 버전 문구가 정규식과 다름 | 게시 → `version_pattern` 수정안 회신(설정만) |
+| G3-V FAIL | 버전 문구가 정규식과 다름 | 게시(`log_probes.version_line` 예시 줄이 근거) → `version_pattern` 수정안 회신(설정만). 예시 줄이 `<redacted>`뿐이면 `--log-excerpts --only error`로 한 번 더 |
 | G3-T1 FAIL | 정상 종료 문구 불일치, 또는 정상 문구가 있는데 배치 종료 코드 ≠ 0 | 게시 → `termination_patterns` 또는 배치 스크립트 종료 코드 처리 회신 |
 | G3-T2 FAIL (`verdict=unknown`) | 오류 종료 문구 불일치 | 게시 → `termination_patterns.error` 수정안 회신 |
 | G3-T2 FAIL (`verdict=license`) | 오류 덱이 라이선스 단계에서 끝남 | 라이선스 확인 후 재실행 |
 | G3-B FAIL | binout 변수명·블록 구조가 추정과 다름 | 게시 → 추출기 코드 수정(개발 측). `binout.blocks` 전체가 근거 |
-| G3-I FAIL | implicit 발산 또는 explicit 폴백 사용 | 게시(`implicit_logs`·`log_probes` 포함) → 레시피 implicit 제어 카드 조정(개발 측) |
+| G3-I FAIL | implicit 발산 또는 explicit 폴백 사용 | 게시(`implicit_judge`·`implicit_log_probes` 포함) → 레시피 implicit 제어 카드 조정(개발 측) |
 | G3-S FAIL (`n_steps` 없음) | glstat `cycle`·로그 `Problem cycle`을 찾지 못함 | 게시 → 로그 발췌로 스텝 수 문구 확인(개발 측) |
 | G3-S 통과지만 평가 1회가 수 분 이상 | 잡 1건이 하루 단위가 될 수 있음(H3) | 게시 → 임시 완화값(`alignment.output_oversample` 4 → 1–2, `alignment.elastic_min_points` 축소) 회신 후 적용 |
 | G3-L FAIL | 라이선스 재시도가 있었거나 첫 로그가 120초 넘게 늦음(대기열 의심) | 게시 → 대기열 설정이면 `license_error_patterns`로는 잡히지 않으므로 아래 「잡 실행 중 수동 중단」 절차 적용 |
@@ -151,9 +166,9 @@ GitHub 이슈 댓글에 아래를 붙인다. 게시 전에 한 번 훑어본다.
 | --- | --- | --- |
 | `solver.yaml` → `rcforc_side_codes` | `{slave: 0, master: 1}` | `cases.*.binout.blocks.rcforc.side`·`ids`, S-6·S-16 기울기 |
 | binout 변수명 | elout/solid `sig_xx`, nodout `x_displacement` | `cases.*.binout.blocks` |
-| `solver.lsdyna.termination_patterns` | Normal/Error termination(공백 포함 2종) | G3-T1·T2, `logs.*.tail` |
-| `solver.lsdyna.license_error_patterns` | license, lmgrd, FlexNet, Unable to checkout | 라이선스 없는 상태 보고서(§2 선택 항목) |
-| `solver.lsdyna.version_pattern` | `R\d+…(SMP|MPP)` | G3-V, `logs.d3hsp.head` |
+| `solver.lsdyna.termination_patterns` | Normal/Error termination(공백 포함 2종) | G3-T1·T2, `log_probes.normal_termination`·`error_termination` 예시 줄 |
+| `solver.lsdyna.license_error_patterns` | license, lmgrd, FlexNet, Unable to checkout | 라이선스 없는 상태 보고서(§2 선택 항목)의 `judge.license_pattern_hits`·`log_probes.license.count`. 문구 원문은 보고서에 없으므로, 일치 횟수가 0이면 `data\g3\work`의 로그를 직접 열어 문구만 옮겨 적는다(서버 이름 제외) |
+| `solver.lsdyna.version_pattern` | `R\d+…(SMP|MPP)` | G3-V, `log_probes.version_line` 예시 줄 |
 | 초기 관통·수렴 실패 문구 | 정규식 기본값 | `log_probes.penetration`·`convergence` 예시 줄 |
 | `solver.yaml` → `long_format` | `auto` | S-9 |
 | `*PARAMETER` 자유 형식 `R name,value` | `%.10e` | S-6(값이 반영되지 않으면 기울기가 어긋남) |

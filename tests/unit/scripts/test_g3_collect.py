@@ -167,8 +167,11 @@ def test_collect_sensitive_reads_config_values():
     cfg = {"solver.lsdyna.script": r"D:\cae_team7\dyna\run_site.bat", "solver.lsdyna.batch_env": {"LSTC_SERVER": "licbox9"},
            "solver.lsdyna.batch_command": ["cmd", "/c", "{script}", "i={main}", "memory=900m", r"E:\mpi_acme\mpiexec.exe"]}
     vals = {v for _, v in g.collect_sensitive({}, cfg, probe_machine=False)}
-    assert {"cae_team7", "run_site.bat", "licbox9", "mpi_acme", "900m"} <= vals
-    assert not any("{" in v for v in vals) and "cmd" not in vals
+    assert {"cae_team7", "run_site.bat", "licbox9", "mpi_acme"} <= vals
+    assert not any("{" in v for v in vals) and "cmd" not in vals and "900m" not in vals  # 숫자·버전 꼴은 뺀다
+    versions = g.collect_sensitive({}, {"solver.lsdyna.script": r"C:\LSDYNA\R16.1.0\v241\py3.12.7\run_site.bat"},
+                                   probe_machine=False)
+    assert {v for _, v in versions} == {"py3.12.7", "py3", "run_site.bat", "run_site"}
 
 
 # ================================================================ 어휘 허용 목록
@@ -214,6 +217,15 @@ def test_find_leaks_returns_kinds_not_values_and_respects_safe_strings():
             "R16.1.0 MPP d", "Linux 6.18.44-fc-v1045", "2026-12-01T07:11:53Z", "x120 evals = 0.07 h; 1.5 MB",
             "[d3hsp] N o r m a l    t e r m i n a t i o n", "budget.default_max_evaluations", "0.6.0", "07dede44de81"]
     assert g.find_leaks(safe, m.sensitive, strict=True) == []
+
+
+def test_strict_check_ignores_usernames_inside_this_tools_own_words():
+    """사용자명이 보고서 키·문구 낱말의 일부(예: `mode_used` 안의 `use`)여도 오탐하지 않고, 따로 나오면 잡는다."""
+    sens = [("user", "use"), ("user", "lee")]
+    assert g.find_leaks(["mode_used", "fallback_used", "elapsed_s", "no license wait observed"], sens, strict=True) == []
+    assert g.find_leaks(["run by use", "host of lee", "x-use_d"], sens, strict=True) == [
+        (0, "known_value"), (1, "known_value"), (2, "known_value")]
+    assert g.find_leaks(["mode_used"], sens) == [(0, "known_value")]  # 자유 텍스트 모드는 그대로 부분 문자열
 
 
 def test_mask_text_checked_removes_lines_the_masker_missed():
@@ -507,7 +519,9 @@ def test_collect_with_fake_solver_end_to_end(tmp_path):
         assert c["steps"]["min_steps_from_dtmax"] == 836 and c["disk"]["by_kind_bytes"]["binout"] > 0
         assert c["started_utc"] <= c["ended_utc"] and "solver_log" in c["first_file_s"]
         assert c["logs"]["d3hsp"]["head"] and c["log_probes"]["normal_termination"]["count"] >= 1
-        assert c["judge"] == {"verdict": "normal", "phrase_matched": True, "version": "R13.1.1 SMP d"}
+        assert c["judge"] == {"verdict": "normal", "phrase_matched": True, "version": "R13.1.1 SMP d",
+                              "license_pattern_hits": [0, 0, 0, 0, 0]}
+        assert c["log_probes"]["version_line"]["examples"][0].split() == "[d3hsp] | Version : smp d R13.1.1 |".split()
         assert "termination_message" not in c and "warnings" not in c  # 자유 텍스트 필드는 없다
     err = raw["cases"]["error_deck"]
     assert err["state"] == "error" and "termination_message" not in err
