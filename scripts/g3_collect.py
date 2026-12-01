@@ -499,7 +499,7 @@ DERIVED = "redacted"  # 라벨: 환경변수·경로에서 나눈 조각. 그 �
 _VERSIONISH = re.compile(r"[vVrR]?\d+(?:[._-]\d+)*[A-Za-z]?")
 #: 점 표기 값(FQDN·도메인·파일명)에서 민감 조각으로 보지 않는 일반 마디: 흔한 최상위 도메인·사내망 접미사(`GTLDS`:
 #: local, lan, corp, internal …), 파일 확장자, 그 밖의 일반 마디. 2글자 마디(국가 도메인 kr·jp, co)는 길이로 빠진다
-GENERIC_LABELS = GTLDS | FILE_EXTS | frozenset("www lic dat dll ad dc domain ac".split())
+GENERIC_LABELS = GTLDS | FILE_EXTS | frozenset({"www", "lic", "dat", "dll", "domain"})
 #: `포트@호스트`(FlexLM `27000@srv`), `호스트:포트`의 호스트 자리
 _PORT_AT_HOST = re.compile(r"(?<![\w.-])\d{1,5}@([A-Za-z0-9][\w.-]*)", re.ASCII)
 _HOST_COLON_PORT = re.compile(r"(?<![\w.-])([A-Za-z0-9][\w.-]*):\d{1,5}(?![\w.:])", re.ASCII)
@@ -657,15 +657,17 @@ CODE_HEADS = frozenset("""matobserver numpy np scipy pytest lasso gmsh pluggy ya
     worker runtime logging doctor registry recipes cli mesh geometry objective cases identifiability material result
     uncertainty spec prep prepared case settings ref info tok rep res cfg ss st ex rec raw report adapter mod obj
     exc excinfo monkeypatch capsys tmp_path request""".split())
-#: \ubcf4\uc774\uc9c0 \uc54a\ub294 \ubb38\uc790: \uc81c\ub85c\ud3ed\u00b7\ubc29\ud5a5 \uc81c\uc5b4\u00b7\uc11c\uc2dd \ubb38\uc790, \ud55c\uae00 \ucc44\uc6c0 \ubb38\uc790(U+115F\u00b7U+1160\u00b7U+3164\u00b7U+FFA0), \ud06c\uba54\ub974 \ubaa8\uc74c(U+17B4\u00b7U+17B5),
-#: \ubabd\uace8 \uc790\ud615 \uc120\ud0dd\uc790, \uc774\uccb4 \uc120\ud0dd\uc790, \ud0dc\uadf8 \ubb38\uc790, \uc810\uc790 \ube48\uce78, C0\u00b7C1 \uc81c\uc5b4 \ubb38\uc790(\ud0ed\u00b7\uc904\ubc14\uafc8 \uc81c\uc678)
+#: 보이지 않는 문자: 제로폭·방향 제어·서식 문자, 한글 채움 문자(U+115F·U+1160·U+3164·U+FFA0), 크메르 모음(U+17B4·U+17B5),
+#: 몽골 자형 선택자, 이체 선택자, 태그 문자, 점자 빈칸, C0·C1 제어 문자(탭·줄바꿈 제외)
 _ZERO_WIDTH = re.compile("[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e"
                          "\u2060-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0\U000e0000-\U000e007f"
                          "\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
-#: ANSI \uc774\uc2a4\ucf00\uc774\ud504(CSI `ESC[31m`, OSC `ESC]\u2026BEL`, 2\uae00\uc790 `ESC x`) \u2014 \ub0b1\ub9d0 \uc911\uac04\uc5d0 \ub4e0 \uc0c9 \ucf54\ub4dc\ub3c4 \uc9c0\uc6b4\ub2e4
+#: ANSI 이스케이프(CSI `ESC[31m`, OSC `ESC]…BEL`, 2글자 `ESC x`) — 낱말 중간에 든 색 코드도 지운다
 _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x9b[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b[@-_]")
-#: JSON\u00b7\ud30c\uc774\uc36c \ubb38\uc790\uc5f4\uc758 `\uXXXX`(\uc11c\ub85c\uac8c\uc774\ud2b8 \uc30d \ud3ec\ud568) \uc774\uc2a4\ucf00\uc774\ud504 \u2014 \ud480\uc5b4\uc11c \uac80\uc0ac\ud55c\ub2e4
-_U_ESCAPE = re.compile(r"\\u(d[89ab][0-9a-f]{2})\\u(d[c-f][0-9a-f]{2})|\\u([0-9a-f]{4})", re.IGNORECASE)
+#: JSON·파이썬 문자열의 `\uXXXX`(서로게이트 쌍 포함) 이스케이프 — 풀어서 검사한다. 앞의 역슬래시가 짝수 개일 때만
+#: (`C:\\Users\\ubeef`의 `\\u`는 이스케이프된 역슬래시 + u)
+_U_ESCAPE = re.compile(r"(?<!\\)((?:\\\\)*)\\u(?:(d[89ab][0-9a-f]{2})\\u(d[c-f][0-9a-f]{2})|([0-9a-f]{4}))",
+                       re.IGNORECASE)
 _LONG_TOKEN = re.compile(r"[A-Za-z0-9+=]{24,}")
 _SECRET_KV = re.compile(
     r"(?i)([\w.-]*(?:token|secret|passw(?:or)?d|pwd|api[_-]?key|credential|auth)[\w.-]*)([\"']?\s*[:=]\s*[\"']?)([^\s\"',;<][^\s\"',;]*)")
@@ -677,13 +679,13 @@ _LICENSE_LINE = re.compile(r"(?i)licen[sc]|lmgrd|flexnet|flexlm|lstc_|ansyslmd|c
 
 
 def _unescape_u(m: re.Match[str]) -> str:
-    if m.group(3):
-        cp = int(m.group(3), 16)
+    if m.group(4):
+        cp = int(m.group(4), 16)
         if 0xD800 <= cp <= 0xDFFF:
-            return ""  # 짝 없는 서로게이트
+            return m.group(1)  # 짝 없는 서로게이트
     else:
-        cp = 0x10000 + ((int(m.group(1), 16) - 0xD800) << 10) + (int(m.group(2), 16) - 0xDC00)
-    return " " if cp in (0x0A, 0x0D) else chr(cp)  # 줄 구조는 바꾸지 않는다
+        cp = 0x10000 + ((int(m.group(2), 16) - 0xD800) << 10) + (int(m.group(3), 16) - 0xDC00)
+    return m.group(1) + (" " if cp in (0x0A, 0x0D) else chr(cp))  # 줄 구조는 바꾸지 않는다
 
 
 def normalize_text(s: str) -> str:

@@ -97,7 +97,7 @@ scripts\windows\g3_collect.bat --only error --timeout 300 --label no-license
 
 | 구분 | 내용 |
 | --- | --- |
-| 싣는다 | 숫자·불리언·열거 값(상태, 판정, 스텝 수, 시간, 바이트), 고정 어휘로 된 binout 블록·변수 이름(그 밖의 이름은 개수만), `R16.1.0 MPP d` 꼴 버전, 고정 목록의 파일명, 문구별 일치 횟수 |
+| 싣는다 | 숫자·불리언·열거 값(상태, 판정, 스텝 수, 시간, 바이트), 고정 어휘로 된 binout 블록·변수 이름(그 밖의 이름은 개수만), `R16.1.0 MPP d` 꼴 버전(점 0–2개. 점 없는 `R740`은 `SMP`/`MPP`가 붙었을 때만, 아니면 `other`), 고정 목록의 파일명, 문구별 일치 횟수 |
 | 파일명 | LS-DYNA 표준 출력 이름(`d3hsp`, `messag`, `binout`·`binout0000`, `d3plot`·`d3plot01`, `d3dump`, `glstat`, `mes0000` 등)과 이 도구가 만드는 정확한 이름(`main.k`, `mo_*.k`, `mo_run.log` 등)만 그대로 싣는다. 모르는 파일명은 이름을 싣지 않고 `<other>`(+ 아는 확장자 `.k`·`.log` 등)로만 적는다 |
 | 로그 버전 줄 | 원문 줄을 싣지 않고 닫힌 형식 캡처만: 버전(`R16.1.0`), 리비전(`R16.1-117-g…`), `smp`/`mpp`, 정밀도(`log_probes.version_line.captures`). 버전은 점이 1–2개인 꼴(`R16.1`, `R16.1.0`)이거나 바로 앞에 `Version :`·`Revision`·`smp`/`mpp`가 있을 때만 받는다 — `Hostname R740 version`의 `R740`, IPv4 꼴 `R10.20.30.40`은 싣지 않는다 |
 | 종료 문구 | 일치한 글자·공백 꼴만(`log_probes.*_termination.forms`) |
@@ -177,7 +177,7 @@ GitHub 이슈 댓글에 아래를 붙인다. 게시 전에 두 파일을 직접 
 | 케이스 `state=timeout` | 케이스 상한 초과 | `--timeout`을 늘리거나 `--skip-dense`. 경과 시간·`first_file_s`를 그대로 게시 |
 | `error_deck`이 `state=timeout`, 뒤 케이스 `skipped` | 몇 초면 끝날 덱이 300초 안에 끝나지 않음 — 라이선스 대기열이거나 배치 기동이 멈춤 | 보고서 게시(`first_file_s`·`logs` 확인용). 라이선스 상태 확인 후 재실행 |
 | 케이스 `state=license_timeout`, 뒤 케이스 `skipped` | 라이선스를 받지 못함 | 라이선스 상태 확인 후 재실행. 보고서는 게시(문구 확인용) |
-| G3-V FAIL | 버전 문구가 정규식과 다름 | 게시(`log_probes.version_line.captures` — 버전·리비전·smp/mpp·정밀도 캡처가 근거) → `version_pattern` 수정안 회신(설정만). 캡처가 비어 있으면 `--log-excerpts --only error`로 한 번 더(d3hsp 앞 줄의 고정 어휘·점이 든 버전 토큰이 남는다) |
+| G3-V FAIL | 버전 문구가 정규식과 다름, 또는 정규식이 버전 꼴이 아닌 것(`Hostname R740` 같은 이름)을 잡아 `solver_version`이 `other` | 게시(`log_probes.version_line.captures` — 버전·리비전·smp/mpp·정밀도 캡처가 근거) → `version_pattern` 수정안 회신(설정만). 캡처가 비어 있으면 `--log-excerpts --only error`로 한 번 더(d3hsp 앞 줄의 고정 어휘·점이 든 버전 토큰이 남는다) |
 | G3-T1 FAIL | 정상 종료 문구 불일치, 또는 정상 문구가 있는데 배치 종료 코드 ≠ 0 | 게시 → `termination_patterns` 또는 배치 스크립트 종료 코드 처리 회신 |
 | G3-T2 FAIL (`verdict=unknown`) | 오류 종료 문구 불일치 | 게시 → `termination_patterns.error` 수정안 회신 |
 | G3-T2 FAIL (`verdict=license`) | 오류 덱이 라이선스 단계에서 끝남 | 라이선스 확인 후 재실행 |

@@ -964,6 +964,15 @@ def test_collect_sensitive_dotted_middle_labels_and_host_positions():
     assert "r750" not in g._pieces(r"D:\LSDYNA\R16.1.0\v241\r750\x.k")  # 경로 속 버전 꼴은 호스트 자리가 아니면 뺀다(한계)
 
 
+def test_collect_sensitive_machine_fqdn_labels(monkeypatch):
+    """B1: 이 PC의 FQDN(socket.getfqdn)도 첫 마디와 가운데 마디를 같은 라벨(host)로 넣는다."""
+    monkeypatch.setattr(g.socket, "getfqdn", lambda: "ws01.rnd.zetacorp.local")
+    monkeypatch.setattr(g.socket, "gethostname", lambda: "ws01")
+    vals = {(label, v) for label, v in g.collect_sensitive({}, probe_machine=True)}
+    assert {("host", "ws01.rnd.zetacorp.local"), ("host", "ws01"), ("host", "rnd"), ("host", "zetacorp")} <= vals
+    assert not {v for _l, v in vals} & {"local", "LOCAL"}
+
+
 def test_collect_sensitive_whole_values_of_license_server_key_variables():
     """N4: 이름에 LIC·SERVER·HOST·TOKEN·KEY·SECRET·PASS가 든 환경변수(표준 밖 이름 포함)는 값 전체도 넣는다."""
     env = {"LSDYNA_LIC": "27000@lic7.cae.zetacorp.co.kr", "SITE_KEY": "zk-9f8e", "LIC_SRV": "r750:1055",
@@ -981,6 +990,7 @@ def test_collect_sensitive_whole_values_of_license_server_key_variables():
     ("ZETA\u3164CORP", "ZETACORP"), ("zeta\u17b4corp", "zetacorp"), ("\uffa0kc\u115f\u2800", "kc"), ("k\ufe0fc", "kc"),
     ("\\u007aeta\\u0063orp", "zetacorp"), ("\\ud83d\\ude00 x", "\U0001f600 x"), ("\\ud800 x", " x"),
     ("a\\u000ab", "a b"), ("\\u005cu007a", "z"), ("\\u001b[31mred", "red"),
+    ("C:\\\\Users\\\\ubeef", "C:\\\\Users\\\\ubeef"),  # 이스케이프된 역슬래시 + u 는 이스케이프가 아니다
 ])
 def test_normalize_text_removes_ansi_invisible_and_unescapes_u(raw, norm):
     assert g.normalize_text(raw) == norm
