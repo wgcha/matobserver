@@ -28,6 +28,7 @@ import argparse
 import ast
 import dataclasses
 import datetime as _dt
+import fnmatch
 import functools
 import getpass
 import importlib.util
@@ -42,6 +43,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
@@ -75,10 +77,11 @@ _COMMON_PARTS = frozenset("""users user home root documents desktop downloads ap
     none null network http https file ftp set empty yes no on off auto path cmd exe bat""".split()) | {
     "program files", "program files (x86)", "ansys inc"}
 _ENV_SENSITIVE_NAME = re.compile(
-    r"(?i)licen|lstc|ansys|lm_|flex|server|host|token|secret|passw|pwd|credential|auth|proxy|domain|user|logon|computer|home")
+    r"(?i)licen|lstc|ansys|lm_|flex|server|host|token|secret|passw|pwd|credential|auth|proxy|domain|user|logon|computer|"
+    r"home|client|onedrive|session")
 _IDENTITY_ENV = (("user", "USERNAME"), ("user", "USER"), ("user", "LOGNAME"), ("host", "COMPUTERNAME"),
                  ("host", "HOSTNAME"), ("domain", "USERDOMAIN"), ("domain", "USERDNSDOMAIN"), ("host", "LOGONSERVER"),
-                 ("domain", "USERDOMAIN_ROAMINGPROFILE"))
+                 ("domain", "USERDOMAIN_ROAMINGPROFILE"), ("host", "CLIENTNAME"))
 
 #: 로그 발췌에 남겨도 되는 낱말(소문자). 여기에 없는 낱말·숫자 아닌 토큰은 `<redacted>`
 VOCAB = frozenset("""
@@ -111,36 +114,281 @@ VOCAB = frozenset("""
 _NUM = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eEdD][-+]?\d+)?%?")
 _DATE_TIME = re.compile(r"\d{1,4}([/-])\d{1,2}\1\d{1,4}|\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?")
 _VERSION_TOKEN = re.compile(r"[Rr]\d+(?:\.\d+){0,3}")
+_REVISION = re.compile(r"R\d+(?:\.\d+){0,3}-\d+-g[0-9a-f]{6,12}")
+_DOTNUM = re.compile(r"\d+(?:\.\d+){0,2}")
+_ISO = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
 _PLACEHOLDER = re.compile(r"<[a-z-]+>(?:\.[a-z0-9]{1,5})?")
+_PLACEHOLDER_TOKEN = re.compile(r"[\"'(\[]*(?:<[a-z-]+>(?:\.[a-z0-9]{1,5})?:?)+[\"')\],;:.|]*")
 _EDGE = "\"'()[]{}<>,;:=|*.!?#"
+_MAX_INT_DIGITS = 8  # 이보다 긴 정수(일련번호 꼴)는 로그 예시에 남기지 않는다
 
 
-def _safe_piece(piece: str) -> bool:
-    return (not piece or len(piece) == 1 and piece.isascii() or piece.lower() in VOCAB or bool(_NUM.fullmatch(piece)))
-
-
-def _safe_token(tok: str) -> bool:
-    if _PLACEHOLDER.fullmatch(tok):
+def _closed_log_token(tok: str) -> bool:
+    """로그 줄의 공백 단위 토큰 하나가 닫힌 어휘·닫힌 형식인가. 낱말과 숫자가 붙은 토큰(이름+번호 꼴)이나 `-`·`_`로
+    이은 토큰은 어휘 목록에 그 모양 그대로 있을 때만 통과한다."""
+    if _PLACEHOLDER_TOKEN.fullmatch(tok):
         return True
     core = tok.strip(_EDGE)
-    if not core or _NUM.fullmatch(core) or _DATE_TIME.fullmatch(core) or _VERSION_TOKEN.fullmatch(core):
+    if not core:
         return True
-    if core.count(".") >= 3 and core.replace(".", "").isdigit():  # IPv4 꼴
-        return False
-    return all(_safe_piece(p) for p in re.split(r"[_\-/=:,()+*\[\]]+", core))
+    if core.isdigit():
+        return len(core) <= _MAX_INT_DIGITS
+    if len(core) == 1:
+        return core.isascii() and core.isalpha()
+    return (core.lower() in VOCAB or bool(_NUM.fullmatch(core)) or bool(_DATE_TIME.fullmatch(core))
+            or bool(_VERSION_TOKEN.fullmatch(core)))
 
 
 def sanitize_line(line: str) -> str:
-    """자유 텍스트 한 줄을 어휘 허용 목록으로 거른다: 아는 낱말·숫자·날짜·버전 토큰만 남기고 나머지는 `<redacted>`."""
-    out = [tok if tok.isspace() or _safe_token(tok) else "<redacted>" for tok in re.split(r"(\s+)", line) if tok]
+    """자유 텍스트 한 줄을 닫힌 어휘로 거른다: 어휘 목록의 낱말·숫자·날짜·버전 토큰만 남기고 나머지는 `<redacted>`."""
+    out = [tok if tok.isspace() or _closed_log_token(tok) else "<redacted>" for tok in re.split(r"(\s+)", line) if tok]
     return re.sub(r"<redacted>(?:\s+<redacted>)+", "<redacted>", "".join(out))
 
 
-class Ext(str):
-    """보고서 안의 「외부에서 온」 문자열(로그 발췌, binout 이름, 버전, OS 이름). `finalize`가 이것에만 Masker 를 건다.
-    이 도구가 직접 쓴 키·문구(일반 str)는 치환하지 않는다 — 잔류 검사는 둘 다 본다."""
+# ======================================================================================
+# 보고서 스키마: 모든 문자열 필드는 「닫힌 어휘 / 닫힌 형식 / (숫자·불리언)」 중 하나다.
+#   - 닫힌 어휘: 이 파일에 적힌 열거 집합(아래 상수)의 원소.
+#   - 닫힌 형식: 아래 정규식에 전체 일치하는 값(버전, 시각, 커밋 해시 등 — 임의의 이름이 들어갈 자리가 없는 꼴).
+#   - closed_text: 토큰마다 「이 파일의 문자열 상수에 나오는 토큰 / 숫자 / 버전 꼴 / 닫힌 이름 문법」인 문장
+#     (이 도구가 만든 설명·판정 문구와, `sanitize_line`을 거친 로그 예시 줄).
+# `FIELD_RULES`가 필드별 규칙표이고 `validate_report`가 쓰기 직전에 강제한다. 표에 없는 문자열 필드가 생기거나
+# 규칙에 맞지 않는 값이 있으면 보고서를 쓰지 않는다(종료 코드 3). 사전 키는 모두 closed_text 여야 한다.
+# ======================================================================================
+STATES = frozenset({"normal", "error", "diverged", "timeout", "license_timeout", "cancelled", "other"})
+MODES = frozenset({"implicit", "explicit", "other"})
+VERDICTS = frozenset({"normal", "error", "diverged", "license", "unknown", "other"})
+STATUSES = frozenset({"pass", "fail", "info"})
+LABELS = ("no-license", "with-license", "rerun", "smp", "mpp", "dense", "other")
+SYSTEMS = frozenset({"Windows", "Linux", "Darwin"})
+MACHINES = frozenset({"AMD64", "x86_64", "arm64", "ARM64", "aarch64", "i686", "x86", "other"})
+LICENSE_ENV_VALUES = frozenset({"network", "local", "ansys", "set", "empty"})
+ENV_STATES = frozenset({"set", "empty", "placeholder"})
+PLACEHOLDER_KEYS = frozenset({"script", "main", "main_name", "workdir", "ncpu", "mode", "precision", "analysis"})
+KNOWN_LAUNCHERS = frozenset("cmd cmd.exe call python python.exe python3 py py.exe powershell powershell.exe pwsh pwsh.exe "
+                            "bash sh mpiexec mpiexec.exe mpirun".split())
+#: batch_env 에서 이름을 싣는 변수(그 밖은 개수만)
+KNOWN_ENV_NAMES = frozenset("""MO_NCPU MATOBSERVER_CONFIG LSTC_LICENSE LSTC_LICENSE_SERVER LSTC_LICENSE_SERVER_PORT
+    LSTC_FILE LSTC_MEMORY LSTC_INTERNAL_CLIENT ANSYSLMD_LICENSE_FILE ANSYSLI_SERVERS LM_LICENSE_FILE OMP_NUM_THREADS
+    OMP_DYNAMIC OMP_STACKSIZE KMP_AFFINITY KMP_STACKSIZE MKL_NUM_THREADS I_MPI_PIN I_MPI_FABRICS""".split())
+EXC_NAMES = frozenset("""SolverUnavailable SolverRunFailed BinoutUnavailable FileNotFoundError PermissionError OSError
+    KeyError ValueError TypeError IndexError RuntimeError TimeoutError AttributeError ImportError ModuleNotFoundError
+    UnicodeDecodeError ZeroDivisionError AssertionError NotImplementedError IncompatibleOverride IncompatibleMaterial
+    MatObserverError ConfigError EOFError MemoryError LsdaError other""".split())
+DTYPES = frozenset("float64 float32 int64 int32 int16 int8 uint64 uint32 uint16 uint8 bool object other".split())
+VALUE_TYPES = frozenset("str bytes list tuple int float ndarray dict other".split())
+BINOUT_ERRORS = frozenset({"no binout files", "cannot open binout", "cannot list binout"})
+STEP_SOURCES = frozenset({"binout glstat/cycle", "log 'Problem cycle'"})
+REASONS = frozenset({
+    "solver.lsdyna.script is not configured", "solver.lsdyna.script points to a file that does not exist",
+    "first item of solver.lsdyna.batch_command is not an executable on this PC", "test fixtures unavailable",
+    "batch command could not be started", "not available"})
+STOP_REASONS = frozenset({
+    "batch command could not be started", "license not available in the previous case",
+    "the error deck did not finish in time (license queue or batch start problem?)"})
+JUDGE_IDS = frozenset({"G3-0", "G3-V", "G3-T1", "G3-T2", "G3-B", "G3-I", "G3-S", "G3-L", "G3-D", "G3-M"})
+#: binout 블록·변수 이름, 응답 키의 닫힌 문법: 밑줄로 이은 아래 낱말들
+NAME_WORDS = frozenset("""
+    x y z rx ry rz xx yy zz xy yz zx force moment displacement velocity acceleration coordinate rotation energy kinetic
+    internal external hourglass total sliding interface damping eroded spring damper joint drilling work time step cycle
+    cycles ids id side legend legends title titles version revision date sig eps stress strain yield plastic effective
+    state mat mats nodes node element elements solid shell beam tshell thickshell sph discrete metadata mass added ratio
+    global local part parts master slave tied area pressure temperature heat flux rb rigid body nsv max min sum
+    resultant axial shear torsion bending lower upper mid ipt nip mtype number of ms ke ie he te dt cpu wall component
+    components nodal failed failure contact reaction rcforc glstat nodout matsum elout sleout spcforc secforc bndout
+    deforc rbdout nodfor abstat swforc jntforc ncforc rwforc gceout sbtout trhist types systems rel abs angular linear
+    momentum percent increase friction frictional normal tangential peak eff barrel diameter disp history var
+    """.split())
+_SAFE_FILE_EXACT = frozenset("""main.k contact.k jig.k controls_implicit.k controls_explicit.k mo_run.log mo_params.k
+    mo_output.k mo_specimen.k mo_jig.k mo_mat_body.k d3hsp messag glstat rcforc nodout matsum runrsf adptmp
+    .matobserver_g3_work""".split())
+_SAFE_FILE_NUMBERED = re.compile(r"(?:mes\d{4}|binout\d{0,4}|d3plot\d{0,4}|d3dump\d{0,4}|d3full\d{0,4}|scr\d{4})")
+_OTHER_FILE = re.compile(r"<other>(?:\.(?:%s))?" % "|".join(sorted(FILE_EXTS)))
+_VERSION_FULL = re.compile(r"R\d+(?:\.\d+){0,3}(?: (?:SMP|MPP))?(?: [sd])?")
+_OS_RX = re.compile(r"(?:Windows|Linux|Darwin|other)(?: \d+(?:\.\d+){0,2})?")
+_HEX12 = re.compile(r"[0-9a-f]{12}")
+_V_SPLIT = re.compile(r"[\s\"'()\[\]{},;:=|*<>/!?#]+")
 
-    __slots__ = ()
+
+def closed_name(name: Any) -> bool:
+    """binout 블록·변수 이름, 응답 키: 밑줄로 이은 `NAME_WORDS` 낱말만으로 된 이름인가."""
+    name = str(name)
+    return 0 < len(name) <= 48 and all(w in NAME_WORDS for w in name.lower().split("_"))
+
+
+def enum(value: Any, allowed: Iterable[str]) -> str:
+    """닫힌 집합의 원소면 그대로, 아니면 `other`."""
+    return str(value) if str(value) in allowed else "other"
+
+
+def exc_name(e: BaseException) -> str:
+    return enum(type(e).__name__, EXC_NAMES)
+
+
+def safe_filename(rel: str) -> str:
+    """작업 폴더 안 상대 파일명: LS-DYNA 표준 이름과 이 도구가 만드는 정확한 이름만 그대로, 나머지는 `<other>`(+확장자)."""
+    parts = rel.split("/")
+    name = parts[-1]
+    if parts[:-1] in ([], ["explicit"]) and (name in _SAFE_FILE_EXACT or _SAFE_FILE_NUMBERED.fullmatch(name)):
+        return rel
+    return "<other>" + _ext_of(name)
+
+
+def is_safe_filename(name: str) -> bool:
+    return bool(_OTHER_FILE.fullmatch(name)) or safe_filename(name) == name
+
+
+def safe_version(v: Any) -> str | None:
+    """버전 문자열: `R16.1.0 MPP d` 꼴만 그대로 싣는다."""
+    if not v:
+        return None
+    return str(v) if _VERSION_FULL.fullmatch(str(v)) else "other"
+
+
+def pkg_version(v: Any) -> str | None:
+    """패키지·파이썬 버전: 숫자 1–3마디만 그대로."""
+    if not v:
+        return None
+    return str(v) if _DOTNUM.fullmatch(str(v)) else "other"
+
+
+@functools.lru_cache(maxsize=1)
+def _closed_tokens() -> frozenset[str]:
+    """이 파일의 문자열 상수에 나오는 토큰(보고서 키·문구의 닫힌 어휘) + matobserver 오류 코드."""
+    out: set[str] = set()
+    try:
+        tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                out.update(t.strip(".-+%").casefold() for t in _V_SPLIT.split(node.value))
+            elif isinstance(node, ast.keyword) and node.arg:  # dict(key=...) / .update(key=...) 로 쓴 키
+                out.add(node.arg.casefold())
+    except Exception:  # noqa: BLE001
+        pass
+    out |= {c.casefold() for c in error_codes()}
+    out.discard("")
+    return frozenset(out)
+
+
+@functools.lru_cache(maxsize=1)
+def error_codes() -> frozenset[str]:
+    """matobserver 오류·경고 코드(공개 저장소의 상수 값)."""
+    try:
+        from matobserver.core import errors
+
+        return frozenset(v for k, v in vars(errors).items() if k.isupper() and isinstance(v, str)
+                         and re.fullmatch(r"[A-Z][A-Z0-9_]{2,60}", v))
+    except Exception:  # noqa: BLE001
+        return frozenset()
+
+
+def closed_text(s: str) -> bool:
+    """문장의 모든 토큰이 닫힌 어휘·닫힌 형식인가(규칙표 머리말 참고)."""
+    closed = _closed_tokens()
+    for tok in _V_SPLIT.split(_PLACEHOLDER.sub(" ", _ISO.sub(" ", s))):
+        t = tok.strip(".-+%")
+        if not t or (len(t) == 1 and t.isascii()) or t.casefold() in closed:
+            continue
+        if _NUM.fullmatch(t) or _VERSION_TOKEN.fullmatch(t) or _REVISION.fullmatch(t) or _DOTNUM.fullmatch(t) or closed_name(t):
+            continue
+        return False
+    return True
+
+
+def _term_form(s: str) -> bool:
+    return bool(re.fullmatch(r"[A-Za-z ]{1,80}", s)) and s.replace(" ", "").lower() in ("normaltermination", "errortermination")
+
+
+def _in(allowed: Iterable[str]) -> Callable[[str], bool]:
+    allowed = frozenset(allowed)
+    return lambda s: s in allowed
+
+
+def _rx(rx: re.Pattern[str]) -> Callable[[str], bool]:
+    return lambda s: bool(rx.fullmatch(s))
+
+
+#: 필드별 규칙표. 경로는 `/`로 이은 키, `*` = 임의의 키 하나(글롭), `#` = 목록 원소.
+FIELD_RULES: tuple[tuple[str, Callable[[str], bool]], ...] = (
+    ("schema", _in({REPORT_SCHEMA})),
+    ("generated_utc", _rx(_ISO)), ("ended_utc", _rx(_ISO)),
+    ("label", _in(LABELS)),
+    ("environment/os", _rx(_OS_RX)), ("environment/machine", _in(MACHINES)),
+    ("environment/python", lambda s: s == "other" or bool(_DOTNUM.fullmatch(s))),
+    ("environment/*_version", lambda s: s == "other" or bool(_DOTNUM.fullmatch(s))),
+    ("environment/git_commit", _rx(_HEX12)),
+    ("environment/license_env/*", _in(LICENSE_ENV_VALUES)),
+    ("config/script/extension", _in({"." + e for e in FILE_EXTS})),
+    ("config/batch_command/launcher", _in(KNOWN_LAUNCHERS | {"{script}", "other"})),
+    ("config/batch_command/placeholders/#", _in(PLACEHOLDER_KEYS)),
+    ("config/batch_env/known/*", _in(ENV_STATES)),
+    ("config/solver.lsdyna.mode", _in({"smp", "mpp", "other"})),
+    ("config/solver.lsdyna.precision", _in({"single", "double", "other"})),
+    ("config/solver.keep_d3plot", _in({"all", "best", "none", "other"})),
+    ("config/solver.keep_all_files", _in({"other"})),
+    ("lsdyna/reason", _in(REASONS)), ("lsdyna/version", _rx(_VERSION_FULL)),
+    ("cases/*/describe", closed_text), ("cases/*/state", _in(STATES)), ("cases/*/mode_used", _in(MODES)),
+    ("cases/*/solver_version", lambda s: s == "other" or bool(_VERSION_FULL.fullmatch(s))),
+    ("cases/*/warning_codes/#", lambda s: s == "other" or s in error_codes()),
+    ("cases/*/exception", _in(EXC_NAMES)), ("cases/*/skipped", _in(STOP_REASONS)),
+    ("cases/*/started_utc", _rx(_ISO)), ("cases/*/ended_utc", _rx(_ISO)),
+    ("cases/*/*judge/verdict", _in(VERDICTS)),
+    ("cases/*/*judge/version", lambda s: s == "other" or bool(_VERSION_FULL.fullmatch(s))),
+    ("cases/*/*log_probes/*/examples/#", closed_text),
+    ("cases/*/*log_probes/*/forms/#", _term_form),
+    ("cases/*/*log_probes/version_line/captures/#/version", _rx(_VERSION_TOKEN)),
+    ("cases/*/*log_probes/version_line/captures/#/revision", _rx(_REVISION)),
+    ("cases/*/*log_probes/version_line/captures/#/mode", _in({"smp", "mpp"})),
+    ("cases/*/*log_probes/version_line/captures/#/precision", _in({"s", "d", "single", "double"})),
+    ("cases/*/*logs/*/head/#", closed_text), ("cases/*/*logs/*/tail/#", closed_text),
+    ("cases/*/binout/files/#/name", is_safe_filename), ("cases/*/binout/error", _in(BINOUT_ERRORS)),
+    ("cases/*/binout/blocks/*/error", _in(EXC_NAMES)), ("cases/*/binout/blocks/*/*/error", _in(EXC_NAMES)),
+    ("cases/*/binout/blocks/*/*/dtype", _in(DTYPES)), ("cases/*/binout/blocks/*/*/type", _in(VALUE_TYPES)),
+    ("cases/*/binout/required_missing/*/#", closed_name),
+    ("cases/*/steps/source", _in(STEP_SOURCES)),
+    ("cases/*/extract/curves/#", lambda s: s == "other" or closed_name(s)),
+    ("cases/*/extract/scalars/#", lambda s: s == "other" or closed_name(s)),
+    ("cases/*/extract/error", _in(EXC_NAMES)),
+    ("cases/*/disk/largest_files/#/name", is_safe_filename),
+    ("disk/work/error", _in(EXC_NAMES)),
+    ("judgement/#/id", _in(JUDGE_IDS)), ("judgement/#/title", closed_text), ("judgement/#/status", _in(STATUSES)),
+    ("judgement/#/detail", closed_text),
+    ("masking/leak_check/#", closed_text),
+)
+
+
+def _rule_for(path: tuple[str, ...]) -> Callable[[str], bool] | None:
+    for pattern, rule in FIELD_RULES:
+        segs = pattern.split("/")
+        if len(segs) == len(path) and all(fnmatch.fnmatchcase(p, s) for p, s in zip(path, segs)):
+            return rule
+    return None
+
+
+def validate_report(report: Any) -> list[tuple[str, str]]:
+    """규칙표 위반 목록 (경로, 종류). 종류: `key`(닫힌 어휘가 아닌 키), `unlisted_field`(표에 없는 문자열 필드),
+    `format`(규칙에 맞지 않는 값). 경로는 닫힌 키만 보여 주고, 문제 된 키·값 자체는 싣지 않는다."""
+    out: list[tuple[str, str]] = []
+
+    def walk(o: Any, path: tuple[str, ...], shown: tuple[str, ...]) -> None:
+        if isinstance(o, Mapping):
+            for k, v in o.items():
+                k = str(k)
+                ok = closed_text(k)
+                if not ok:
+                    out.append(("/".join(shown) or "(top)", "key"))
+                walk(v, path + (k,), shown + ((k if ok else "?"),))
+        elif isinstance(o, (list, tuple)):
+            for v in o:
+                walk(v, path + ("#",), shown + ("#",))
+        elif isinstance(o, str):
+            rule = _rule_for(path)
+            if rule is None:
+                out.append(("/".join(shown), "unlisted_field"))
+            elif not rule(o):
+                out.append(("/".join(shown), "format"))
+
+    walk(report, (), ())
+    return out
 
 
 @functools.lru_cache(maxsize=1)
@@ -256,7 +504,19 @@ _IP_CAND = re.compile(r"(?<![\w.:])\[?[0-9A-Fa-f:.]*[:.][0-9A-Fa-f:.]*\]?(?:%\w+
 _HOST_PORT = re.compile(r"(?<![\w.<>/\\-])([A-Za-z][\w.-]*):(\d{2,5})(?![\w.:])")
 _DOTTED = re.compile(r"(?<![\w.@/\\<-])[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?![\w-])")
 _HEX = re.compile(r"(?<![A-Za-z0-9])[A-Fa-f0-9]{24,}(?![A-Za-z0-9])")
-_PREFIXED_TOKEN = re.compile(r"\b(?:ghp|gho|ghu|ghs|github_pat|sk|pat|mnx|glpat)[_-][A-Za-z0-9_-]{16,}\b")
+_PREFIXED_TOKEN = re.compile(r"\b(?:(?:ghp|gho|ghu|ghs|github_pat|sk|pat|mnx|glpat)[_-][A-Za-z0-9_-]{16,}"
+                             r"|[a-z]{2,10}_[A-Za-z0-9]{20,})\b")
+#: 점 표기 토큰의 첫 마디가 이것이면 코드(모듈·속성·설정 키)로 본다
+CODE_HEADS = frozenset("""matobserver numpy np scipy pytest lasso gmsh pluggy yaml httpx fastapi pydantic uvicorn
+    starlette importlib pathlib os sys json re subprocess collections typing dataclasses tests self cls solver alignment
+    budget engine verify testspec matnexus api paths jobstore auth files artifacts worker runtime logging doctor registry
+    recipes cli mesh geometry objective cases identifiability material result uncertainty""".split())
+_ZERO_WIDTH = re.compile("[\u200b-\u200f\u2060-\u2064\ufeff\u00ad]")
+
+
+def normalize_text(s: str) -> str:
+    """전각·호환 문자 변형과 제로폭 문자를 없앤다(NFKC) — 마스킹과 검사 전에."""
+    return _ZERO_WIDTH.sub("", unicodedata.normalize("NFKC", s))
 _LONG_TOKEN = re.compile(r"[A-Za-z0-9+=]{24,}")
 _SECRET_KV = re.compile(
     r"(?i)([\w.-]*(?:token|secret|passw(?:or)?d|pwd|api[_-]?key|credential|auth)[\w.-]*)([\"']?\s*[:=]\s*[\"']?)([^\s\"',;<][^\s\"',;]*)")
@@ -302,7 +562,7 @@ class Masker:
         for label, v in sorted(self.sensitive, key=lambda t: (-len(t[1]), t[1])):
             pat = re.escape(v)
             if label != DERIVED and len(v) <= 2 and v.isascii():
-                pat = rf"(?<![0-9A-Za-z_]){pat}(?![0-9A-Za-z_])"
+                pat = rf"(?<![0-9A-Za-z]){pat}(?![0-9A-Za-z])"  # 밑줄·하이픈에 붙은 것도 치환한다
             elif label == DERIVED and len(v) < 5:
                 pat = rf"(?<![0-9A-Za-z_\uac00-\ud7a3-]){pat}(?![0-9A-Za-z_\uac00-\ud7a3-])"
             self._values.append((re.compile(pat, re.IGNORECASE), f"<{label}>"))
@@ -325,6 +585,15 @@ class Masker:
             return norm if (self.repo / norm).is_file() else None
         except OSError:
             return None
+
+    def _repo_has(self, rel: str) -> bool:
+        """저장소 안에 실제로 있는 상대 경로(폴더 포함)인가."""
+        if self.repo is None or not re.fullmatch(r"[\w./-]+", rel) or ".." in rel.split("/") or rel.startswith("/"):
+            return False
+        try:
+            return (self.repo / rel).exists()
+        except OSError:
+            return False
 
     def _path_token(self, raw: str) -> str:
         rel = self._repo_rel(raw)
@@ -356,9 +625,12 @@ class Masker:
 
         def slash_rel(m: re.Match[str]) -> str:
             tok = m.group(0)
-            if self._repo_rel(tok) is not None:
+            if self._repo_rel(tok) is not None or self._repo_has(tok):
                 return tok
-            return "<path>" + _ext_of(tok) if re.search(r"\.[A-Za-z]\w{0,4}$", tok) and "<" not in tok else tok
+            if re.search(r"\.[A-Za-z]\w{0,4}$", tok):
+                return "<path>" + _ext_of(tok)
+            # 확장자 없는 상대 경로: 모든 마디가 닫힌 어휘·숫자(단위, 날짜, binout 블록 이름)일 때만 남긴다
+            return tok if all(closed_text(c) for c in tok.split("/")) else "<path>"
 
         line = _POSIX_ABS.sub(posix, line)
         return _SLASH_REL.sub(slash_rel, line)
@@ -367,10 +639,16 @@ class Masker:
     @staticmethod
     def _dotted(m: re.Match[str]) -> str:
         tok = m.group(0)
-        last = tok.rsplit(".", 1)[1].lower()
+        labels = tok.split(".")
+        last = labels[-1].lower()
         if not last.isalpha() or last in FILE_EXTS:
             return tok
-        return "<host>" if len(last) == 2 or last in GTLDS else tok
+        if len(last) == 2 or last in GTLDS:
+            return "<host>"
+        # 점이 2개 이상인 호스트 꼴은 최상위 도메인과 무관하게 가린다(코드의 모듈·속성 경로는 허용 목록)
+        if len(labels) >= 3 and labels[0].lower() not in CODE_HEADS and len(labels[0]) > 1:
+            return "<host>"
+        return tok
 
     @staticmethod
     def _host_port(m: re.Match[str]) -> str:
@@ -398,6 +676,7 @@ class Masker:
         """여러 줄 텍스트. 라이선스·호스트 정보 줄(과 값이 다음 줄로 넘어간 경우 그 줄)은 어휘 허용 목록으로 거른다."""
         if not s:
             return s
+        s = normalize_text(s)
         out = []
         carry = 0
         for line in s.split("\n"):
@@ -452,39 +731,40 @@ SAFE_DOTTED = frozenset({"solver.lsdyna.script", "solver.lsdyna.mode", "solver.l
                          "solver.lsdyna.executable"})
 
 
-def _substring_hit(value: str, low: str, strict: bool) -> bool:
-    """`value`가 `low`에 부분 문자열로 있는가. 엄격 모드(보고서)에서는 이 도구의 키·문구 낱말 「안쪽」에만 걸친 일치는
-    세지 않는다(사용자명이 `used` 같은 낱말의 일부일 때의 오탐 방지). 낱말 전체와 같거나 낱말 경계를 넘으면 센다."""
-    start = low.find(value)
-    while start != -1:
-        if not strict:
-            return True
-        end = start + len(value)
-        a, b = start, end
-        while a > 0 and (low[a - 1].isalnum()):
-            a -= 1
-        while b < len(low) and low[b].isalnum():
-            b += 1
-        token = low[a:b]
-        inside_one_word = token.isalnum() and token != value
-        if not (inside_one_word and token in _own_words()):
-            return True
-        start = low.find(value, start + 1)
-    return False
+
+
+
+def _repo_path_exists(rel: str) -> bool:
+    if ".." in rel.split("/") or any(ch in rel for ch in "\\:*?\"<>|"):
+        return False
+    try:
+        return (REPO / rel).exists()
+    except OSError:
+        return False
 
 
 def _leaks_in(s: str, sensitive: Sequence[tuple[str, str]], strict: bool) -> list[str]:
     kinds: list[str] = []
+    s = normalize_text(s)
     low = s.casefold()
-    for label, v in sensitive:
-        vl = v.casefold()
-        if label != DERIVED:
-            hit = _substring_hit(vl, low, strict) if len(vl) > 2 or not vl.isascii() else vl in re.split(r"[^0-9a-z_]+", low)
-        else:
-            hit = _substring_hit(vl, low, strict) if len(vl) >= 5 else vl in re.split(r"[^0-9a-z_\uac00-\ud7a3-]+", low)
-        if hit:
+    if strict:
+        # 보고서: 규칙표(`validate_report`)가 모든 토큰을 닫힌 어휘·닫힌 형식으로 묶는다. 닫힌 어휘 낱말은 이 도구의
+        # 낱말이지 사용자의 이름이 아니므로(사용자명이 run·smp·an 이어도 막지 않는다), 민감 값은 닫힌 어휘가 아닌
+        # 토큰(숫자·버전·해시 꼴)과 같은지만 본다.
+        closed = _closed_tokens()
+        loose = {t.strip(".-+%") for t in _V_SPLIT.split(low)} - closed - {""}
+        if any(v.casefold() in loose for _label, v in sensitive):
             kinds.append("known_value")
-            break
+    else:
+        for label, v in sensitive:
+            vl = v.casefold()
+            if label != DERIVED:
+                hit = vl in low if len(vl) > 2 or not vl.isascii() else vl in re.split(r"[^0-9a-z]+", low)
+            else:
+                hit = vl in low if len(vl) >= 5 else vl in re.split(r"[^0-9a-z_\uac00-\ud7a3-]+", low)
+            if hit:
+                kinds.append("known_value")
+                break
     for i, ch in enumerate(s):
         if ch == ":" and 0 < i < len(s) - 1 and s[i + 1] in "\\/" and s[i - 1].isascii() and s[i - 1].isalpha() \
                 and (i == 1 or not s[i - 2].isalnum()):
@@ -515,6 +795,10 @@ def _leaks_in(s: str, sensitive: Sequence[tuple[str, str]], strict: bool) -> lis
             elif len(part) >= 30 and all(c.isalnum() or c in "+=_-" for c in part) \
                     and any(c.isupper() for c in part) and any(c.islower() for c in part):
                 kinds.append("long_token")  # 밑줄·하이픈이 든 토큰(대소문자·숫자 혼합). 소문자뿐인 시험 이름은 제외
+            else:  # 접두_긴영숫자 꼴(소문자뿐이어도): 밑줄 뒤 한 마디가 20자 이상
+                head, sep, rest = part.partition("_")
+                if sep and 2 <= len(head) <= 10 and head.isalpha() and head.islower() and len(rest) >= 20 and rest.isalnum():
+                    kinds.append("long_token")
         host, sep, port = core.rpartition(":")
         if sep and port.isdigit() and 2 <= len(port) <= 5 and host[:1].isalpha() and host.isascii() \
                 and all(c.isalnum() or c in "._-" for c in host) and host.rsplit(".", 1)[-1].lower() not in FILE_EXTS:
@@ -523,8 +807,14 @@ def _leaks_in(s: str, sensitive: Sequence[tuple[str, str]], strict: bool) -> lis
             labels = core.split(".")
             last = labels[-1].lower()
             if all(labels) and last.isalpha() and len(last) >= 2 and last not in FILE_EXTS \
-                    and (strict or len(last) == 2 or last in GTLDS):
+                    and (strict or len(last) == 2 or last in GTLDS
+                         or (len(labels) >= 3 and len(labels[0]) > 1 and labels[0].lower() not in CODE_HEADS)):
                 kinds.append("hostname")
+        if not strict and "/" in core and not core.startswith(("/", "~", ".")) and "://" not in core:
+            rel = re.sub(r":\d+$", "", core.split("::")[0]).rstrip(".,:;")
+            comps = [c for c in rel.split("/") if c]
+            if len(comps) >= 2 and not all(closed_text(c) for c in comps) and not _repo_path_exists(rel):
+                kinds.append("relative_path")
     for phrase in _KEY_PHRASES:  # 라이선스·호스트 정보 줄: 키 뒤의 값은 어휘 허용 목록에 맞아야 한다
         j = low.find(phrase)
         if j != -1:
@@ -575,34 +865,6 @@ def mask_text_checked(text: str, masker: Masker) -> tuple[str, int, list[str]]:
 # ======================================================================================
 # 작은 도구
 # ======================================================================================
-_IDENT = re.compile(r"[A-Za-z0-9_]{1,48}")
-_KNOWN_FILE = re.compile(r"(?:explicit|main\.k|contact\.k|mo_[a-z0-9_]+\.(?:k|log)|d3hsp|messag|mes\d{4,}|binout\d*|d3plot\d*|"
-                         r"d3dump\d*|d3full\d*|runrsf|glstat|rcforc|nodout|matsum|adptmp|scr\d*|fake_[a-z_]+\.[a-z]+|"
-                         r"\.matobserver_g3_work)")
-_VERSION_OK = re.compile(r"R\d+(?:\.\d+)*(?:[-_.][A-Za-z0-9]+){0,3}(?: (?:SMP|MPP))?(?: [sd])?")
-
-
-def ident(name: Any) -> str:
-    """식별자(영숫자·밑줄)면 그대로, 아니면 `<redacted>` — 외부에서 온 이름(binout 키, 오류 코드)에 쓴다."""
-    name = str(name)
-    return Ext(name) if _IDENT.fullmatch(name) else "<redacted>"
-
-
-def safe_filename(rel: str) -> str:
-    """작업 폴더 안 상대 파일명: 아는 이름만 그대로, 나머지는 `other`(+ 확장자)."""
-    parts = rel.split("/")
-    if all(_KNOWN_FILE.fullmatch(c) for c in parts):
-        return rel
-    return "other" + _ext_of(parts[-1])
-
-
-def safe_version(v: Any) -> str | None:
-    """버전 문자열: `R16.1.0 MPP d` 꼴만 그대로 싣는다."""
-    if not v:
-        return None
-    return Ext(v) if _VERSION_OK.fullmatch(str(v)) else "unrecognized-format"
-
-
 def utc_now() -> str:
     return _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -719,7 +981,8 @@ _STATE_DIR = re.compile(r"d\d{6}")
 
 
 def binout_inventory(rundir: Path) -> dict[str, Any]:
-    """binout 블록 → 변수(모양·dtype), 작은 정수 메타(ids·side)는 값까지."""
+    """binout 블록 → 변수(모양·dtype), 작은 정수 메타(ids·side)는 값까지. 이름은 닫힌 문법(`closed_name`)에 맞는
+    것만 싣고 나머지는 개수만(`other_blocks`, `_other_names`)."""
     from matobserver.solvers.lsdyna.binout import binout_files
 
     files = binout_files(rundir)
@@ -731,57 +994,71 @@ def binout_inventory(rundir: Path) -> dict[str, Any]:
         from lasso.dyna import Binout
 
         b = Binout(str(files[0]) if len(files) == 1 else str(rundir / "binout*"))
-    except Exception as e:  # noqa: BLE001
-        out["error"] = f"cannot open binout: {type(e).__name__}"
+    except Exception:  # noqa: BLE001
+        out["error"] = "cannot open binout"
         return out
     blocks: dict[str, Any] = {}
 
+    def describe(n: str, v: Any) -> dict[str, Any]:
+        shape = getattr(v, "shape", None)
+        if shape is None:
+            return {"type": enum(type(v).__name__, VALUE_TYPES)}
+        info: dict[str, Any] = {"shape": [int(x) for x in shape], "dtype": enum(getattr(v, "dtype", ""), DTYPES)}
+        try:
+            flat = v.reshape(-1)
+            if n == "cycle" and flat.size:
+                info["first"], info["last"] = int(flat[0]), int(flat[-1])
+            elif n == "side" or "ids" in n:
+                info["values"] = [int(x) for x in flat[:16]]
+        except Exception:  # noqa: BLE001
+            pass
+        return info
+
     def walk(path: tuple[str, ...], depth: int) -> None:
+        key = "/".join(path)
         try:
             items = b.read(*path)
         except Exception as e:  # noqa: BLE001
-            blocks["/".join(ident(c) for c in path)] = {"error": type(e).__name__}
+            blocks[key] = {"error": exc_name(e)}
             return
         if not isinstance(items, (list, tuple)):
             return
         names = [str(i) for i in items]
-        states = [n for n in names if _STATE_DIR.fullmatch(n)]
         entry: dict[str, Any] = {}
+        states = sum(1 for n in names if _STATE_DIR.fullmatch(n))
         if states:
-            entry["_state_dirs_listed"] = len(states)  # 리더가 dNNNNNN 을 변수처럼 나열하는 경우(구조 이상)
+            entry["_state_dirs_listed"] = states  # 리더가 dNNNNNN 을 변수처럼 나열하는 경우(구조 이상)
+        other = 0
         for n in names:
             if _STATE_DIR.fullmatch(n):
+                continue
+            if not closed_name(n):
+                other += 1
                 continue
             try:
                 v = b.read(*path, n)
             except Exception as e:  # noqa: BLE001
-                entry[ident(n)] = {"error": type(e).__name__}
+                entry[n] = {"error": exc_name(e)}
                 continue
             if isinstance(v, (list, tuple)) and depth < 3 and all(isinstance(x, str) for x in v):
                 walk(path + (n,), depth + 1)
                 continue
-            info: dict[str, Any] = {"type": type(v).__name__}
-            shape = getattr(v, "shape", None)
-            if shape is not None:
-                info = {"shape": list(shape), "dtype": str(getattr(v, "dtype", ""))}
-                try:
-                    flat = v.reshape(-1)
-                    if n == "cycle" and flat.size:
-                        info["first"], info["last"] = int(flat[0]), int(flat[-1])
-                    elif n == "side" or "ids" in n:
-                        info["values"] = [int(x) for x in flat[:16]]
-                except Exception:  # noqa: BLE001
-                    pass
-            entry[ident(n)] = info
-        blocks["/".join(ident(c) for c in path)] = entry
+            entry[n] = describe(n, v)
+        if other:
+            entry["_other_names"] = other
+        blocks[key] = entry
 
     try:
         top = [str(x) for x in b.read()]
-    except Exception as e:  # noqa: BLE001
-        out["error"] = f"cannot list binout: {type(e).__name__}"
+    except Exception:  # noqa: BLE001
+        out["error"] = "cannot list binout"
         return out
+    other_blocks = 0
     for blk in top:
-        walk((blk,), 1)
+        if closed_name(blk):
+            walk((blk,), 1)
+        else:
+            other_blocks += 1
     # 목록에 안 나와도 직접 읽히는 변수(리더·파일 구조 차이)를 확인한다
     for blk, names in {**REQUIRED_BINOUT, "glstat": REQUIRED_BINOUT["glstat"] + EXTRA_GLSTAT}.items():
         entry = blocks.get(blk)
@@ -794,13 +1071,12 @@ def binout_inventory(rundir: Path) -> dict[str, Any]:
                 v = b.read(blk, n)
             except Exception:  # noqa: BLE001
                 continue
-            shape = getattr(v, "shape", None)
-            if shape is None or not len(v):
+            if getattr(v, "shape", None) is None or not len(v):
                 continue
-            entry[n] = {"shape": list(shape), "dtype": str(getattr(v, "dtype", "")), "listed": False}
-            if n == "cycle":
-                entry[n]["first"], entry[n]["last"] = int(v.reshape(-1)[0]), int(v.reshape(-1)[-1])
+            entry[n] = {**describe(n, v), "listed": False}
     out["blocks"] = blocks
+    if other_blocks:
+        out["other_blocks"] = other_blocks
     missing = {blk: [v for v in need if v not in blocks.get(blk, {})] for blk, need in REQUIRED_BINOUT.items()}
     out["required_missing"] = {k: v for k, v in missing.items() if v or k not in blocks}
     return out
@@ -830,20 +1106,72 @@ PROBES = {  # 로그에서 세고 예시 줄을 남길 문구(판정이 아니�
 PROBES_COUNT_ONLY = frozenset({"license", "queue_or_wait"})
 
 
+_VER_CAPTURE = re.compile(r"(?i)(?<![A-Za-z0-9.])(?:(smp|mpp)\s+([sd])\s+)?(R\d+(?:\.\d+){0,3})(?![A-Za-z0-9])")
+_REV_CAPTURE = re.compile(r"(?<![A-Za-z0-9.])R\d+(?:\.\d+){0,3}-\d+-g[0-9a-f]{6,12}(?![A-Za-z0-9])")
+_PREC_CAPTURE = re.compile(r"(?i)\b(double|single)\s+precision\b")
+_MODE_CAPTURE = re.compile(r"(?i)\b(smp|mpp)\b")
+_FORM_PROBES = frozenset({"normal_termination", "error_termination"})
+
+
+def version_captures(line: str) -> dict[str, str]:
+    """버전 줄에서 닫힌 형식만 뽑는다: 버전(R16.1.0 꼴), 리비전(R16.1-117-g… 꼴), smp/mpp, 정밀도. 원문 줄은 싣지 않는다."""
+    out: dict[str, str] = {}
+    rev = _REV_CAPTURE.search(line)
+    if rev:
+        out["revision"] = rev.group(0)
+    m = _VER_CAPTURE.search(_REV_CAPTURE.sub(" ", line))
+    if m:
+        out["version"] = m.group(3).upper() if m.group(3)[0] == "r" else m.group(3)
+        if m.group(1):
+            out["mode"], out["precision"] = m.group(1).lower(), m.group(2).lower()
+    if "mode" not in out:
+        mode = _MODE_CAPTURE.search(line)
+        if mode and out:
+            out["mode"] = mode.group(1).lower()
+    prec = _PREC_CAPTURE.search(line)
+    if prec and "precision" not in out:
+        out["precision"] = prec.group(1).lower()
+    return out
+
+
 def probe_logs(logs: Mapping[str, str], samples: int = 3) -> dict[str, Any]:
-    """문구별 횟수와 예시 줄. 예시는 `sanitize_line`(어휘 허용 목록)을 거친 것만 싣는다."""
+    """문구별 횟수. 원문 줄은 싣지 않는다:
+    - `version_line`: 닫힌 형식 캡처(`version_captures`)만.
+    - 종료 문구: 일치한 글자·공백 그대로(`forms` — "normal termination"의 글자와 공백뿐인 꼴).
+    - 라이선스·대기: 횟수만.
+    - 그 밖: `sanitize_line`을 거친 예시 줄(닫힌 어휘·숫자만). 라이선스·호스트 정보가 섞인 줄은 예시에서 뺀다."""
     out: dict[str, Any] = {}
     for key, pat in PROBES.items():
         rx = re.compile(pat)
         count = 0
         ex: list[str] = []
+        forms: list[str] = []
+        caps: list[dict[str, str]] = []
         for name, text in logs.items():
             for ln in text.split("\n"):
-                if rx.search(ln):
-                    count += 1
-                    if len(ex) < samples and key not in PROBES_COUNT_ONLY:
-                        ex.append(Ext(f"[{safe_filename(name)}] {sanitize_line(ln.strip()[:200])}"))
-        out[key] = {"count": count, "examples": ex}
+                m = rx.search(ln)
+                if not m:
+                    continue
+                count += 1
+                if key == "version_line":
+                    cap = version_captures(ln)
+                    if cap and cap not in caps and len(caps) < 5:
+                        caps.append(cap)
+                elif key in _FORM_PROBES:
+                    form = re.sub(r"\s", " ", m.group(0))[:80]
+                    if _term_form(form) and form not in forms and len(forms) < 3:
+                        forms.append(form)
+                elif key not in PROBES_COUNT_ONLY and len(ex) < samples \
+                        and not _LICENSE_LINE.search(ln) and not _SENSITIVE_KEY.search(ln):
+                    ex.append(f"[{safe_filename(name)}] {sanitize_line(ln.strip()[:200])}")
+        rec: dict[str, Any] = {"count": count}
+        if key == "version_line":
+            rec["captures"] = caps
+        elif key in _FORM_PROBES:
+            rec["forms"] = forms
+        else:
+            rec["examples"] = ex
+        out[key] = rec
     return out
 
 
@@ -955,8 +1283,12 @@ def build_cases(ss: Any, cfg: Any, root: Path, only: Sequence[str] | None, dense
 
 
 def _log_excerpts(rundir: Path, include: bool) -> dict[str, Any]:
-    """로그별 줄 수. `include`(--log-excerpts)면 앞·끝 줄을 `sanitize_line`으로 걸러 싣는다."""
+    """로그별 줄 수. `include`(--log-excerpts)면 앞·끝 줄을 `sanitize_line`으로 걸러 싣는다(라이선스·호스트 정보 줄은
+    통째로 `<redacted>`)."""
     from matobserver.solvers.lsdyna.termination import mpp_message_files
+
+    def clean(ln: str) -> str:
+        return "<redacted>" if _LICENSE_LINE.search(ln) or _SENSITIVE_KEY.search(ln) else sanitize_line(ln[:200])
 
     out: dict[str, Any] = {}
     names = [rundir / n for n in ("d3hsp", "messag", "mo_run.log")] + mpp_message_files(rundir)[:2]
@@ -965,8 +1297,8 @@ def _log_excerpts(rundir: Path, include: bool) -> dict[str, Any]:
             ht = head_tail(read_text(p))
             rec: dict[str, Any] = {"n_lines": ht["n_lines"]}
             if include:
-                rec["head"] = [Ext(sanitize_line(ln[:200])) for ln in ht["head"]]
-                rec["tail"] = [Ext(sanitize_line(ln[:200])) for ln in ht["tail"]]
+                rec["head"] = [clean(ln) for ln in ht["head"]]
+                rec["tail"] = [clean(ln) for ln in ht["tail"]]
             out[safe_filename(p.name)] = rec
     return out
 
@@ -979,7 +1311,8 @@ def _judge_logs(adapter: Any, rundir: Path) -> tuple[dict[str, Any], dict[str, s
     info = judge(logs, termination_patterns=s.termination_patterns, license_patterns=s.license_patterns,
                  divergence_patterns=s.divergence_patterns, version_pattern=s.version_pattern)
     text = "\n".join(logs.values())
-    return {"verdict": info.verdict, "phrase_matched": bool(info.message), "version": safe_version(info.version),
+    return {"verdict": enum(info.verdict, VERDICTS), "phrase_matched": bool(info.message),
+            "version": safe_version(info.version),
             # 설정의 라이선스 문구가 각각 몇 번 나왔는지(순서 = license_error_patterns 순서). 문구 본문은 싣지 않는다
             "license_pattern_hits": [_count(pat, text) for pat in s.license_patterns]}, logs
 
@@ -1004,9 +1337,10 @@ def run_structural_case(adapter: Any, spec: Mapping[str, Any], root: Path, ncpu:
         st = adapter.run(prep, ncpu, timeout_s, _Never())
     rec["ended_utc"] = utc_now()
     rec["first_file_s"] = dict(w.first)  # 시작 후 각 파일이 처음 생긴 시각(s) — 라이선스 대기 관찰
-    rec.update(state=st.state.value, mode_used=st.mode_used, fallback_used=bool(st.fallback_used),
-               elapsed_s=round(float(st.elapsed_s), 2), solver_version=safe_version(st.solver_version),
-               license_waits=int(st.license_waits), warning_codes=[ident(i.code) for i in st.warnings])
+    rec.update(state=enum(st.state.value, STATES), mode_used=enum(st.mode_used, MODES),
+               fallback_used=bool(st.fallback_used), elapsed_s=round(float(st.elapsed_s), 2),
+               solver_version=safe_version(st.solver_version), license_waits=int(st.license_waits),
+               warning_codes=[enum(i.code, error_codes()) for i in st.warnings])
     rundir = adapter.result_dir(prep, st)
     rec["judge"], logs = _judge_logs(adapter, rundir)
     if st.fallback_used:  # implicit 실패 원인 문구는 implicit 폴더에 있다
@@ -1022,14 +1356,15 @@ def run_structural_case(adapter: Any, spec: Mapping[str, Any], root: Path, ncpu:
     try:
         ex = adapter.extract(prep, st)
         c = ex.curves.get("force_disp")
-        rec["extract"] = {"ok": c is not None, "curves": sorted(ident(k) for k in ex.curves),
-                          "scalars": sorted(ident(k) for k in ex.scalars),
-                          "energy": {ident(k): float(v) for k, v in dict(getattr(ex, "energy", {}) or {}).items()}}
+        rec["extract"] = {"ok": c is not None, "curves": sorted(k if closed_name(k) else "other" for k in ex.curves),
+                          "scalars": sorted(k if closed_name(k) else "other" for k in ex.scalars),
+                          "energy": {k: float(v) for k, v in dict(getattr(ex, "energy", {}) or {}).items()
+                                     if closed_name(k)}}
         if c is not None:
             rec["extract"].update(n_points=int(len(c.x)), x_max_m=float(max(c.x, default=0.0)),
                                   force_max_N=float(max(c.y, default=0.0)))
     except Exception as e:  # noqa: BLE001 - 추출 실패도 수집 대상
-        rec["extract"] = {"ok": False, "error": type(e).__name__}
+        rec["extract"] = {"ok": False, "error": exc_name(e)}
     rec["disk"] = dir_usage(workdir)
     return rec
 
@@ -1051,7 +1386,7 @@ def run_error_deck(adapter: Any, root: Path, ncpu: int, timeout_s: float, log_ex
         r = run_batch(adapter.runner_settings(), main, ncpu, timeout_s, _Never(), "implicit")
     rec["ended_utc"] = utc_now()
     rec["first_file_s"] = dict(w.first)
-    rec.update(state=r.state.value, elapsed_s=round(float(r.elapsed_s), 2), solver_version=safe_version(r.version),
+    rec.update(state=enum(r.state.value, STATES), elapsed_s=round(float(r.elapsed_s), 2), solver_version=safe_version(r.version),
                license_waits=int(r.license_waits))
     rec["judge"], logs = _judge_logs(adapter, d)
     rec["log_probes"] = probe_logs(logs)
@@ -1071,28 +1406,35 @@ def _git(*args: str) -> str | None:
     return r.stdout.strip() if r.returncode == 0 else None
 
 
+def os_string(system: str, release: str) -> str:
+    """운영체제: 종류(닫힌 집합) + 릴리스의 앞쪽 숫자 1–3마디만(커널 릴리스의 사용자 정의 접미사는 버린다)."""
+    m = re.match(r"\d+(?:\.\d+){0,2}", release or "")
+    return (system if system in SYSTEMS else "other") + (f" {m.group(0)}" if m else "")
+
+
 def environment_info() -> dict[str, Any]:
     info: dict[str, Any] = {
-        "os": Ext(re.sub(r"[^\w .()-]", "_", f"{platform.system()} {platform.release()}")[:60]),
-        "machine": ident(platform.machine()),
-        "python": platform.python_version(), "cpu_count": os.cpu_count(),
+        "os": os_string(platform.system(), platform.release()),
+        "machine": enum(platform.machine(), MACHINES),
+        "python": pkg_version(platform.python_version()), "cpu_count": os.cpu_count(),
     }
-    for mod in ("matobserver", "lasso", "numpy", "scipy", "gmsh"):
+    for key, dist in (("matobserver_version", "matobserver"), ("lasso_version", "lasso-python"),
+                      ("numpy_version", "numpy"), ("scipy_version", "scipy"), ("gmsh_version", "gmsh")):
         try:
             from importlib import metadata
 
-            info[f"{mod}_version"] = metadata.version("lasso-python" if mod == "lasso" else mod)
+            info[key] = pkg_version(metadata.version(dist))
         except Exception:  # noqa: BLE001
-            info[f"{mod}_version"] = None
+            info[key] = None
     try:
         import matobserver
 
-        info["matobserver_version"] = getattr(matobserver, "__version__", info.get("matobserver_version"))
-        info["contract_schema_version"] = getattr(matobserver, "CONTRACT_SCHEMA_VERSION", None)
+        info["matobserver_version"] = pkg_version(getattr(matobserver, "__version__", None)) or info.get("matobserver_version")
+        info["contract_schema_version"] = pkg_version(getattr(matobserver, "CONTRACT_SCHEMA_VERSION", None))
     except Exception:  # noqa: BLE001
         pass
     head = _git("rev-parse", "--short=12", "HEAD")
-    info["git_commit"] = head
+    info["git_commit"] = head if head and _HEX12.fullmatch(head) else None
     status = _git("status", "--porcelain", "--untracked-files=no")
     info["git_dirty"] = None if status is None else bool(status)
     # 라이선스 관련 환경변수: 이름과 설정 여부만 (LSTC_LICENSE 는 정해진 종류 값 3가지만)
@@ -1108,8 +1450,6 @@ def environment_info() -> dict[str, Any]:
     return info
 
 
-KNOWN_LAUNCHERS = frozenset("cmd cmd.exe call python python.exe python3 py py.exe powershell powershell.exe pwsh pwsh.exe "
-                            "bash sh mpiexec mpiexec.exe mpirun".split())
 _NUMERIC_KEYS = ("solver.lsdyna.ncpu", "solver.run_timeout_s", "solver.license_retry.interval_s",
                  "solver.license_retry.max_wait_s", "solver.d3plot_frames", "alignment.grid_points",
                  "alignment.elastic_min_points", "alignment.output_oversample", "budget.default_max_evaluations")
@@ -1137,7 +1477,13 @@ def config_summary(cfg: Any) -> dict[str, Any]:
     script = get("solver.lsdyna.script")
     cmd = [str(a) for a in (get("solver.lsdyna.batch_command") or [])]
     first = Path(cmd[0]).name.lower() if cmd and "{" not in cmd[0] else None
-    env = dict(get("solver.lsdyna.batch_env") or {})
+    env = {str(k): v for k, v in dict(get("solver.lsdyna.batch_env") or {}).items()}
+
+    def env_state(v: Any) -> str:
+        v = str(v).strip()
+        return "empty" if not v else "placeholder" if re.fullmatch(r"\{[a-z_]{1,20}\}", v) else "set"
+
+    used = {m for a in cmd for m in re.findall(r"\{([^{}]*)\}", a)}
     out: dict[str, Any] = {
         "script": {"configured": bool(script), "exists": bool(script) and Path(str(script)).is_file(),
                    "extension": _ext_of(str(script)) or None if script else None},
@@ -1147,12 +1493,13 @@ def config_summary(cfg: Any) -> dict[str, Any]:
             "n_args": len(cmd),
             "launcher": ("{script}" if cmd and cmd[0].startswith("{script}") else
                          first if first in KNOWN_LAUNCHERS else "other" if cmd else None),
-            "placeholders": sorted({m for a in cmd for m in re.findall(r"\{([a-z_]{1,20})\}", a)}),
+            "placeholders": sorted(used & PLACEHOLDER_KEYS),
+            "unknown_placeholders": len(used - PLACEHOLDER_KEYS),
             "is_default": cmd == [str(a) for a in defaults.get("solver.lsdyna.batch_command") or []],
         },
-        "batch_env": {ident(k): ("empty" if not str(v).strip() else
-                                 "placeholder" if re.fullmatch(r"\{[a-z_]{1,20}\}", str(v).strip()) else "set")
-                      for k, v in env.items()},
+        # 이름은 고정 목록(KNOWN_ENV_NAMES)에 있는 것만 싣고 나머지는 개수만
+        "batch_env": {"known": {k: env_state(v) for k, v in sorted(env.items()) if k in KNOWN_ENV_NAMES},
+                      "other_count": sum(1 for k in env if k not in KNOWN_ENV_NAMES)},
     }
     for key in _NUMERIC_KEYS:
         v = get(key)
@@ -1227,7 +1574,7 @@ def judge_report(report: Mapping[str, Any]) -> list[dict[str, str]]:
         if not s.get("n_steps") or not el:
             step_ok = False
         step_bits.append(f"{k}: steps={s.get('n_steps')} (min by DTMAX {s.get('min_steps_from_dtmax')}), "
-                         f"{el} s/eval, x{evals} evals = {round(float(el or 0) * evals / 3600.0, 2)} h")
+                         f"{el} s/eval, x {evals} evals = {round(float(el or 0) * evals / 3600.0, 2)} h")
     add("G3-S", "steps and time per evaluation measured", "info" if not ran else "pass" if step_ok else "fail",
         "; ".join(step_bits) or "no normal run")
     waits = {k: v.get("license_waits") for k, v in cases.items() if v.get("license_waits")}
@@ -1253,16 +1600,13 @@ def judge_report(report: Mapping[str, Any]) -> list[dict[str, str]]:
 # ======================================================================================
 # 수집
 # ======================================================================================
-LABEL_OK = re.compile(r"[A-Za-z0-9_-]{1,40}")
-
-
 def collect(cfg: Any, work_root: Path, *, only: Sequence[str] | None = None, dense: bool = True,
             error_deck: bool = True, timeout_s: float | None = None, ncpu: int | None = None,
             log_excerpts: bool = True, label: str | None = None,
             progress: Callable[[str], None] = lambda s: None) -> dict[str, Any]:
     """원시(마스킹 전) 보고서. 게시용은 `finalize()`를 거친다."""
     report: dict[str, Any] = {"schema": REPORT_SCHEMA, "generated_utc": utc_now(),
-                              "label": label if label and LABEL_OK.fullmatch(label) else None,
+                              "label": label if label in LABELS else None,
                               "environment": environment_info(), "config": config_summary(cfg), "cases": {}}
     ok, reason = lsdyna_availability(cfg)
     report["lsdyna"] = {"available": ok, "reason": reason or None, "version": None}
@@ -1273,7 +1617,7 @@ def collect(cfg: Any, work_root: Path, *, only: Sequence[str] | None = None, den
     try:
         ss = load_support()
     except Exception as e:  # noqa: BLE001
-        report["lsdyna"].update(available=False, reason=f"test fixtures unavailable ({type(e).__name__})")
+        report["lsdyna"].update(available=False, reason="test fixtures unavailable")
         report["judgement"] = judge_report(report)
         return report
     from matobserver.solvers.lsdyna.adapter import LsDynaAdapter
@@ -1300,7 +1644,7 @@ def collect(cfg: Any, work_root: Path, *, only: Sequence[str] | None = None, den
             else:
                 rec = run_structural_case(adapter, spec, work_root, ncpu, timeout, log_excerpts)
         except Exception as e:  # noqa: BLE001 - 한 케이스의 실패가 수집 전체를 막지 않게
-            rec = {"exception": type(e).__name__}
+            rec = {"exception": exc_name(e)}
             if type(e).__name__ == "SolverUnavailable":
                 stop_reason = "batch command could not be started"
                 report["lsdyna"].update(available=False, reason="batch command could not be started")
@@ -1336,26 +1680,41 @@ def prepare_workdir(work_root: Path) -> None:
     (work_root / WORK_MARKER).write_text("created by scripts/g3_collect.py; safe to delete\n", encoding="ascii")
 
 
-def _mask_ext(o: Any, masker: Masker) -> Any:
-    if isinstance(o, Ext):
-        return masker.text(str(o))
-    if isinstance(o, Mapping):
-        return {(masker.text(str(k)) if isinstance(k, Ext) else str(k)): _mask_ext(v, masker) for k, v in o.items()}
-    if isinstance(o, (list, tuple)):
-        return [_mask_ext(v, masker) for v in o]
-    return o
+def check_report(report: Any, sensitive: Sequence[tuple[str, str]]) -> list[tuple[str, str]]:
+    """쓰기 전 검사 결과 (경로, 종류). ① 규칙표 위반(`validate_report`) ② 문자열별 일반 패턴·민감 값(`find_leaks`, 엄격).
+    경로는 이 도구의 키로만 이루어지고, 걸린 값은 싣지 않는다."""
+    out = list(validate_report(report))
+
+    def walk(o: Any, shown: tuple[str, ...]) -> None:
+        if isinstance(o, Mapping):
+            for k, v in o.items():
+                k = str(k)
+                name = k if closed_text(k) else "?"
+                for _i, kind in find_leaks([k], sensitive, strict=True):
+                    out.append(("/".join(shown) or "(top)", kind))
+                walk(v, shown + (name,))
+        elif isinstance(o, (list, tuple)):
+            for v in o:
+                walk(v, shown + ("#",))
+        elif isinstance(o, str):
+            for _i, kind in find_leaks([o], sensitive, strict=True):
+                out.append(("/".join(shown), kind))
+
+    walk(report, ())
+    return list(dict.fromkeys(out))
 
 
 def finalize(report: Mapping[str, Any], masker: Masker) -> tuple[str, list[str]]:
-    """외부에서 온 문자열(`Ext`)에 Masker 적용 → 모든 문자열에 독립 잔류 검사(`find_leaks`, 엄격) → JSON 텍스트.
-    반환 (텍스트, 잔류 종류 목록). 잔류가 있으면 호출자는 텍스트를 쓰지 않는다. 판정(`judgement`)은 마스킹 전 값."""
-    masked = _mask_ext(report, masker)
-    leaks = sorted({kind for _, kind in find_leaks(strings_of(masked), masker.sensitive, strict=True)})
-    masked["masking"] = {"applied": True, "leak_check": leaks}
-    masked["judgement"] = list(masked.get("judgement") or []) + [
+    """규칙표 검증 + 잔류 검사 → JSON 텍스트. 반환 (텍스트, 걸린 종류 목록). 걸린 것이 있으면 호출자는 쓰지 않는다.
+    보고서 문자열은 치환하지 않는다(허용 목록으로만 만들어졌어야 한다). 자세한 위치는 `check_report`."""
+    out = json.loads(json.dumps(report, default=str))
+    problems = check_report(out, masker.sensitive)
+    leaks = sorted({kind for _, kind in problems})
+    out["masking"] = {"applied": True, "leak_check": leaks}
+    out["judgement"] = list(out.get("judgement") or []) + [
         {"id": "G3-M", "title": "report masking check", "status": "fail" if leaks else "pass",
          "detail": ", ".join(leaks) or "clean"}]
-    return json.dumps(masked, indent=1, ensure_ascii=False, default=str), leaks
+    return json.dumps(out, indent=1, ensure_ascii=False), leaks
 
 
 # ======================================================================================
@@ -1400,6 +1759,12 @@ def _say(msg: str) -> None:
 def _mask_file(path: Path, out_arg: str | None, masker: Masker, out_root: Path, overwrite: bool) -> int:
     """임의 텍스트 파일(pytest 출력)을 같은 규칙으로 마스킹. 실패하면 이전 결과 파일을 남기지 않는다."""
     dst = resolve_out(out_arg, out_root / f"{path.stem}.masked.txt", out_root, overwrite)
+    try:
+        same = path.resolve() == dst or (path.exists() and dst.exists() and path.samefile(dst))
+    except OSError:
+        same = False
+    if same:
+        raise UsageError("--out must be a different file from the --mask-file input")
     if dst.exists():
         dst.unlink()  # 실패했을 때 옛 파일이 게시되지 않게 먼저 지운다
     if not path.is_file():
@@ -1433,7 +1798,7 @@ def main(argv: Sequence[str] | None = None, out_root: Path | None = None) -> int
     ap.add_argument("--skip-dense", action="store_true", help="skip the dense-interval compression case (long)")
     ap.add_argument("--timeout", type=float, help="per-case time limit in seconds (default: min(run_timeout_s, 1800))")
     ap.add_argument("--ncpu", type=int, help="cores (default: solver.lsdyna.ncpu)")
-    ap.add_argument("--label", help="short tag stored in the report (letters, digits, - and _), e.g. no-license")
+    ap.add_argument("--label", choices=LABELS, help="tag stored in the report (fixed choices)")
     ap.add_argument("--mask", action="append", default=[], metavar="WORD",
                     help="extra word to mask (company name, project code ...). Repeatable. Also env MATOBSERVER_G3_MASK")
     ap.add_argument("--log-excerpts", action="store_true",
@@ -1444,8 +1809,6 @@ def main(argv: Sequence[str] | None = None, out_root: Path | None = None) -> int
 
     extra = list(args.mask) + [t for t in os.environ.get("MATOBSERVER_G3_MASK", "").split(",") if t.strip()]
     try:
-        if args.label and not LABEL_OK.fullmatch(args.label):
-            raise UsageError("--label may contain only letters, digits, '-' and '_' (max 40)")
         if args.mask_file:
             try:  # 설정을 읽을 수 있으면 배치 스크립트 경로·배치 환경 값도 민감 값에 넣는다
                 from matobserver.core.config import load_config
@@ -1453,7 +1816,8 @@ def main(argv: Sequence[str] | None = None, out_root: Path | None = None) -> int
                 mcfg = load_config(args.config) if args.config else load_config()
             except Exception:  # noqa: BLE001
                 mcfg = None
-            return _mask_file(Path(args.mask_file), args.out, default_masker(extra, cfg=mcfg), out_root, args.overwrite)
+            masker = default_masker(extra, cfg=mcfg, extra_values=[str(Path.cwd()), str(REPO), str(out_root)])
+            return _mask_file(Path(args.mask_file), args.out, masker, out_root, args.overwrite)
         stamp = _dt.datetime.now(_dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         out = resolve_out(args.out, out_root / f"g3_report_{stamp}.json", out_root, args.overwrite)
         work = resolve_workdir(args.workdir, out_root, out)
@@ -1481,8 +1845,13 @@ def main(argv: Sequence[str] | None = None, out_root: Path | None = None) -> int
         return 2
     text, leaks = finalize(report, masker)
     if leaks:
-        _say(f"FAILED: the residue check found sensitive-looking strings ({', '.join(leaks)}); report NOT written. "
-             f"Re-run without --log-excerpts, or add --mask WORD.")
+        _say(f"FAILED: the pre-write check stopped the report ({', '.join(leaks)}); report NOT written.")
+        for where, kind in check_report(json.loads(json.dumps(report, default=str)), masker.sensitive)[:20]:
+            _say(f"  field {where}: {kind}")
+        _say("Meaning: 'format' / 'unlisted_field' / 'key' = a value outside the fixed report vocabulary (tool problem - "
+             "post these lines, they contain no values); 'known_value' = a number or version in the report equals a "
+             "name on this PC (user, host, domain or a --mask word); other kinds = a path, address or token-like string.")
+        _say("Try again without --log-excerpts or with --only to find the case. Do not post anything from this run.")
         return 3
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(text + "\n", encoding="utf-8", newline="\n")
@@ -1500,8 +1869,8 @@ def main(argv: Sequence[str] | None = None, out_root: Path | None = None) -> int
         _say("run folder kept for inspection: data/g3/work (or the --workdir you gave)")
     _say("")
     _say(f"report written: data/g3/{out.relative_to(out_root.resolve()).as_posix()}")
-    _say("Only structured values are included; paths, host, user, license server and tokens are masked and re-checked.")
-    _say("Read it once before posting: names this tool cannot know (company, project) need --mask WORD.")
+    _say("The report holds only fixed vocabulary, fixed-format values and numbers (no paths, names, command lines or log text).")
+    _say("Read it once before posting.")
     return 0
 
 
