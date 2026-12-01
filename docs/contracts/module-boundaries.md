@@ -330,7 +330,7 @@ def verify_recipe(recipe: ResolvedRecipe, services: EngineServices, strict: bool
 
 주(G2-압축, 1.6): 판정은 **기본 설정**으로 한다 — 잡 설정으로 `alignment.max_slope_*`·`smoothing_weight`를 바꾸거나 원시 점 수를 늘리지 않고, 곡선은 MatNexus `/curve` 상한(`matnexus.curve_max_points` 5000점)과 같은 점 수로 준다. 1.4–1.5 구현은 비기본 설정(창 0.05·평활 0·원시 20000점)에서만 통과했다(decisions 2026-11-30). 1.6 판정은 testspec.md §5.1·§5.2의 R4 규칙(④ 창 중심 합집합, x_e 하한 x_fit_hi + w, `elastic` 단계 비교 x ≤ x_fit_hi − x₀) 기준이다 — 창 전체 합집합(1.4–1.5 ④)은 꺾임에 걸친 중간 기울기 창 때문에 맞춤 끝이 항복을 ~0.4w 넘어 k₀ −4%(5000점)/−8%(2000점), J/J(참값) 1.3–2.5로 미달했다.
 
-주(G2-압축, 1.4): 곡선 잡음은 아래 1.2 노이즈 모델 그대로. 배럴링 스칼라 잡음 = 가산 정규 N(0, σ_D²), σ_D = 0.005·\|D_true − D₀\|(run마다 독립, 같은 `default_rng(seed)`에서 곡선 잡음 다음에 뽑는다). 압축 픽스처(형상·Swift 참값·μ 참값)는 `tests/fixtures/optim/compression/`에 고정하고 시드 목록은 1.2와 같다. 판정은 Verifier가 독립 실행한다(G2-압축).
+주(G2-압축, 1.4): 곡선 잡음은 아래 1.2 노이즈 모델 그대로. 배럴링 스칼라 잡음 = 가산 정규 N(0, σ_D²), σ_D = 0.005·\|D_true − D₀\|(run마다 독립). 곡선 잡음은 `default_rng(seed)`, 배럴링 잡음은 독립 흐름 `default_rng([seed, 1])`에서 뽑는다 — 같은 rng에서 곡선 잡음 다음에 뽑으면 곡선 점 수에 따라 배럴링 표준정규 값이 바뀌어(5000점 시드 5 z = 3.27) 점 수 민감도 판정을 오염시킨다(사용자 결정 2026-12-01). 압축 픽스처(형상·Swift 참값·μ 참값)는 `tests/fixtures/optim/compression/`에 고정하고 시드 목록은 1.2와 같다. 판정은 Verifier가 독립 실행한다(G2-압축).
 
 주(G2 노이즈, 1.2): 노이즈 모델 = 가산 정규 잡음 F_noisy(x) = F_true(x) + N(0, σ²), σ = 0.005·max\|F_true\| (곡선마다 독립, 원 샘플점마다). 시드 고정 목록 `[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]`(numpy `default_rng(seed)`), 시드는 잡음 생성에만 쓰고 최적화 seed는 잡 기본값. 시드 추가는 허용, 판정은 이 13개 포함 전부.
 
@@ -558,3 +558,4 @@ decisions.md·plan.md 확정 사항이 어느 계약에 반영됐는지.
 | 1.4 → 1.5 | 2026-11-30 | 배포 개정(deploy.md §1.9–§1.13: 릴리스 패키지 zip·`update.bat`·`rollback.bat`·`dev_update.bat`). 이 문서는 버전 값만 바뀜 — `scripts/windows/` 파일 목록(§1), B-19 확장·B-21 값 1.5("1.0"–"1.5" 수용·"1.6" 거절), 새 완료 기준 B-34·B-35는 deploy.md §4 |
 | 1.5 → 1.6 | 2026-11-30 | 압축 Verifier 판정 반영(decisions 2026-11-30): 완료 기준 O-39·O-40, O-33 「1.3 대비 수치 동일」 → 「수치 변경, 재판정」(O-40), O-29 C 없는 곡선 기준 명시, G2-압축 기본 설정 판정 주, S-15 공용 접촉 ID 리더 `deck.kfile.contact_ids`(정적 검사 포함, 38f3eca), 설정 키 `alignment.max_slope_slope_tol`(0.03)·`max_slope_band` 기본 0.7(§6), B-10, B-21 값 1.6, G3-8 갱신 |
 | 1.5 → 1.6 | 2026-12-01 | O-39 (c) `max_slope` R4(testspec.md §5.1·§5.2 ④·`elastic` 단계 비교 구간) 추가, G2-압축 1.6 판정 주에 R4 기준 명시 |
+| 1.5 → 1.6 | 2026-12-01 | G2-압축 잡음 주(1.4): 배럴링 잡음 rng를 곡선 잡음과 독립 흐름 `default_rng([seed, 1])`로 분리(O-24 Δμ 점 수 결합 제거, 기준 ≤4% 불변, 사용자 결정) |

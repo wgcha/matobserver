@@ -4,7 +4,7 @@
   `jig.compression_platens`, `jig.bending3p_rollers`.
 * `cmp_manifest(...)`: 압축 레시피 매니페스트(축대칭 cylinder 또는 3D eighth/quarter box), `fric` 노출 파라미터.
 * `cmp_curve(...)`: `surrogate_compression` 물리로 가상 시험 곡선(G2 노이즈 모델: 가산 N(0, (0.005·max|F|)²), 배럴링
-  N(0, (0.005·|D − D₀|)²) — module-boundaries.md §5.3 주), `cmp_run`, `cmp_test`.
+  N(0, (0.005·|D − D₀|)²), 곡선 잡음과 독립 흐름 default_rng([seed, 1]) — module-boundaries.md §5.3 주), `cmp_run`, `cmp_test`.
 픽스처 수치(형상·Swift 참값·μ 참값)는 `compression/g2_compression.json`.
 """
 
@@ -289,7 +289,7 @@ def swift_card(E, K, e0, n, max_strain=2.0, points=600):
 def cmp_curve(*, E: float, swift_p: tuple[float, float, float] | None, D0: float, h0: float, mu: float,
               strain_max: float, noise: float = 0.0, seed: int = 0, C: float = 0.0, n: int = 2000,
               opts: Mapping[str, float] | None = None, kind: str = "cylinder", A0: float | None = None):
-    """(x_crosshead, F, D_true, D_noisy, εp_end). x = δ + C·F_true. 곡선 잡음 다음에 배럴링 잡음(같은 rng)."""
+    """(x_crosshead, F, D_true, D_noisy, εp_end). x = δ + C·F_true. 곡선 잡음 default_rng(seed), 배럴링 잡음 default_rng([seed, 1])(독립 흐름)."""
     o = {"sticking_mu": 0.5, "friction_ramp_strain": 0.002, "barrel_coeff": 0.25, **dict(opts or {})}
     uni = swift_card(E, *swift_p) if swift_p else Uniaxial.from_card(E, None)
     d = np.linspace(0.0, strain_max * h0, n)
@@ -299,12 +299,11 @@ def cmp_curve(*, E: float, swift_p: tuple[float, float, float] | None, D0: float
     F = r["F"].copy()
     D_true = float(r["D"][-1]) if kind == "cylinder" else None
     D_noisy = D_true
-    rng = np.random.default_rng(seed)
     if noise > 0:
-        F = F + rng.normal(0.0, noise * float(np.max(np.abs(F))), F.shape)
+        F = F + np.random.default_rng(seed).normal(0.0, noise * float(np.max(np.abs(F))), F.shape)
         F[0] = 0.0
-        if D_true is not None:
-            D_noisy = D_true + rng.normal(0.0, noise * abs(D_true - D0))
+        if D_true is not None:  # 배럴링 잡음: 곡선 잡음과 독립 흐름(점 수와 무관, 계약 §5.3 주)
+            D_noisy = D_true + np.random.default_rng([seed, 1]).normal(0.0, noise * abs(D_true - D0))
     x = d + C * r["F"]
     return x, F, D_true, D_noisy, float(r["eps_p"][-1])
 

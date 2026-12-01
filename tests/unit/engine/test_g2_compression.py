@@ -20,10 +20,9 @@ import cmp_g2 as G
 MU3 = tuple(G.F["o24"]["mu_true"])
 NPTS = (G.RAW_POINTS, 2000)
 # (1.6 R4) 계약 §5.2 ④ 창 중심 합집합·§5.1 x_e 하한 x_fit_hi + w·elastic 단계 비교 x ≤ x_fit_hi − x₀로 기본 설정 통과.
-# 보류 2건(사용자 결정 대기)만 사유를 적은 strict xfail로 좁힌다 — 같은 시험의 다른 서브항목은 통과 판정을 유지한다.
-HOLD_O24_DMU = {(0.3, G.RAW_POINTS)}  # O-24 Δμ 최대 4.79% > 4%(μ = 0.3, 5000점, 시드 5) — 배럴링 잡음 rng 결합 문제
-XFAIL_O24_DMU = "보류(사용자 결정 대기): O-24 μ=0.3·5000점 시드 5 Δμ 4.79% > 4% — 배럴링 잡음 rng 결합 문제"
-XFAIL_O28 = "보류(사용자 결정 대기): O-28 모드 B 테이블 오차 회귀(R4에서 a 9.0%·b 24% > 5%)"
+# O-24 배럴링 잡음은 곡선 잡음과 독립 흐름(default_rng([seed, 1]), 계약 §5.3 주, 2026-12-01 사용자 결정).
+# O-28 테이블만 사유를 적은 strict xfail로 좁힌다 — 같은 시험의 E 오차는 통과 판정을 유지한다.
+XFAIL_O28 = "별도 과제(원인: 탄성 단계 무잡음 참값 J≠0으로 plastic 단계 국소해 정체) — 2026-12-01 사용자 결정"
 
 
 def _summ(tag, **arrs):
@@ -101,10 +100,9 @@ def test_o24_distribution(mu, n):
 @pytest.mark.slow
 @pytest.mark.parametrize("n", NPTS)
 @pytest.mark.parametrize("mu", [pytest.param(m, id=str(m)) for m in MU3])
-def test_o24_distribution_dmu(request, mu, n):
-    if (mu, n) in HOLD_O24_DMU:
-        request.applymarker(pytest.mark.xfail(strict=True, reason=XFAIL_O24_DMU))
+def test_o24_distribution_dmu(mu, n):
     dmu = np.array([r["mu_err"] for r in _o24_rows(mu, n)])
+    _summ(f"O-24 dmu mu={mu} n={n}", dmu=dmu)
     assert np.median(dmu) <= 0.02 and dmu.max() <= 0.04, dmu
 
 
