@@ -1,0 +1,176 @@
+"""엔진 로그(M5·묶음 B): 로그가 수치 결과를 바꾸지 않음 + 단계·평가·실패 로그 내용 + 잡 폴더 engine.log + 경로 가림."""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from pathlib import Path
+
+import pytest
+
+import mo_optim_doubles as D
+from matobserver.core import errors as E
+from matobserver.core.config import Config
+from matobserver.core.errors import EngineFailure
+from matobserver.engine import run as RUN
+from matobserver.engine import run_calibration
+from matobserver.engine.evaluate import log_text
+
+W, H, L, E_TRUE = 0.010, 0.004, 0.064, 2.3e9
+TIME_KEYS = {"created_at", "finished_at", "started_at", "wall_time_s", "elapsed_s"}
+LOGGER = "matobserver.engine"
+
+
+def _spec(tmp: Path, *, solver=("surrogate_beam", {}), n_eval=30):
+    runs = []
+    for i in range(2):
+        x, F = D.synthetic_curve({"body": (E_TRUE, D.swift_table(1e8, 0.02, 0.2))}, width=W, thickness=H, span=L,
+                                 d_max=0.008, compliance=1.8e-7, noise=0.003, seed=i + 1)
+        runs.append(D.make_run(f"r{i}", x, F, width=W * (1 + 0.002 * i), thickness=H, span=L, test_speed=3.3e-5))
+    t = D.make_test("t1", runs, D.make_manifest(), {"kind": "box", "dimensions": {"total_length": 0.08}}, store_dir=tmp)
+    return D.make_spec([t], [{"slot": "body", "role": "identify", "material_model": "mat024_coeff",
+                              "reference": D.reference()}],
+                       optimizer=("bo", {}), solver=solver, max_evaluations=n_eval, seed=20261108)
+
+
+def _svc(tmp: Path, sub: str):
+    return D.FakeServices(tmp / sub, D.make_registry(D.double_entries()), Config({}))
+
+
+def _strip(obj):
+    if isinstance(obj, dict):
+        return {k: _strip(v) for k, v in obj.items() if k not in TIME_KEYS}
+    if isinstance(obj, list):
+        return [_strip(v) for v in obj]
+    return obj
+
+
+def _dump(obj) -> str:
+    return json.dumps(_strip(obj), sort_keys=True, default=str)
+
+
+def _msgs(caplog, level=None):
+    return [r.getMessage() for r in caplog.records if r.name == LOGGER and (level is None or r.levelno == level)]
+
+
+def test_logging_does_not_change_results(tmp_path, caplog):
+    """로그 꺼짐(전부 차단) vs DEBUG까지 켬: 결과 JSON·평가 이력(θ, J, 상태)이 시간 필드만 빼고 완전히 같다."""
+    solver = ("flaky_beam", {"fail_rate": 0.3, "seed": 4})  # 실패·벌점 경로의 로그도 포함
+    logging.disable(logging.CRITICAL)
+    try:
+        s_off = _svc(tmp_path, "off")
+        r_off = run_calibration(_spec(tmp_path, solver=solver, n_eval=40), s_off)
+    finally:
+        logging.disable(logging.NOTSET)
+    assert not (s_off.workdir() / RUN.JOB_LOG_NAME).exists()
+    with caplog.at_level(logging.DEBUG, logger=LOGGER):
+        s_on = _svc(tmp_path, "on")
+        r_on = run_calibration(_spec(tmp_path, solver=solver, n_eval=40), s_on)
+    assert _msgs(caplog)  # 실제로 로그가 나온 실행과 비교했다
+    assert _dump(r_on) == _dump(r_off)
+    assert _dump(s_on.evals) == _dump(s_off.evals)
+    assert [p[0] for p in s_on.progress_log] == [p[0] for p in s_off.progress_log]
+
+
+def test_stage_and_eval_log_content(tmp_path, caplog):
+    svc = _svc(tmp_path, "a")
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        run_calibration(_spec(tmp_path), svc)
+    msgs = _msgs(caplog)
+    assert all(m.startswith("job=") for m in msgs)
+    assert sum("calibration start:" in m for m in msgs) == 1 and "calibration end: ok" in msgs[-1]
+    start = next(m for m in msgs if "calibration start:" in m)
+    assert "solver=surrogate_beam/" in start and "stages=[elastic,plastic]" in start and "max_evaluations=30" in start
+    # 단계 시작·종료가 짝을 이루고, 종료 줄에 사유·평가 수가 있다
+    for st in ("elastic", "plastic", "diagnostics"):
+        assert sum(f"stage {st} start:" in m for m in msgs) == 1, st
+        assert sum(f"stage {st} end:" in m for m in msgs) == 1, st
+    stage_evals = {}
+    for m in msgs:
+        mt = re.search(r"stage (\w+) end: reason=(\w+) evals=(\d+) failed=(\d+) best_eval=(\d+) best_J=(\S+)", m)
+        if mt:
+            stage_evals[mt.group(1)] = int(mt.group(3))
+    hist_stages = [h["stage"] for h in svc.evals]
+    for st, n in stage_evals.items():
+        assert n == hist_stages.count(st)
+    assert {"elastic", "plastic"} <= set(stage_evals)
+    # 평가마다 1줄: 번호·단계·J·J_data·J_reg·솔버 시간·케이스 상태·θ — history와 같은 값
+    ev = [m for m in msgs if re.search(r"eval \d{5} stage=", m)]
+    assert len(ev) == len(svc.evals)
+    for m, h in zip(ev, svc.evals):
+        mt = re.search(r"eval (\d{5}) stage=(\w+) J=(\S+) J_data=(\S+) J_reg=(\S+) status=(\w+) valid=(\d) best=(\d) "
+                       r"fallback=(\d) solver_s=(\S+) wall_s=(\S+) cases=\[(.*?)\] theta=\{(.*)\}$", m)
+        assert mt, m
+        assert int(mt.group(1)) == h["eval_index"] and mt.group(2) == h["stage"]
+        assert float(mt.group(4)) == pytest.approx(h["J"], rel=1e-6)
+        assert float(mt.group(3)) == pytest.approx(float(mt.group(4)) + float(mt.group(5)), rel=1e-5)
+        assert mt.group(6) == h["status"] and int(mt.group(8)) == int(h["is_best"])
+        assert "t1/t1-c1:normal:" in mt.group(12)
+        th = dict(kv.split("=") for kv in mt.group(13).split())
+        assert set(th) == set(h["theta"])
+        for k, v in h["theta"].items():
+            assert float(th[k]) == pytest.approx(v, rel=1e-5)
+    assert not _msgs(caplog, logging.ERROR)
+
+
+def test_failed_evaluations_are_logged_with_state(tmp_path, caplog):
+    svc = _svc(tmp_path, "a")
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        run_calibration(_spec(tmp_path, solver=("flaky_beam", {"fail_rate": 0.3, "seed": 4}), n_eval=40), svc)
+    warn = _msgs(caplog, logging.WARNING)
+    n_failed = sum("error" in h["run_status"].values() for h in svc.evals)
+    assert n_failed > 0
+    case_lines = [m for m in warn if re.search(r"eval \d{5} case t1/t1-c1: state=error ", m)]
+    assert len(case_lines) == n_failed and all("end='E r r o r'" in m for m in case_lines)
+    eval_lines = [m for m in warn if "status=failed" in m]
+    assert len(eval_lines) == n_failed and all("t1/t1-c1:error:" in m for m in eval_lines)
+    assert all(r.levelno == logging.WARNING for r in caplog.records
+               if "status=failed" in r.getMessage() or "status=penalized" in r.getMessage())
+
+
+def test_engine_failure_is_logged_with_code(tmp_path, caplog):
+    svc = _svc(tmp_path, "a")
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        with pytest.raises(EngineFailure) as ei:
+            run_calibration(_spec(tmp_path, solver=("flaky_beam", {"fail_rate": 1.0})), svc)
+    assert ei.value.code == E.ALL_INITIAL_RUNS_FAILED
+    errs = _msgs(caplog, logging.ERROR)
+    assert any(f"stage elastic abort: {E.ALL_INITIAL_RUNS_FAILED}" in m for m in errs)
+    assert f"calibration end: failed code={E.ALL_INITIAL_RUNS_FAILED}" in errs[-1]
+
+
+def test_job_log_file_written_and_handler_released(tmp_path, caplog):
+    """잡 작업 폴더 engine.log(worker_error.log와 같은 폴더)에 같은 줄이 남고, 실행 뒤 핸들러가 남지 않는다. 경로 미노출."""
+    lg = logging.getLogger(LOGGER)
+    before = list(lg.handlers)
+    svc = _svc(tmp_path, "a")
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        run_calibration(_spec(tmp_path, n_eval=12), svc)
+        with pytest.raises(EngineFailure):
+            run_calibration(_spec(tmp_path, solver=("flaky_beam", {"fail_rate": 1.0})), _svc(tmp_path, "b"))
+    assert lg.handlers == before
+    text = (svc.workdir() / RUN.JOB_LOG_NAME).read_text(encoding="utf-8")
+    lines = text.splitlines()
+    assert "calibration start:" in lines[0] and "calibration end: ok" in lines[-1]
+    assert sum(bool(re.search(r"eval \d{5} stage=", ln)) for ln in lines) == len(svc.evals)
+    assert "calibration end: failed" in (tmp_path / "b" / "cal_TEST" / RUN.JOB_LOG_NAME).read_text(encoding="utf-8")
+    for m in [text, *_msgs(caplog)]:
+        assert str(tmp_path) not in m
+
+
+@pytest.mark.parametrize("raw, kept, gone", [
+    (r"FileNotFoundError(2, 'No such file', 'C:\\LSDYNA\\program\\ls-dyna_smp.exe')", "FileNotFoundError", "LSDYNA"),
+    ("open /data/mo/work/j1/evals/00001/t1-c1/main.k failed", "failed", "/data/mo"),
+    (r"license \\licsrv01\share\server.lic", "license", "licsrv01"),
+    ("see D:/work/a.k", "see", "work"),
+])
+def test_log_text_hides_absolute_paths(raw, kept, gone):
+    out = log_text(raw)
+    assert kept in out and gone not in out and "<path>" in out
+
+
+def test_log_text_keeps_plain_text_single_line_and_bounded():
+    assert log_text("t1/t1-c1 3.2 N/mm at 1e-3 m/s") == "t1/t1-c1 3.2 N/mm at 1e-3 m/s"
+    assert log_text("E r r o r  termination\n at   cycle 12") == "E r r o r termination at cycle 12"
+    assert len(log_text("x" * 1000)) == 240
