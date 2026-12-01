@@ -116,7 +116,7 @@ $cfgText = Get-Content -LiteralPath $cfg -Raw
 Assert-That (($cfgText -notmatch 'service\.token') -and ($cfgText -match 'sha256')) 'config holds token hashes only'
 
 $ver = Invoke-Tool $mo @('--version')
-Assert-That ($ver.Code -eq 0 -and $ver.Text -match '1\.5') "matobserver --version: $($ver.Text)"
+Assert-That ($ver.Code -eq 0 -and $ver.Text -match '1\.6') "matobserver --version: $($ver.Text)"
 
 # ---- doctor (B-19: exit code <= 1; LS-DYNA / MatNexus items may be WARN or SKIP) -----------------------
 $d = Invoke-Tool $mo @('doctor', '--json', '--config', $cfg)
