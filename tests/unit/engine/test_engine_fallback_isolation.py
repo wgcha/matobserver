@@ -19,14 +19,14 @@ from matobserver.optimizers.lsq import LeastSquares
 W, H, L, E_TRUE = 0.010, 0.004, 0.064, 2.3e9
 
 
-def _spec(tmp: Path, solver):
+def _spec(tmp: Path, solver, *, noise=0.003, n_eval=12):
     x, F = D.synthetic_curve({"body": (E_TRUE, D.swift_table(1e8, 0.02, 0.2))}, width=W, thickness=H, span=L,
-                             d_max=0.008, compliance=1.8e-7, noise=0.003, seed=1)
+                             d_max=0.008, compliance=1.8e-7, noise=noise, seed=1)
     runs = [D.make_run("r0", x, F, width=W, thickness=H, span=L, test_speed=3.3e-5)]
     t = D.make_test("t1", runs, D.make_manifest(), {"kind": "box", "dimensions": {"total_length": 0.08}}, store_dir=tmp)
     return D.make_spec([t], [{"slot": "body", "role": "identify", "material_model": "mat024_coeff",
                               "reference": D.reference()}],
-                       optimizer=("lsq", {}), elastic_optimizer=("lsq", {}), solver=solver, max_evaluations=12)
+                       optimizer=("lsq", {}), elastic_optimizer=("lsq", {}), solver=solver, max_evaluations=n_eval)
 
 
 def _run(tmp: Path, sub: str, solver, monkeypatch):
@@ -59,7 +59,8 @@ def test_fallback_flag_reaches_lsq_and_column_is_isolated(tmp_path, monkeypatch)
     (t0, c0, _, _, _), (t1, c1, rb1, _, _), (t2, c2, rb2, model, X) = el[:3]
     # 폴백 스텐실 점은 벌점이 아니지만(상태 ok) 열에 쓰이지 않고, 반대 방향으로 1회 재평가된다
     assert svc.evals[1]["status"] == "ok"
-    assert rb1["retries"] == 1 and rb2 == {"retries": 1, "frozen_columns": 0, "scalar_fallbacks": 0, "rejected_trials": 0}
+    assert rb1["retries"] == 1 and rb2 == {"retries": 1, "frozen_columns": 0, "frozen_stalls": 0, "scalar_fallbacks": 0,
+                                           "rejected_trials": 0, "fallback_center_iterations": 0}
     assert t2["body.E"] < t0["body.E"] < t1["body.E"]
     # 야코비안 열 = 깨끗한 재평가 점의 차분. 폴백 점의 차분(편차 5%/간격 → 전혀 다른 값)은 섞이지 않았다
     assert model["kind"] == "gn" and model["frozen"] == []
@@ -82,3 +83,42 @@ def test_no_fallback_no_retry_same_engine_path(tmp_path, monkeypatch):
     (_, c0, _, _, _), (_, c1, _, model, X) = el[:2]
     assert np.allclose(np.array(model["Jac"])[:, 0], (_resid(c1) - _resid(c0)) / (X[1][0] - X[0][0]), rtol=1e-12, atol=0.0)
     assert {e["mode_used"]["t1/t1-c1"] for e in svc.evals} == {"implicit"}
+
+
+def test_all_evaluations_fallback_runs_like_no_fallback(tmp_path, monkeypatch):
+    """I2(a) 엔진 재현: implicit 이 늘 실패해 모든 평가가 explicit 폴백(편차 없음, bias 1.0)인 레시피, 예산 60.
+    중심·스텐실이 모두 폴백이면 같은 방식끼리의 차분이라 격리할 것이 없다 → 폴백이 없는 실행과 평가 수열·결과가 같다
+    (수정 전: 중심점도 오염으로 보아 매 반복 스칼라 모드 — 최종 J 5.7e-5 → 2e-2)."""
+    seen: list[tuple[int, float, dict]] = []
+    orig = LeastSquares.tell
+    count = iter(range(1_000_000))
+
+    def spy(self, thetas, outcomes):
+        orig(self, thetas, outcomes)
+        if not hasattr(self, "_spy_no"):  # 단계마다 새 인스턴스(id()는 해제 뒤 재사용될 수 있어 쓰지 않는다)
+            self._spy_no = next(count)
+        seen.append((self._spy_no, outcomes[0].components[FALLBACK_KEY], dict(self._robust)))
+
+    monkeypatch.setattr(LeastSquares, "tell", spy)
+    out = {}
+    for key, calls in (("all", list(range(10_000))), ("none", [])):
+        svc = D.FakeServices(tmp_path / key, D.make_registry(D.double_entries()), Config({}))
+        res = run_calibration(_spec(tmp_path, ("fallback_beam", {"fallback_calls": calls, "bias": 1.0}), noise=0.0,
+                                    n_eval=60), svc)
+        last: dict[int, dict] = {}
+        for oid, _, rb in seen:
+            last[oid] = rb
+        out[key] = (res, svc, [f for _, f, _ in seen], list(last.values()))
+        seen.clear()
+    (ra, sa, fa, rba), (rn, sn, fn, rbn) = out["all"], out["none"]
+    assert {m for e in sa.evals for m in e["mode_used"].values()} == {"explicit"}
+    assert fa and set(fa) == {1.0} and set(fn) == {0.0}
+    assert [(e["stage"], e["theta"], e["J"]) for e in sa.evals] == [(e["stage"], e["theta"], e["J"]) for e in sn.evals]
+    J = ra["metadata"]["residuals"]["J"]
+    assert J == rn["metadata"]["residuals"]["J"] and J < 1e-4, J
+    # 단계마다(최적화기 인스턴스) 격리 횟수는 폴백 없는 실행과 같고, 중심이 폴백이었던 반복만 다르다
+    assert len(rba) == len(rbn) >= 2
+    for a, b in zip(rba, rbn):
+        assert a["fallback_center_iterations"] >= 1 and b["fallback_center_iterations"] == 0
+        assert {k: v for k, v in a.items() if k != "fallback_center_iterations"} == \
+            {k: v for k, v in b.items() if k != "fallback_center_iterations"}
