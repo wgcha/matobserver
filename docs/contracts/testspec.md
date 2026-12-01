@@ -1,4 +1,4 @@
-schema_version: 1.7 · 상태: 초안(MINOR 1.7 — 실솔버·실데이터 대비: §5.2 `max_slope` 직선성 검사·탐색 영역 축소, §5.3 출력 간격, §5.4 잡음 추정, §8.2 joint 예산 하한, §8.7 plastic 2구간, §8.8 연속 실패 차단·종료 사유) · 2026-12-01
+schema_version: 1.7 · 상태: 초안(MINOR 1.7 — 실솔버·실데이터 대비: §5.2 `max_slope` 직선성 검사·탐색 영역 축소, §5.3 출력 간격, §5.4 잡음 추정, §5.5 입력 곡선 원천·MatNexus 원본 변환, §8.2 joint 예산 하한, §8.7 plastic 2구간, §8.8 연속 실패 차단·종료 사유) · 2026-12-02
 
 # TestSpec·응답 정의·정렬 규칙 계약
 
@@ -6,7 +6,9 @@ schema_version: 1.7 · 상태: 초안(MINOR 1.7 — 실솔버·실데이터 대�
 
 (1.6) 압축 Verifier 판정(decisions 2026-11-30: 기본 설정에서 G2-압축 미달)에 따른 개정: 1단계 제하 판정·컴플라이언스 보정 순서(§5·§7), `max_slope` 잡음 연동 창 폭·대역 0.7·탄성 단계 해석측 탐색 범위(§5.2), 정칙화 기준 기울기 s_ref = σ_y/ε₁(§8.3), 모드 B 적층 비대칭 지침(§8.6), TestSpec 생성 옵션 `test_input`(§1)·`TestData.meta.x_limit_m`(§13.8) 명시. 굽힘도 1단계 순서(C가 있을 때)·s_ref 때문에 결과 수치가 바뀐다([module-boundaries.md §5.3](module-boundaries.md) O-33).
 
-(1.7) 설계 검토(decisions 2026-12-01, H1–H5)와 사용자 결정(G4 압축 대상은 폴리머만·금속형은 가드와 경고부터, 시험 곡선 원천은 원본, 모드 B plastic 2구간, joint 예산 하한)에 따른 개정: `max_slope` 맞춤 구간 직선성 검사와 탐색 영역 축소(§5.2), 해석 출력 간격 구간별 규칙(§5 7단계·§5.3), 잡음 추정의 백색성 비 R과 축약 곡선 보정(§5.4), joint 예산 하한 3·(d+1)(§8.2), 모드 B plastic 2구간(§8.7), 연속 실패 차단·라이선스 대기 분류·종료 사유 상세(§8.8). 1.6 요청은 그대로 받는다. 폴리머형 G2 픽스처에서는 §5.2·§5.4 새 규칙이 발동하지 않아 정렬 결과(k₀·x₀·w)가 1.6과 비트 동일하다(측정, [module-boundaries.md §5.3](module-boundaries.md) O-41·O-42). 출력 간격(§5.3)·`lsq` 1.1.0([plugins.md §4.1](plugins.md))은 수치를 바꾸므로 G2 전 항목을 1.7 기본 설정으로 재판정한다(O-48).
+(1.7) 설계 검토(decisions 2026-12-01, H1–H5)와 사용자 결정(G4 압축 대상은 폴리머만·금속형은 가드와 경고부터, 시험 곡선 원천은 원본, 모드 B plastic 2구간, joint 예산 하한)에 따른 개정: `max_slope` 맞춤 구간 직선성 검사와 탐색 영역 축소(§5.2), 해석 출력 간격 구간별 규칙(§5 7단계·§5.3), 잡음 추정의 백색성 비 R과 축약 곡선 보정(§5.4), joint 예산 하한 3·(d+1)(§8.2), 모드 B plastic 2구간(§8.7), 연속 실패 차단·라이선스 대기 분류·종료 사유 상세(§8.8). 1.6 요청은 그대로 받는다. 폴리머형 G2 픽스처에서는 §5.2·§5.4 새 규칙이 발동하지 않아 **시험측** 정렬 결과(k₀·x₀·w·x_fit_hi)가 1.6과 비트 동일하다(측정, [module-boundaries.md §5.3](module-boundaries.md) O-41·O-42). 해석측 곡선은 압축에서 출력 간격(§5.3)이 바뀌어 달라진다. 수치를 바꾸는 1.7 규칙은 출력 간격(§5.3, 압축 — 굽힘은 §5.3 조건에서 같은 간격), `lsq` 1.1.0([plugins.md §4.1](plugins.md)), 선택 목적 Φ(§8), joint 예산 하한(§8.2 — 하한이 20% 예약보다 클 때, 굽힘 O-5 `mat024_table` N = 120 측정 2.18/4.42% → 2.17/4.42%), plastic 2구간(§8.7, 모드 B k_p ≥ 2만), 그리고 입력 데이터 쪽의 MatNexus 원본 조회(§5.5, `/curve`가 축약인 run만)다. G2 전 항목을 1.7 기본 설정으로 재판정한다(O-48).
+
+(1.7, 2026-12-02) Verifier 검토와 사용자 결정 반영: 선택 목적 Φ 기본 켬(§8), 연속 실패 차단 시 잡 실패(§8.8), joint 예약 클램프·명시값 우선(§8.2), 2구간 예산 조건(§8.7), `max_slope_search_max_iter = 0` 의미 단일화(§5.2), 출력 간격의 빈 Ω1 처리·n_e 하한 연동(§5.3), MatNexus `/source` 원본 직접 조회의 변환 책임(§5.5).
 
 (1.4) 2차 압축 TestSpec `compression`은 §13, μ 민감도 체크는 §8.4, 다중 시험 동시 피팅 규칙은 §8.5, 모드 B 탄소성은 §8.6, 압축 대리모델 G2 기준은 [module-boundaries.md §5.3](module-boundaries.md) O-22–O-28·O-37·O-38. 공학적으로 불확실한 기본값은 「G3 확인 항목」(G3-n, [module-boundaries.md §8.1](module-boundaries.md))으로 표시한다.
 
@@ -185,9 +187,9 @@ frac  = alignment.max_slope_window_frac,  τ = alignment.max_slope_slope_tol
 | --- | --- | --- |
 | 검사 생략 | 앞쪽·뒤쪽 원본 점이 각각 3개 미만이거나 k_a ≤ 0이면 ρ 없음 → 축소하지 않는다(1.6 결과 그대로) | — |
 | 꺾임 허용 | knee_tol. 직선 구간의 ρ는 잡음 0.5%에서 0.99–1.07, 잡음 2%에서 0.92–1.07, 꺾임을 포함하면 0.03–0.44(측정). 0.10으로 낮추면 과축소로 k₀ +26%가 나오는 시드가 생기고 0.15·0.35는 0.25와 결과가 같다 | `alignment.max_slope_knee_tol`(0.25, 범위 0.1–0.5) |
-| 축소 비 | η. 한 번에 적어도 절반으로 줄인다 | `alignment.max_slope_search_shrink`(0.5) |
-| 반복 | 최대 `max_iter`회. 측정에서는 1–3회 | `alignment.max_slope_search_max_iter`(8, 0이면 검사·축소 끔 = 1.6 동작) |
-| 축소 중단(미해소) | 새 영역의 원본 점 수 < `alignment.min_raw_points`, 새 영역에서 맞춤 실패(기울기 비정상·유효 창 없음), 또는 반복 상한 → **마지막으로 성공한 맞춤**을 쓰고 경고 `ALIGN_TOE_FIT_NONLINEAR`(`test_key`·`run_id`, context `{rho}`). k₀·x₀·Ω1 경계를 신뢰할 수 없다는 뜻이며 잡은 진행한다 | — |
+| 축소 비 | η. 한 번에 적어도 절반으로 줄인다 | `alignment.max_slope_search_shrink`(0.5, 범위 0 < η < 1) |
+| 반복 | 최대 `max_iter`회. 측정에서는 1–3회. **0이면 직선성 검사 자체를 하지 않는다**(ρ 계산·축소·`ALIGN_TOE_SEARCH_REDUCED`·`ALIGN_TOE_FIT_NONLINEAR` 모두 없음 = 1.6 동작, 비트 동일) | `alignment.max_slope_search_max_iter`(8, 정수 ≥ 0) |
+| 축소 중단(미해소) | `max_iter ≥ 1`일 때만: 새 영역의 원본 점 수 < `alignment.min_raw_points`, 새 영역에서 맞춤 실패(기울기 비정상·유효 창 없음), 또는 `max_iter`회 축소한 뒤에도 ρ < 1 − knee_tol → **마지막으로 성공한 맞춤**을 쓰고 경고 `ALIGN_TOE_FIT_NONLINEAR`(`test_key`·`run_id`, context `{rho}`). k₀·x₀·Ω1 경계를 신뢰할 수 없다는 뜻이며 잡은 진행한다 | — |
 | 축소 경고 | 축소가 1회 이상 일어난 run마다 경고 `ALIGN_TOE_SEARCH_REDUCED`(`test_key`·`run_id`, context `{reductions, search_ratio}`, search_ratio = 최종 L_s / 처음 L_s). **탄성 구간이 짧은 재료(금속형)·대변형 곡선이라는 표시이며, 이 조합의 E는 판정 기준 밖이다**(사용자 결정 2026-12-01: G4 압축 대상은 폴리머만) | — |
 | F_peak 기준 문턱 | `contact_force_ratio`·F_peak, §5.1 등은 곡선 전체 F_peak 그대로 | — |
 | 상한 경고 | `ALIGN_TOE_WINDOW_CAPPED`는 최종 영역 기준으로 1회 | — |
@@ -220,7 +222,10 @@ G2-압축 폴리머 픽스처 구성(h₀/D₀ 0.5–2.0, μ 0.05–0.3, 공칭 
 1.6까지의 Δx_min(Ω1·Ω2 격자 간격의 전체 최소값)은 직선인 탄성 구간의 조밀한 격자 간격을 전 구간 implicit 최대 증분(`mo_dtmax` = `mo_dtout`)으로 강제했다. Ω1이 비교 구간의 1–7%인 압축에서 평가 1회에 1,700–11,000 스텝이 된다(설계 검토 H3). 탄성 구간은 직선이라 격자점마다 출력이 필요하지 않다.
 
 ```
-run·응답마다:  Δx_out = min( Δx_Ω2 / k ,  (x_e − X_l) / n_e )          Ω2 = ∅ 이면 Δx_out = Δx_Ω1 / k (1.6과 같음)
+run·응답마다:  Δx_out = min( Δx_Ω2 / k ,  (x_e − X_l) / n_e )          Ω1·Ω2가 모두 있을 때(x_e − X_l > 0, N2 > 0)
+               Δx_out = Δx_Ω2 / k                                      Ω1이 빈 구간(x_e ≤ X_l)일 때 — 0 간격 방지
+               Δx_out = Δx_Ω1 / k                                      Ω2 = ∅ 일 때 (1.6과 같음)
+               n_e = max( output_elastic_min_steps ,  2·toe_fit_min_points + 2 )   (적용값)
 케이스:        Δx_out,case = min over run·응답,   dt_out = Δx_out,case / v   (v = mo_dend/mo_tend; 시간 기준축은 Δt 그대로)
 스텝 상한:     n_step = mo_tend / dt_out > output_max_steps  →  dt_out = mo_tend / output_max_steps, 경고 OUTPUT_INTERVAL_CAPPED
 dt_max = dt_out,  dt_plot = mo_tend / solver.d3plot_frames (불변)
@@ -229,13 +234,13 @@ dt_max = dt_out,  dt_plot = mo_tend / solver.d3plot_frames (불변)
 | 항목 | 규칙 | 설정 키(기본) |
 | --- | --- | --- |
 | Δx_Ω2 | Ω2 격자 간격(= (X_u − x_e)/N2, 5단계) | `alignment.output_oversample` k(4) |
-| 탄성 구간 스텝 수 n_e | Ω1에 출력 점이 최소 n_e개. 해석측 `max_slope`·`force_window` 맞춤이 원본 점 `toe_fit_min_points`(5)개 이상을 요구하므로 n_e ≥ 2·`toe_fit_min_points` + 2. 범위 밖 값은 설정 로드 오류 | `alignment.output_elastic_min_steps`(12, 범위 12–1000) |
+| 탄성 구간 스텝 수 n_e | Ω1에 출력 점이 최소 n_e개. 해석측 `max_slope`·`force_window` 맞춤이 원본 점 `toe_fit_min_points`(5)개 이상을 요구하므로 **적용값** n_e = max(설정값, 2·`toe_fit_min_points` + 2)로 하한을 `toe_fit_min_points`에 연동한다(설정값이 작으면 올려 쓰고 오류를 내지 않는다 — 1.6 설정 파일에 `toe_fit_min_points`를 올려 둔 설치도 업데이트 후 그대로 로드된다). 설정값 자체의 범위 밖(정수 1–1000 밖)은 설정 로드 오류. 결과 `cases[].output_steps`는 적용값으로 계산한 스텝 수 | `alignment.output_elastic_min_steps`(12, 범위 1–1000) |
 | 스텝 수 상한 | null이면 상한 없음. 상한에 걸리면 Ω2 출력이 격자보다 성겨져 6단계 선형 보간 오차가 늘 수 있으므로 경고 `OUTPUT_INTERVAL_CAPPED`(`test_key`, context `{steps_requested, steps_applied}`)를 낸다. G3 스텝 수·평가 시간 실측 뒤 기본값을 정한다 | `alignment.output_max_steps`(null) — **G3 확인 항목 G3-15** |
 | 규칙 선택 | `region`(1.7 기본) \| `grid_min`(1.0–1.6 규칙, 7단계 표). `alignment.*`라 `config_hash`에 들어간다 | `alignment.output_rule`(`region`) |
 | 적용 범위 | 엔진 케이스 구성, explicit 재현 검사의 mo_dtout 재계산(§8.1), dry-run 검사(recipe.md §7.2 — 시험 곡선이 없으므로 x_e 대신 X_u·`grid_points` 근사를 그대로 쓰고 `output_max_steps`만 적용) | — |
 | 기록 | 결과 `metadata.tests[].cases[].output_steps`(= mo_tend/dt_out 반올림, result.md §4.1) | — |
 
-측정(대리모델, O-23 구성 `mat024_table` 13시드, 스텝 수는 계산값): 폴리머 픽스처(Ω1 = 비교 구간의 6.8%) 1,711 → 729스텝(Ω2 간격이 지배, n_e 8–30에서 같은 값), 테이블 노드 오차 중앙/최대 1.65/3.39% → 1.33/3.39%, |E| 0.29/0.97% → 0.31/0.95%, J/J(참값) 최대 1.034 → 1.032. 금속형(Ω1 ≈ 1%, §5.2 축소 적용) 약 10,900 → n_e = 12에서 약 1,100, n_e = 30에서 약 2,800스텝(5시드, 테이블 최대 1.9–2.0%로 차이 없음). 굽힘(Ω1 20–30%)은 Δx_Ω2/k가 지배해 1.6과 같은 간격이다. 실제 솔버의 스텝당 시간·수렴 거동은 G3에서 확인한다.
+측정(대리모델, O-23 구성 `mat024_table` 13시드, 스텝 수는 계산값): 폴리머 픽스처(Ω1 = 비교 구간의 6.8%) 1,711 → 729스텝(Ω2 간격이 지배, n_e 8–30에서 같은 값), 테이블 노드 오차 중앙/최대 1.65/3.39% → 1.33/3.39%, |E| 0.29/0.97% → 0.31/0.95%, J/J(참값) 최대 1.034 → 1.032. 금속형(Ω1 ≈ 1%, §5.2 축소 적용) 약 10,900 → n_e = 12에서 약 1,100, n_e = 30에서 약 2,800스텝(5시드, 테이블 최대 1.9–2.0%로 차이 없음). 굽힘(Ω1 20–30%)은 Δx_Ω2/k가 지배해 1.6과 같은 간격이다. **조건**: 1.6 규칙(Δx_min = min(Δx_Ω1, Δx_Ω2)/k)과 같아지는 것은 케이스의 모든 run·응답에서 Ω1 점 수가 하한으로 올라가지 않을 때, 곧 round(N·f) ≥ `elastic_min_points`(f = (x_e − X_l)/(X_u − X_l) < 0.5, 기본 N = 200·하한 30이면 f ≥ 0.15)일 때뿐이다 — 그러면 Δx_Ω1 > Δx_Ω2라 두 규칙 모두 Δx_Ω2/k다. N·f < 30인 곡선(굽힘이라도 탄성 구간이 짧은 경우)은 1.6이 Ω1 간격을 쓰고 1.7은 Ω2 간격을 써서 출력 간격이 바뀐다. G2 굽힘 픽스처는 f = 0.2–0.3이라 같은 간격(O-43). 실제 솔버의 스텝당 시간·수렴 거동은 G3에서 확인한다.
 
 ### 5.4 잡음 추정 σ̂와 백색성 비 R (1.7)
 
@@ -249,8 +254,8 @@ R      = σ̂_d(Y_all) / σ̂_b(Y_all)                                       (Y_
 
 | 항목 | 규칙 | 설정 키(기본) |
 | --- | --- | --- |
-| 계산 단위 | run·곡선 응답마다 1회(시험측, 잡 시작 시). 블록 수 ⌊n/m⌋ < `noise_min_blocks`이거나 σ̂_d = 0 또는 σ̂_b = 0이면 R 없음(보정·경고 없음) | `alignment.noise_block_points` m(8), `alignment.noise_min_blocks`(32) |
-| 판정 | R > `noise_ratio_max` → 비백색(축약 의심). 경고 `CURVE_NOISE_NOT_WHITE`(`test_key`·`run_id`, context `{noise_ratio}`) | `alignment.noise_ratio_max`(1.5) |
+| 계산 단위 | run·곡선 응답마다 1회(시험측, 잡 시작 시). 블록 수 ⌊n/m⌋ < `noise_min_blocks`이거나 σ̂_d = 0 또는 σ̂_b = 0이면 R 없음(보정·경고 없음) | `alignment.noise_block_points` m(8, 정수 ≥ 2), `alignment.noise_min_blocks`(32, 정수 ≥ 2) |
+| 판정 | R > `noise_ratio_max` → 비백색(축약 의심). 경고 `CURVE_NOISE_NOT_WHITE`(`test_key`·`run_id`, context `{noise_ratio}`). 1.6 동작(보정 끔)은 충분히 큰 값(예: 1e9)으로 준다 | `alignment.noise_ratio_max`(1.5, ≥ 1) |
 | 보정 | 비백색이면 §5.2의 σ̂와 §8.4의 σ̂_r을 **σ̂_d(해당 구간) / R**로 바꾼다(구간별 σ̂_d는 종전 정의 그대로 — 탐색 영역 또는 Ω2). R ≤ `noise_ratio_max`이면 1.6과 같은 값(비트 동일) | — |
 | 낮은 R | R < 1(평활·저역 통과된 곡선, 무잡음 곡선)은 판정하지 않는다. 무잡음 합성 곡선은 R ≈ 0.04로 나온다(σ̂_d가 곡선 곡률만 반영) | — |
 | 기록 | 결과 `metadata.tests[].window.noise_ratio`(run 평균, R 없는 run 제외, 전부 없으면 null), `runs[].curve_source`(result.md §4.1) | — |
@@ -259,6 +264,21 @@ R      = σ̂_d(Y_all) / σ̂_b(Y_all)                                       (Y_
 측정(`tests/fixtures/optim/cmp_g2_lttb.py`와 G2-압축 픽스처 구성, 잡음 0.5%, 시드 1–13, R은 곡선 전체): 균일 5000점 0.85–1.08, 균일 2000점 0.76–1.18, 원시 20000점 0.93–1.01, O-26 (i)(공칭 0.01) 0.71–0.85 — 백색 잡음 곡선은 모두 1.5 미만이라 보정이 발동하지 않는다. LTTB 2만 → 5천 점 1.90–2.91(잡음 0.1%·공칭 0.1 포함), 1만 → 5천 점 1.57–1.87, 10만 → 5천 점 4.34–5.13, 2만 → 2천 점 3.12–3.77. 7500 → 5천 점은 1.22–1.47로 판정에 걸리지 않고 σ̂가 1.37배 과대인 채로 남는다(경계, 창 폭 영향 1.23배). 보정 후 탐색 영역 σ̂/σ(가한 값) 중앙값(범위): 2만 → 5천 점 0.97(0.83–1.30), 1만 → 5천 점 0.99, 10만 → 5천 점 0.81(0.75–0.89). 보정 전은 2.4·1.7·3.8. 블록 추정을 탐색 영역 안에서 직접 쓰지 않는 이유: 탐색 영역은 꺾임을 포함해 블록 평균 차분이 곡률을 잡음으로 읽는다(균일 5000점에서 σ̂_b/σ = 1.16–2.15). 곡선 전체에서 비 R만 구해 구간 σ̂_d를 나눈다.
 
 **입력 원천 표기**(api.md §4.5, [plugins.md §4.5](plugins.md) `RunRecord.specimen_meta.curve_source`): `original`(장비 원본 표본) \| `downsampled`(축약·재표본) \| null(모름). `downsampled`이면 R과 무관하게 경고 `CURVE_DOWNSAMPLED_INPUT`(원본 제출 권고)을 낸다. 표기는 경고와 기록에만 쓰고 수치 규칙은 R로만 정한다(표기가 틀려도 결과가 같다).
+
+### 5.5 입력 곡선 원천과 변환 책임 (1.7)
+
+사용자 결정(2026-12-01·2026-12-02): 시험 곡선 원천은 장비 원본 표본이다. 원본은 두 경로로 들어온다 — inline 제출(api.md §4.5)과 MatNexus `/source` 직접 조회(api.md §4.5.2). MatNexus `/curve`(LTTB, ≤ `matnexus.curve_max_points` 5000점)는 원본 행 수가 상한 이하일 때만 무손실이다. 곡선이 엔진에 닿기 전의 변환은 Backend 책임이고, 엔진·TestSpec 규칙(§5, §13)은 원천과 무관하게 같다.
+
+| 단계 | 담당 | 규칙 |
+| --- | --- | --- |
+| 원천 선택 | Backend(`matnexus/`) | 요청 `tests[].source_fetch`(api.md §4.5.2, 생략 = 설정 `matnexus.source_fetch`): `off` = `/curve`만(1.6 동작), `auto`(기본) = `/curve`가 축약이면 `/source`, 원본 내용 문제면 `/curve`로 대체하고 경고 `SOURCE_FETCH_FALLBACK`, `require` = 원본 내용 문제면 400. inline run에는 해당 없음 |
+| 원본 파일 → 표 | Backend | 1.7 지원 범위만 읽는다(api.md §4.5.2 「지원 범위」: 구분자 텍스트 표, 채널 이름 줄 + 단위 줄 + 수치 줄, 첫 표). 그 밖은 `SOURCE_FORMAT_UNSUPPORTED` |
+| 단위 | Backend | 열마다 단위 줄의 기호로 SI 환산(api.md §4.5.2 단위 표). 표에 없는 단위의 열은 열 대응 후보에서 뺀다 |
+| 열 대응 | Backend | **열 이름으로 정하지 않는다**(장비·부서 설정마다 다르고 MatNexus 형식 프로파일 소관). 같은 run의 `/curve` 응답(채널 쌍 (c, `force`). LTTB는 원본 행을 고르기만 하므로 원본 행의 부분열)과 값으로 대조한다: SI 환산한 열 쌍 중 `/curve` 점 전부가 순서를 지키며 그 열 쌍 행의 부분열로 나타나는 쌍(상대 허용 `matnexus.source_match_rel_tol`, 값이 같은 열은 하나로 본다)이 정확히 하나여야 하고, 표 행 수 = `/curve`의 `row_count`. `force`와 run에 있는 x 후보 채널(`displacement`·`deflection`·`strain`) 중 하나 이상이 대응되지 않거나 대응이 둘 이상이면 `SOURCE_FORMAT_MISMATCH`. 대응되지 않은 나머지 채널(`time`, 다른 x 후보)은 버리고 `conditions["_dropped_channels"]`에 적는다(1.6 표기와 같음) |
+| 점 수 상한 | Backend | inline: 채널당 `api.inline_max_points`(200000) 초과 400 `CURVE_TOO_MANY_POINTS`. `/source`: 파일 바이트 > `matnexus.source_max_bytes`(받기 전 판정) 또는 표 행 수 > `matnexus.source_max_points`(200000)이면 `SOURCE_TOO_LARGE`. 어느 경로도 서버가 점을 줄여 받지 않는다 |
+| 재표본 | 엔진만 | Backend·TestSpec은 점을 줄이거나 재표본·평활하지 않는다. `RunRecord.channels`는 원본 행 그대로(SI). TestSpec `map_run`은 1.6 그대로(채널 선택·부호 정규화·x = ε·L_b, §13.3). 재표본은 엔진 정렬 안에서만 한다: §5.2 ①의 `filter.presample_points` 균일 재표본(창 탐색 전용 — 최종 직선 맞춤과 σ̂는 원본 점), §5 5·6단계 격자 보간 |
+| 표기 | Backend → 엔진 | `specimen_meta.curve_source`: `/source` 경로 = `original`, `/curve` 경로는 응답 `row_count` > `matnexus.curve_max_points`이면 `downsampled`, 아니면 `original`. `specimen_meta.curve_fetch` = `source` \| `curve`(inline은 키 없음). 대체가 일어나면 `specimen_meta.source_fallback = {reason: <오류 코드>}`(엔진이 결과 경고 `SOURCE_FETCH_FALLBACK`으로 옮김). 셋 다 `fetched_hash` 밖 |
+| 해시 | Backend | `fetched_hash` 식은 1.6 그대로(채널·치수). `/source`로 받은 run은 채널 값이 1.6(`/curve` 축약)과 달라 해시가 바뀌고 `input_hash`도 바뀐다 — 「같은 input_hash → 같은 결과」 규칙은 유지 |
 
 ## 6. 변위 채널 선택 (굽힘)
 
@@ -327,8 +347,8 @@ J_{r,i} = Σ_k w_k · e_{r,i,k}  +  λ_s · s_{r}                               
 | 스칼라 하한 | 0 나눗셈 방지 | `objective.scalar_floor`(1e-12) |
 | (1.4) 스칼라 기준값 하한 | `scalar_baseline` 분모 하한(변화량이 거의 0인 run에서 J 폭주 방지) | `objective.scalar_baseline_floor_rel`(0.01) |
 | (1.4) 마찰 민감도 체크 | `elastic`과 `plastic` 사이 `friction_check` 단계(§8.4). μ 변수가 있는 시험만 | `engine.stages.friction_check.enabled`(true) |
-| (1.7) 단계 최적·정체·채택의 기준값 | 한 잡 안에서 「단계 최적 선택」(1.2–1.6: J + J_reg), 「정체 판정」(같음), 「joint 채택」(J)이 `lsq`가 실제로 줄이는 값과 달랐다(설계 검토 M1). 1.7: 셋 모두 **선택 목적 Φ = ‖r‖² = Σ r_g²**(최적화기에 넘기는 잔차 벡터 전체, 정칙화 잔차 포함 — plugins.md §4.1 잔차 전달 규약. `elastic` 단계는 정칙화 없음)로 통일한다. 유효 평가 우선 규칙은 그대로(유효 평가가 무효 평가보다 항상 앞). **J의 정의와 보고 값(history·결과 `J`·`best_J`·`residuals`)은 바뀌지 않는다.** `EvalOutcome.J`(= J + J_reg)도 그대로 넘긴다(스칼라 모드 최적화기용). 결과 `termination.per_stage.*.best_objective_sq` = 단계 최적점의 Φ | `engine.selection_objective`(`residual_sq`; `j_plus_reg` = 1.2–1.6 규칙) |
-| (1.7) 연속 실패 차단 | 곡선 없는 평가가 연속 n_f회면 잡 실패 `CONSECUTIVE_RUNS_FAILED`(§8.8) | `engine.abort_consecutive_failures`(5) |
+| (1.7) 단계 최적·정체·채택의 기준값 | 한 잡 안에서 「단계 최적 선택」(1.2–1.6: J + J_reg), 「정체 판정」(같음), 「joint 채택」(J)이 `lsq`가 실제로 줄이는 값과 달랐다(설계 검토 M1). 1.7: 셋 모두 **선택 목적 Φ = ‖r‖² = Σ r_g²**(최적화기에 넘기는 잔차 벡터 전체, 정칙화 잔차 포함 — plugins.md §4.1 잔차 전달 규약. `elastic` 단계는 정칙화 없음)로 통일한다. 유효 평가 우선 규칙은 그대로(유효 평가가 무효 평가보다 항상 앞). **J의 정의와 보고 값(history·결과 `J`·`best_J`·`residuals`)은 바뀌지 않는다.** `EvalOutcome.J`(= J + J_reg)도 그대로 넘긴다(스칼라 모드 최적화기용). 결과 `termination.per_stage.*.best_objective_sq` = 단계 최적점의 Φ. **기본 켬(사용자 결정 2026-12-02)** — G2 재판정(module-boundaries.md O-48)에서 굽힘 O-5가 기준을 넘으면 이 키부터 1.6 규칙으로 되돌려 원인을 가른다 | `engine.selection_objective`(`residual_sq`; `j_plus_reg` = 1.2–1.6 규칙) |
+| (1.7) 연속 실패 차단 | 곡선 없는 평가가 연속 n_f회면 잡 실패 `CONSECUTIVE_RUNS_FAILED`(§8.8, 사용자 결정 2026-12-02: 실패로 종료) | `engine.abort_consecutive_failures`(5, 정수 ≥ 0, 0 = 끔) |
 
 ### 8.1 explicit 재현 검사 (1차 옵션, 경고 전용)
 
@@ -355,8 +375,10 @@ J_{r,i} = Σ_k w_k · e_{r,i,k}  +  λ_s · s_{r}                               
 | 범위 | E: [E₁·(1 − r), E₁·(1 + r)], E₁ = elastic 단계 추정치, r = `e_bound_rel`(원 범위와 교집합). 소성 변수: 원 범위 그대로 | `engine.stages.joint.e_bound_rel`(0.05) |
 | 초기점 | plastic 단계 최적 θ(E = E₁) | — |
 | 최적화기 | 별도 인스턴스, 정칙화 포함 목적(§8.3) | `engine.stages.joint.optimizer`(lsq) |
-| 예산 | **`budget.max_evaluations`에 포함**. 상한 = min(`max_evaluations`(null이면 ceil(0.2·N)), 남은 평가). 잡 시작 시 joint 몫을 예약하므로 plastic 상한 = N − elastic 사용 수 − joint 예약. **(1.7) 하한**: joint 예약 = max(위 값, n_it·(d_j + 1)), d_j = 잡 시작 시 joint 변수 수(identify 슬롯 E 수 + plastic 단계 식별 변수 수, 비재료 변수 포함 — μ 민감도 체크로 μ가 고정돼도 예약은 줄이지 않는다), n_it = `min_iterations`. 차분 기반 최적화기의 한 반복이 d_j + 1 평가이므로 joint가 적어도 n_it 반복을 돌 수 있게 한다(1.6: 모드 B 2슬롯 테이블 d_j ≈ 19, N = 200이면 2반복뿐 — 설계 검토 M2). 상한은 여전히 min(예약, 남은 평가) | `engine.stages.joint.max_evaluations`(null → ceil(0.2·N)), (1.7) `engine.stages.joint.min_iterations` n_it(3, 0이면 하한 없음 = 1.6) |
-| (1.7) 예산 부족 경고 | N < N_rec = n_it·[(d_e + 1) + (d_p + 1) + (d_j + 1)] + 2·(μ 체크 대상 시험 수)이면 경고 `BUDGET_BELOW_RECOMMENDED`(context `{max_evaluations, recommended, d_elastic, d_plastic, d_joint}`). d_e·d_p = elastic·plastic 단계 식별 변수 수(없는 단계는 항을 뺀다). 잡 생성 응답(api.md §4.7 `warnings`)과 결과 양쪽에 낸다. 잡은 진행한다(거절 없음) | — |
+| 예산 | **`budget.max_evaluations`에 포함**. 상한 = min(joint 예약, 남은 평가). 잡 시작 시 joint 몫을 예약하므로 plastic 상한 = N − elastic 사용 수 − joint 예약(− friction_check 예약). 1.6 예약 R_base = `max_evaluations` 명시값, null이면 ceil(0.2·N). 1.7 예약 R_j는 아래 행 | `engine.stages.joint.max_evaluations`(null → 아래 하한 적용) |
+| (1.7) 예약 하한 | `max_evaluations`가 **null**이면 R_j = max(ceil(0.2·N), n_it·(d_j + 1)). d_j = 잡 시작 시 joint 변수 수(identify 슬롯 E 수 + plastic 단계 식별 변수 수, 비재료 변수 포함 — μ 민감도 체크로 μ가 고정돼도 예약은 줄이지 않는다), n_it = `min_iterations`. 차분 기반 최적화기의 한 반복이 d_j + 1 평가이므로 joint가 적어도 n_it 반복을 돌 수 있게 한다(1.6: 모드 B 2슬롯 테이블 d_j ≈ 19, N = 200이면 2반복뿐 — 설계 검토 M2). **명시값이 있으면 R_j = 명시값이고 하한을 적용하지 않는다**(사용자가 정한 상한이 우선 — 키 의미는 1.6 그대로). 명시값 < n_it·(d_j + 1)이면 아래 경고 context에 `joint_reserved`를 싣는다. 호환 주의: 이 키를 적지 않은 설치는 null의 의미가 「ceil(0.2·N)」에서 「max(ceil(0.2·N), n_it·(d_j + 1))」로 바뀐다 | `engine.stages.joint.min_iterations` n_it(3, 정수 ≥ 0, 0이면 하한 없음 = 1.6) |
+| (1.7) 예약 클램프 | plastic 단계 시작 시(elastic·friction_check 사용 수가 정해진 뒤) cap_p = 남은 평가 − R_j − friction_check 예약을 계산한다. cap_p < P_min이고 R_j > R_base이면 R_j ← max(R_base, R_j − (P_min − cap_p))로 joint 예약을 줄여 plastic 몫을 먼저 채운다. P_min = d_p + 1(단일 구간 한 반복) 또는 (d₁ + 1) + (d_p + 1)(§8.7 2구간 조건 (a)–(d)를 만족할 때, d₁ = 1구간 변수 수). 그래도 cap_p < P_min이면 1.6 규칙(cap_p = max(1, 남은 평가 − R_j − friction_check 예약)) 그대로이고 2구간은 쓰지 않는다(§8.7 조건 (e)). 줄어든 R_j가 결과 `per_stage.joint.reserved_evaluations`다. 하한은 joint 몫을 늘릴 뿐 plastic 몫을 0 이하로 만들지 않는다. G2 구성에서는 일어나지 않는다(계산: 굽힘 O-5 N = 120에서 elastic이 상한 36을 다 써도 cap_p = 120 − 36 − 33 = 51 ≥ P_min) | — |
+| (1.7) 예산 부족 경고 | N < N_rec = n_it·[(d_e + 1) + (d_p + 1) + (d_j + 1)] + 2·(μ 체크 대상 시험 수)이거나, `max_evaluations` 명시값 < n_it·(d_j + 1)이면 경고 `BUDGET_BELOW_RECOMMENDED`(context `{max_evaluations, recommended, d_elastic, d_plastic, d_joint}` + 명시값일 때 `joint_reserved`). d_e·d_p = elastic·plastic 단계 식별 변수 수(없는 단계는 항을 뺀다). 잡 생성 응답(api.md §4.7 `warnings`)과 결과 양쪽에 낸다. 잡은 진행한다(거절 없음). 클램프로 R_j가 하한 아래로 줄면 결과 `reserved_evaluations` < n_it·(d_j + 1)로 드러난다(경고는 위 조건으로만 낸다) | — |
 | 종료 | 다른 단계와 같은 정체·예산·시간 규칙 | — |
 | 채택 | joint 최적 J ≤ plastic 최적 J이면 joint 결과를 최종으로, 아니면 plastic 결과 유지(`accepted=false`). (1.7) 비교 값은 선택 목적 Φ(§8 표): Φ_joint ≤ Φ_plastic. 두 단계의 잔차 벡터는 같은 길이·같은 구성(Ω1·Ω2 전체 + 정칙화)이라 직접 비교된다 | — |
 | 이후 | 식별성 사후 진단(§9.3)·결과·불확도는 **최종 채택 단계(joint 또는 plastic) 결과 기준**. 단계별 E 변화는 result.md §4.8 `e_by_stage` | — |
@@ -435,10 +457,10 @@ J_reg   = Σ_slots Σ_i r_reg,i²
 
 | 항목 | 규칙 | 설정 키(기본) |
 | --- | --- | --- |
-| 적용 조건 | (a) plastic 변수가 있는 identify 슬롯 수 k_p ≥ `min_plastic_slots`, (b) `enabled`, (c) 1구간 고정 집합 F ≠ ∅, (d) plastic 단계 식별 변수 − F ≠ ∅. 하나라도 아니면 1.6의 단일 구간(**모드 A(k_p = 1)는 1.6과 비트 동일**) | `engine.stages.plastic.two_phase.enabled`(true), `engine.stages.plastic.two_phase.min_plastic_slots`(2, ≥ 2) |
+| 적용 조건 | (a) plastic 변수가 있는 identify 슬롯 수 k_p ≥ `min_plastic_slots`, (b) `enabled`, (c) 1구간 고정 집합 F ≠ ∅, (d) plastic 단계 식별 변수 − F ≠ ∅, (e) (1.7 검토 반영) plastic 상한 cap_p(§8.2 클램프 뒤) ≥ (d₁ + 1) + (d_p + 1)(d₁ = 1구간 변수 수, d_p = plastic 단계 식별 변수 수 — 두 구간 모두 차분 한 반복 이상). 하나라도 아니면 1.6의 단일 구간(**모드 A(k_p = 1)는 1.6과 비트 동일**). (e) 미달은 경고 없이 단일 구간으로 돌고 결과에 `phases` 키가 없다 | `engine.stages.plastic.two_phase.enabled`(true), `engine.stages.plastic.two_phase.min_plastic_slots`(2, 정수 ≥ 2) |
 | 고정 집합 F | 슬롯마다 `capabilities().plastic_phase1_fixed`의 지역 이름을 `"{slot}.{param}"`으로 바꿔 모은 것 중 plastic 단계 식별 변수인 것(요청 `fixed_value`로 이미 빠진 변수는 해당 없음). 비재료 변수(`_test.*`)는 F에 들지 않는다 | — |
-| 1구간 | 변수 = plastic 단계 식별 변수 − F. F는 단계 초기값(`initial_guess` 결과·요청 `initial`)으로 고정. 상한 cap₁ = max(1, ⌊r·cap_p⌋), cap_p = plastic 단계 상한(§8.2 예약 뒤). 최적화기 새 인스턴스, 정체 창 k·(d₁ + 1) | `engine.stages.plastic.two_phase.first_fraction` r(0.4, 범위 0.1–0.9) |
-| 2구간 | 변수 = plastic 단계 식별 변수 전부. 초기점 = 1구간 최적 θ(F는 초기값). 상한 cap₂ = cap_p − (1구간 사용 수). 최적화기 새 인스턴스. 1구간에 유효 평가가 없으면 초기점 = 단계 초기점 | — |
+| 1구간 | 변수 = plastic 단계 식별 변수 − F. F는 단계 초기값(`initial_guess` 결과·요청 `initial`)으로 고정. 상한 cap₁ = min( max(d₁ + 1, ⌊r·cap_p⌋), cap_p − (d_p + 1) ), cap_p = plastic 단계 상한(§8.2 예약·클램프 뒤). 조건 (e)로 cap₁ ≥ d₁ + 1이고 2구간 몫이 d_p + 1 이상 남는다. cap_p가 큰 G2 구성(O-28 N = 300·120)에서는 ⌊r·cap_p⌋와 같다(측정값 불변). 최적화기 새 인스턴스, 정체 창 k·(d₁ + 1) | `engine.stages.plastic.two_phase.first_fraction` r(0.4, 범위 0.1–0.9) |
+| 2구간 | 변수 = plastic 단계 식별 변수 전부. 초기점 = 1구간 최적 θ(F는 초기값). 상한 cap₂ = cap_p − (1구간 사용 수) ≥ d_p + 1(1구간이 정체·수렴으로 일찍 끝나면 남은 몫이 모두 2구간으로 간다). cap₂ ≤ 0은 위 식으로 생기지 않는다 — 구현이 방어적으로 만나면 2구간을 건너뛰고 1구간 결과를 단계 결과로 쓰며 단계 종료 사유 `budget`. 최적화기 새 인스턴스. 1구간에 유효 평가가 없으면 초기점 = 단계 초기점 | — |
 | 단계 결과 | plastic 단계 최적 = 두 구간 평가 전체에서 §8 선택 기준으로 고른 점. 평가 수·실패 수는 합. 단계 종료 사유 = 2구간의 사유. `ALL_INITIAL_RUNS_FAILED` 검사는 1구간 처음 평가에만 | — |
 | 이력·결과 | history `stage = plastic`(enum 불변) + `stage_phase` 1 \| 2(api.md §4.11). 결과 `termination.per_stage.plastic.phases = [{index, fixed_params, evaluations, reason, reason_detail, best_eval_index}]`(단일 구간이면 키 없음) | — |
 | 이후 | joint(E ±`e_bound_rel` + 소성 변수 전부, §8.2)·사후 진단은 그대로 | — |
@@ -454,10 +476,10 @@ J_reg   = Σ_slots Σ_i r_reg,i²
 | 항목 | 규칙 | 설정 키(기본) |
 | --- | --- | --- |
 | 연속 실패 차단 | 「곡선 없는 평가」(어느 케이스에서도 곡선을 얻지 못한 평가. 부분 곡선이 하나라도 있으면 해당 없음)가 **연속 n_f회**면 엔진이 `EngineFailure(CONSECUTIVE_RUNS_FAILED)`로 끝낸다(잡 `failed`, api.md §7.3). 카운터는 예산에 드는 단계(`elastic`·`friction_check`·`plastic`·`joint`)를 통산하고, 곡선을 얻은 평가에서 0으로 돌아간다. `diagnostics`·`roundtrip`·`explicit_check` 평가는 세지 않는다. 오류 `message`에 마지막 실패 평가의 케이스별 종료 상태를 적는다. history·작업 폴더는 보존. `ALL_INITIAL_RUNS_FAILED`(1.0)는 그대로 둔다 | `engine.abort_consecutive_failures` n_f(5, 0이면 끔) |
-| 차단 후 결과 | 1.7은 실패로 끝낸다(그때까지의 유효 최적점으로 마무리하지 않는다). 「중지·차단 후 현재 최적점으로 마무리」는 결과 `termination.reason` enum 확장과 함께 다음 개정 대상(§12 T-20) | — |
-| 라이선스 대기 분류 | 솔버 어댑터 소관([plugins.md §4.2](plugins.md)): 실행 시간 초과 시 로그에 `license_wait_patterns` 문구가 있고 결과 출력이 한 건도 없으면 「라이선스 대기」로 분류한다. 그 시도는 `TIMEOUT`(θ가 나쁜 평가)으로 최적화기에 들어가지 않고, 경과 시간을 라이선스 대기 누적에 더해 `solver.license_retry` 규칙으로 재시도한다. 누적이 `max_wait_s`를 넘으면 `LICENSE_TIMEOUT`(잡 실패, 1.0 규칙) | `solver.lsdyna.license_wait_patterns`([] — 비면 분류 없음 = 1.6) — **G3 확인 항목 G3-16** |
+| 차단 후 결과 | **사용자 결정(2026-12-02): 1.7은 잡 실패로 끝낸다**(그때까지의 유효 최적점으로 마무리하지 않는다 — 결과 본문 없음, E6은 409 `JOB_NOT_SUCCEEDED`). 「중지·차단 후 현재 최적점으로 마무리」는 설계 검토 M7(중지 후 마무리)과 함께 이후 버전에서 결과 `termination.reason` enum 확장과 같이 정한다(§12 T-20) | — |
+| 라이선스 대기 분류 | 솔버 어댑터 소관([plugins.md §4.2](plugins.md)): 실행 시간 초과로 끝난 시도에서 (a) 로그에 `license_wait_patterns` 문구가 있고 (b) 결과 출력이 한 건도 없고 (c) 로그에 `license_acquired_patterns` 문구(라이선스 획득)가 **없으면** 「라이선스 대기」로 분류한다. (c)는 라이선스를 받은 뒤 계산이 첫 출력 전에 멈춘 경우(대기 문구가 앞에 남아 있는 로그)를 대기로 오분류하지 않기 위함이다. 그 시도는 `TIMEOUT`(θ가 나쁜 평가)으로 최적화기에 들어가지 않고, 경과 시간을 라이선스 대기 누적에 더해 `solver.license_retry` 규칙으로 재시도한다. 누적이 `max_wait_s`를 넘으면 `LICENSE_TIMEOUT`(잡 실패, 1.0 규칙) | `solver.lsdyna.license_wait_patterns`([] — 비면 분류 없음 = 1.6), `solver.lsdyna.license_acquired_patterns`([]) — **G3 확인 항목 G3-16** |
 | 평가별 종료 정보 | history `run_detail`(api.md §4.11): 케이스별 `{elapsed_s, license_waits, fallback_used, termination_message}`(문구는 240자·절대 경로 가림) | — |
-| 폴백 표시 | implicit 실패 뒤 explicit 폴백으로 얻은 평가는 `EvalOutcome.components["fallback_used"] = 1.0`(케이스 중 하나라도 폴백, 아니면 0.0)으로 최적화기에 알린다. 최적화기 전달 전용 키이며 history `J_components`·결과에는 싣지 않는다. `lsq`는 폴백 여부가 중심점과 다른 평가만 격리한다(plugins.md §4.1) | — |
+| 폴백 표시 | implicit 실패 뒤 explicit 폴백으로 얻은 평가는 `EvalOutcome.components["fallback_used"] = 1.0`(케이스 중 하나라도 폴백, 아니면 0.0)으로 최적화기에 알린다. 최적화기 전달 전용 키이며 history `J_components`·결과에는 싣지 않는다. `lsq` 1.1.0은 벌점(`penalized`) 평가와, 폴백 여부가 그 반복의 중심점과 다른 평가를 격리한다(중심·스텐실이 모두 폴백이면 격리하지 않음, plugins.md §4.1) | — |
 | 단계 종료 사유 | `termination.per_stage.<stage>.reason` 값은 1.6 그대로(`budget` \| `stagnation` \| `converged` \| `wall_time`). (1.7) 추가 필드 `reason_detail`: `converged`면 최적화기 `StopSignal.detail`(lsq 1.1.0: `small_steps` \| `radius_collapsed` \| `zero_gradient` \| `all_at_bounds` \| `no_trial_point` \| `zero_objective` \| `no_variables` \| `max_iter`), 그 밖에는 `reason`과 같은 문자열. `optimizer_stats` = `Optimizer.diagnostics()`(없으면 `{}`), `evaluations_failed`·`evaluations_penalized`·`evaluations_fallback` | — |
 | 수렴 품질 경고 | 단계가 `converged`로 끝났고 `optimizer_stats.degraded = true`(lsq 1.1.0 정의는 plugins.md §4.1)이면 경고 `OPTIMIZER_STOP_DEGRADED`(context `{stage, reason_detail, frozen_columns, scalar_fallbacks, rejected_trials}`). 진짜 정류점과 「오염된 평가 때문에 반경만 줄다 끝난 경우」를 구분한다 | — |
 
@@ -597,8 +619,9 @@ n차 고속 TestSpec은 같은 `reference_strain_rate()`로 시험별 ε̇를 �
 | T-17 | (1.7) `max_slope` 직선성 검사 꺾임 허용 0.25·축소 비 0.5·반복 8은 대리모델 곡선(폴리머형·금속형, 잡음 0–2%, 균일·LTTB·원시)에서 고른 값. 실시험 곡선의 긴 토우(오목 구간)는 ρ > 1이라 축소를 일으키지 않는다고 본다 — G3-8에서 확인 | 가정 |
 | T-18 | (1.7) 금속형(σ_y/E ≲ 0.5%)·대변형 압축은 G4 범위 밖(사용자 결정 2026-12-01). 1.7은 `ALIGN_TOE_SEARCH_REDUCED`·`ALIGN_TOE_FIT_NONLINEAR` 경고로 표시하고, 테이블·J는 G2 기준을 충족하지만 E는 기준 밖 | 확정(범위) |
 | T-19 | (1.7) 백색성 비 R 임계 1.5·블록 8점은 LTTB 축약(1.33–20배)에서 고른 값. 1.5배 이하 축약(R 1.2–1.5)은 걸리지 않고 σ̂ 1.4배 과대가 남는다. 장비가 미리 평활한 곡선(R < 1)은 다루지 않는다 — G4 실데이터에서 R 분포 확인 | 가정 |
-| T-20 | (1.7) 연속 실패 차단은 잡 실패로 끝낸다. 「중지 후 마무리」(설계 검토 M7)·평가 캐시와 재개(M3)는 결과 `termination.reason`·잡 상태 의미가 바뀌므로 다음 개정에서 함께 정한다 | 미결(다음 개정) |
+| T-20 | (1.7) 연속 실패 차단은 잡 실패로 끝낸다(사용자 결정 2026-12-02). 「중지 후 마무리」(설계 검토 M7)·차단 시 유효 최적점 마무리·평가 캐시와 재개(M3)는 결과 `termination.reason`·잡 상태 의미가 바뀌므로 이후 버전에서 함께 정한다 | 확정(1.7 실패 종료) / 미결(마무리, 이후 버전) |
 | T-21 | (1.7) 출력 간격 `region` 규칙의 n_e = 12·스텝 상한 없음은 대리모델 기준. LS-DYNA implicit의 자동 증분이 DTMAX보다 작게 잡히면 스텝 수는 더 많다 — G3-15에서 스텝 수·평가 시간 실측 뒤 조정 | 가정 |
+| T-22 | (1.7) MatNexus `/source` 원본 파일 형식은 MatNexus가 정하지 않는다(장비 파일 그대로, 해석은 MatNexus 내장 파서·부서별 형식 프로파일). 1.7은 「채널 이름 줄 + 단위 줄 + 수치 줄」 구분자 텍스트 표만 읽고 열 대응을 `/curve` 값 대조로 확인한다(§5.5). 단위 줄이 없는 형식·스프레드시트·이진 형식은 `SOURCE_FORMAT_UNSUPPORTED`(`auto`면 `/curve` 대체). 실제 사내 MatNexus 파일에서 지원 비율은 G4에서 확인(module-boundaries.md §8.2 G4-1) | 가정(지원 범위) |
 
 ## 13. 압축 TestSpec `compression` (2차, 1.4)
 
@@ -813,7 +836,8 @@ k₀ = 3단계 기울기(보정 후), F_e = F(x_e), A₀ = 초기 단면적(cyli
 | 1.5 → 1.6 | 2026-11-30 | §5.2 `max_slope` 창 폭 w = min(max(frac·L_s, w_n), 0.25·L_s)(잡음·점 간격 연동), 새 키 `alignment.max_slope_slope_tol`(0.03), `max_slope_band` 기본 0.9 → 0.7, 상한 경고 `ALIGN_TOE_WINDOW_CAPPED`, 해석측 같은 절대 w, 탄성 단계 해석측 탐색 = 시험 Ω1 안, verify 같은 규칙, 결과 `window.x_toe_window_m`, 탐색 영역 시작점 x_s·폭 L_s 표기(1.5의 「x_half」는 구현과 같은 x_half − x_s로 명확화) |
 | 1.5 → 1.6 | 2026-11-30 | §8.3 s_ref = σ_y/ε₁(σ_y/max_strain 대체, 굽힘 수치 변경), §8.6 시험 간 적층 비대칭 지침, §1 생성 옵션 `test_input` 명시, §13.8 `TestData.meta.x_limit_m` 명시, T-12 갱신. 새 키·기본값 변경은 `alignment.*`라 `config_hash`에 반영(1.5와 같은 요청도 `config_hash`·`input_hash`가 달라짐) |
 | 1.5 → 1.6 | 2026-12-01 | §5.2 ④ 맞춤 구간 = 대역 창 **중심**의 합집합(첫 유효 창에서 시작하면 그 창 시작점) — 1.4–1.5의 창 전체 합집합 대체, §5.1 `max_slope` x_e 탐색 하한 x_fit_hi → x_fit_hi + w, `elastic` 단계 비교 = Ω1 중 x ≤ x_fit_hi − x₀(점 수 < `elastic_min_raw_points`면 Ω1 전체; §5.2·§8 표). `window.x_toe_fit_hi`·verify `max_slope_fit`은 새 x_fit_hi. §7 보정 후 검사의 범위 기준(보정 후 하중 구간 δ 범위) 명시, §13.8 표 열 정리 |
-| 1.6 → 1.7 | 2026-12-01 | 설계 검토 H1: §5.2 `max_slope` 맞춤 구간 직선성 지표 ρ·탐색 영역 축소(새 키 `alignment.max_slope_knee_tol` 0.25·`max_slope_search_shrink` 0.5·`max_slope_search_max_iter` 8), 경고 `ALIGN_TOE_SEARCH_REDUCED`·`ALIGN_TOE_FIT_NONLINEAR`, 해석측 탐색 한정, 결과 `window.x_toe_search_hi`·`toe_search_reductions`. 폴리머형 G2 픽스처에서는 발동하지 않아 1.6과 비트 동일 |
+| 1.6 → 1.7 | 2026-12-01 | 설계 검토 H1: §5.2 `max_slope` 맞춤 구간 직선성 지표 ρ·탐색 영역 축소(새 키 `alignment.max_slope_knee_tol` 0.25·`max_slope_search_shrink` 0.5·`max_slope_search_max_iter` 8), 경고 `ALIGN_TOE_SEARCH_REDUCED`·`ALIGN_TOE_FIT_NONLINEAR`, 해석측 탐색 한정, 결과 `window.x_toe_search_hi`·`toe_search_reductions`. 폴리머형 G2 픽스처에서는 발동하지 않아 **시험측** 맞춤이 1.6과 비트 동일(해석측 곡선은 §5.3 출력 간격 때문에 압축에서 달라진다) |
 | 1.6 → 1.7 | 2026-12-01 | 설계 검토 H2: §5.4 잡음 추정 백색성 비 R(블록 평균 차분)·R > 1.5이면 σ̂/R 보정(§5.2 w_n, §8.4 ν_t), 경고 `CURVE_NOISE_NOT_WHITE`·`CURVE_DOWNSAMPLED_INPUT`, 입력 원천 표기 `curve_source`, 새 키 `alignment.noise_block_points` 8·`noise_min_blocks` 32·`noise_ratio_max` 1.5 |
-| 1.6 → 1.7 | 2026-12-01 | 설계 검토 H3: §5 7단계·§5.3 출력 간격 규칙 `region`(Δx_out = min(Δx_Ω2/k, (x_e − X_l)/n_e), 스텝 수 상한), 새 키 `alignment.output_rule`(`region`)·`output_elastic_min_steps` 12·`output_max_steps` null, 경고 `OUTPUT_INTERVAL_CAPPED`. **수치 변경**: 해석 출력 점이 달라져 압축 결과가 바뀐다(굽힘은 같은 간격) |
-| 1.6 → 1.7 | 2026-12-01 | §8 선택 목적 Φ = ‖r‖²로 단계 최적·정체·joint 채택 통일(설계 검토 M1, `engine.selection_objective`), §8.2 joint 예산 하한 n_it·(d_j + 1)(`engine.stages.joint.min_iterations` 3)·경고 `BUDGET_BELOW_RECOMMENDED`, §8.7 모드 B plastic 2구간(`engine.stages.plastic.two_phase.*`, O-28), §8.8 연속 실패 차단(`engine.abort_consecutive_failures` 5, 오류 `CONSECUTIVE_RUNS_FAILED`)·라이선스 대기 분류·`reason_detail`·경고 `OPTIMIZER_STOP_DEGRADED`, T-17–T-21. 새 키는 `alignment.*`·`engine.*`라 `config_hash`에 반영(1.6과 같은 요청도 `config_hash`·`input_hash`가 달라짐) |
+| 1.6 → 1.7 | 2026-12-01 | 설계 검토 H3: §5 7단계·§5.3 출력 간격 규칙 `region`(Δx_out = min(Δx_Ω2/k, (x_e − X_l)/n_e), 스텝 수 상한), 새 키 `alignment.output_rule`(`region`)·`output_elastic_min_steps` 12·`output_max_steps` null, 경고 `OUTPUT_INTERVAL_CAPPED`. **수치 변경**: 해석 출력 점이 달라져 압축 결과가 바뀐다. 굽힘은 Ω1 점 수가 하한에 걸리지 않을 때(round(N·f) ≥ `elastic_min_points`)만 같은 간격 — G2 굽힘 픽스처는 해당(f = 0.2–0.3) |
+| 1.6 → 1.7 | 2026-12-01 | §8 선택 목적 Φ = ‖r‖²로 단계 최적·정체·joint 채택 통일(설계 검토 M1, `engine.selection_objective`), §8.2 joint 예산 하한 n_it·(d_j + 1)(`engine.stages.joint.min_iterations` 3)·경고 `BUDGET_BELOW_RECOMMENDED`, §8.7 모드 B plastic 2구간(`engine.stages.plastic.two_phase.*`, O-28), §8.8 연속 실패 차단(`engine.abort_consecutive_failures` 5, 오류 `CONSECUTIVE_RUNS_FAILED`)·라이선스 대기 분류·`reason_detail`·경고 `OPTIMIZER_STOP_DEGRADED`, T-17–T-21. 새 키는 `alignment.*`·`engine.*`라 `config_hash`에 반영(1.6과 같은 요청도 `config_hash`·`input_hash`가 달라짐). **수치 변경**: 선택 목적 Φ(측정 ≤0.002%p), joint 예산 하한(하한이 20% 예약보다 클 때 — 굽힘 O-5 `mat024_table` N = 120 2.18/4.42% → 2.17/4.42%, plastic 몫도 그만큼 준다), plastic 2구간(모드 B k_p ≥ 2만, O-28) |
+| 1.6 → 1.7 | 2026-12-02 | Verifier 검토·사용자 결정(decisions 2026-12-02) 반영: §8 선택 목적 Φ 기본 켬 확정·초과 시 원인 분리 절차 참조, §8.8 연속 실패 차단 시 잡 실패 확정(T-20), 라이선스 대기 분류 조건 (c) `solver.lsdyna.license_acquired_patterns`(획득 문구가 있으면 대기 아님), 폴백 격리 문구(벌점 평가 포함), §8.2 joint 예약: 명시 `max_evaluations`는 하한 없이 그대로(null 의미만 바뀜 — 호환 주의)·plastic 시작 시 예약 클램프(P_min), §8.7 2구간 조건 (e)·cap₁ 식(2구간 몫 ≥ d_p + 1 보장), §5.2 `max_slope_search_max_iter = 0`은 검사 끔(경고 없음)으로 단일화·축소 비 범위 (0, 1), §5.3 빈 Ω1(x_e ≤ X_l)에서 Ω2 간격·n_e 적용값 = max(설정값, 2·`toe_fit_min_points` + 2)(설정 범위 1–1000), 굽힘 「같은 간격」 조건 명시, §5.5 입력 곡선 원천과 변환 책임(MatNexus `/source` 직접 조회 — 열 대응은 `/curve` 값 대조, 재표본 없음, 점 수 상한), T-22. 머리말의 수치 불변 서술을 「시험측 정렬」로 한정 |
