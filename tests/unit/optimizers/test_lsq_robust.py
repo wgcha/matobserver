@@ -503,3 +503,81 @@ def test_yaml_defaults_match_code_defaults_and_engine_key():
     assert dflt["fd_step_max_unit"] == code.h_max == 0.25
     assert dflt["fallback_key"] == code.fallback_key == FALLBACK_KEY == FALLBACK_COMPONENT_KEY
     assert dflt["fd_step_min_phys_rel"] == code.h_min_phys and dflt["fd_step_rel"] == code.h
+
+
+# ---------------------------------------------------------------- 4. 폴백 영역 안 최적점 도달 (설계 검토 J1)
+def _quad_run(d, m, seed, is_fb, start=None, bias=0.0, n_max=300):
+    """Quad(d, m, seed): x ∈ [0,1]^d linear, B ~ N(0,1)^{m×d}, x* ~ U(0.2, 0.8)^d (`default_rng(seed)` 순서), z = B(x − x*),
+    r = z + 0.2z², J = ‖r‖² (`_quad6` = Quad(6,12,0)). `is_fb(x, k)`(k = 0부터 센 평가 번호)가 참이면 explicit 폴백 평가:
+    `fallback_used` 1, 잔차에 계통 편차 bias·(0…1 선형). `start`: ParamSpec.initial(None 이면 범위 중앙 0.5).
+    반환: (최적화기, 평가 수, 최종 중심의 참 J(편차 없는 ‖r‖²), 최종 중심 − x*)."""
+    rng = np.random.default_rng(seed)
+    B, xs = rng.normal(size=(m, d)), rng.uniform(0.2, 0.8, d)
+    ramp = np.linspace(0.0, 1.0, m)
+    sp = ParamSpace(tuple(ParamSpec(f"x{i}", "1", 0.0, 1.0, None if start is None else float(start(xs)[i]), "linear",
+                                    "elastic") for i in range(d)))
+
+    def true_r(x):
+        z = B @ (x - xs)
+        return z + 0.2 * z * z
+
+    k = {"n": 0}
+
+    def fn(t):
+        x = np.array([t[f"x{i}"] for i in range(d)])
+        fb = bool(is_fb(x, xs, k["n"]))
+        k["n"] += 1
+        r = true_r(x) + (bias * ramp if fb else 0.0)
+        comp = {f"residual:{i:07d}": float(v) for i, v in enumerate(r)}
+        return EvalOutcome(float(r @ r), False, {**comp, "fallback_used": float(fb)})
+
+    o = LeastSquares({})
+    o.setup(sp, 0, [])
+    log = _drive(o, fn, n_max=n_max)
+    c = o.codec.from_unit(np.asarray(o._center["u"]))
+    xc = np.array([c[f"x{i}"] for i in range(d)])
+    rc = true_r(xc)
+    return o, len(log), float(rc @ rc), xc - xs
+
+
+def _space_fb(x, xs, k):  # x₀ > x*₀ − 0.1 이면 implicit 실패 → 폴백(최적점이 폴백 영역 안)
+    return x[0] > xs[0] - 0.1
+
+
+def _start_left(xs):  # 출발 x₀ = x*₀ − 0.35(implicit 영역), 나머지 0.5
+    return np.r_[xs[0] - 0.35, np.full(len(xs) - 1, 0.5)]
+
+
+@pytest.mark.parametrize("d,m,seed,n_ref,j_ref", [(3, 12, 2, 20, 4.8e-15), (2, 10, 1, 12, 1.8e-14), (6, 12, 0, 42, 1.7e-15)])
+def test_optimum_inside_fallback_region_is_reached_from_implicit_start(d, m, seed, n_ref, j_ref):
+    """J1: 최적점이 폴백 영역(편차 없음) 안, 출발점은 implicit. 폴백 시험점을 J 비교로 채택해 1.0.0과 같은 평가 수·같은 자릿수
+    J로 수렴한다(n_ref·j_ref = 1.0.0). 수정 전 1.1.0: implicit 중심이 폴백 시험점을 거절 → 반경 붕괴 → 경계 x₀ = x*₀ − 0.1
+    에서 converged — (3,12,2) 82평가 참 J 0.151, (2,10,1) 65평가 3.3e-2, (6,12,0) 107평가 0.186."""
+    o, n, j, dx = _quad_run(d, m, seed, _space_fb, start=_start_left)
+    assert o._stop_reason == "converged" and o._center["fb"], (n, j, o._robust)
+    assert n <= n_ref and j <= 10.0 * j_ref and np.max(np.abs(dx)) < 1e-5, (n, j, dx)
+    assert o._robust["center_switches"] >= 1 and o._robust["rejected_trials"] == 0
+
+
+@pytest.mark.parametrize("d,m,seed,n_ref,j_ref", [(3, 12, 2, 24, 2.0e-3), (2, 10, 1, 18, 1.8e-3), (6, 12, 0, 41, 8.0e-3)])
+def test_biased_fallback_region_matches_1_0_0_accuracy(d, m, seed, n_ref, j_ref):
+    """J1, 폴백 편차 있음(잔차에 0…0.05 선형): 폴백 모형의 최적점(참값에서 편차만큼 어긋남)까지 가서 1.0.0과 같은 정확도.
+    수정 전 1.1.0은 경계(|x₀ − x*₀| = 0.1)에 멈춰 참 J 0.151 / 3.3e-2 / 0.186."""
+    o, n, j, dx = _quad_run(d, m, seed, _space_fb, start=_start_left, bias=0.05)
+    assert o._stop_reason == "converged" and o._center["fb"], (n, j, o._robust)
+    assert n <= n_ref and j <= 1.1 * j_ref and np.max(np.abs(dx)) < 0.03, (n, j, dx)
+
+
+@pytest.mark.parametrize("d,m,seed,window,n_max_ok,j_max_ok", [
+    # 1.0.0: 16평가 J 1.4e-13. 수정 전 1.1.0: 23평가에 converged, 참 J 2.9e-3
+    (3, 12, 2, (8, 29), 16, 1.4e-12),
+    # 1.0.0: 42평가 J 1.3e-18. 수정 전 1.1.0: 23평가에 converged, 참 J 1.39. 창이 끝난 뒤 폴백 중심 둘레가 전부 implicit 이라
+    # 한 반복을 스칼라 모드로 돈다(쓸 열 없음) → 평가가 더 든다
+    (6, 12, 0, (7, 28), 70, 1e-12),
+])
+def test_time_window_fallback_does_not_stop_early(d, m, seed, window, n_max_ok, j_max_ok):
+    """J1, 시간 구간 폴백(평가 번호가 창 안이면 폴백, 편차 없음, 출발점 범위 중앙): 창 안에서 나온 폴백 시험점을 J 비교로 채택하고
+    창이 끝나면 implicit 으로 돌아와 참값으로 수렴한다(수정 전: 시험점 거절 → 반경 붕괴로 창 안에서 거짓 수렴)."""
+    o, n, j, _ = _quad_run(d, m, seed, lambda x, xs, k: window[0] <= k <= window[1])
+    assert o._stop_reason == "converged" and n <= n_max_ok and j <= j_max_ok, (n, j, o._robust)
+    assert o._robust["center_switches"] >= 1
