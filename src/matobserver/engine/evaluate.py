@@ -1,8 +1,14 @@
-"""평가 1회 = 모든 케이스 해석 1회씩(순차) → 정렬 → J (testspec.md §8, §9.1). θ 분할 R4·R5·R8·R9."""
+"""평가 1회 = 모든 케이스 해석 1회씩(순차) → 정렬 → J (testspec.md §8, §9.1). θ 분할 R4·R5·R8·R9.
+
+로그(`matobserver.engine`): 평가마다 INFO 1줄(평가 번호·단계·J·J_data·J_reg·상태·솔버 시간·케이스별 종료 상태·θ),
+정상 종료가 아닌 케이스마다 WARNING 1줄(오류 코드·종료 문구). 문구 안의 절대 경로는 `<path>`로 가린다. 로그는 읽기만 한다.
+"""
 
 from __future__ import annotations
 
+import logging
 import math
+import re
 import time
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
@@ -20,6 +26,22 @@ from . import objective as OBJ
 from .context import Prepared, SlotCtx, scalar_active
 
 RESIDUAL_PREFIX = "residual:"
+
+log = logging.getLogger("matobserver.engine")
+
+# 절대 경로(Windows 드라이브·UNC·POSIX 2단 이상) → `<path>`. 로그에 사내 경로를 남기지 않기 위한 최선 노력(공백 포함 경로는 앞부분만).
+_PATH_RE = re.compile(r"""(?:[A-Za-z]:[\\/]|\\\\)[^\s'"<>|]*|(?<![\w.<>/])/(?:[^\s/'"<>]+/)+[^\s'"<>]*""")
+_LOG_TEXT_MAX = 240
+
+
+def log_text(value: Any, limit: int = _LOG_TEXT_MAX) -> str:
+    """로그용 문구: 절대 경로를 가리고 한 줄로 접어 `limit`자로 자른다."""
+    s = " ".join(_PATH_RE.sub("<path>", str(value)).split())
+    return s if len(s) <= limit else s[: limit - 3] + "..."
+
+
+def _fmt_theta(theta: Mapping[str, float]) -> str:
+    return " ".join(f"{k}={float(v):.6g}" for k, v in theta.items())
 
 
 class CalibrationCancelled(MatObserverError):
@@ -135,6 +157,7 @@ class Evaluator:
         self.keep_mode = str(self.cfg.get("solver.keep_d3plot"))
         self.solver_versions: list[str] = []
         self.history: list[dict[str, Any]] = []
+        self.log_tag = ""  # 로그 줄 머리말(엔진이 "job=<id> "로 채운다)
 
     # ---- 평가 ----
     def evaluate(self, theta: Mapping[str, float], stage: str, *, elastic_only: bool, record: bool = True,
@@ -329,14 +352,21 @@ class Evaluator:
         try:
             status = ad.run(prepared, self.ncpu, self.timeout, self.services.cancel)
         except (FileNotFoundError, PermissionError) as e:
+            log.error("%scase %s/%s: solver unavailable (%s): %s", self.log_tag, test_key, case.case_id,
+                      E.SOLVER_UNAVAILABLE, log_text(repr(e)))
             raise EngineFailure(E.SOLVER_UNAVAILABLE, f"solver unavailable: {e!r}") from e
         except OSError as e:
+            log.error("%scase %s/%s: solver unavailable (%s): %s", self.log_tag, test_key, case.case_id,
+                      E.SOLVER_UNAVAILABLE, log_text(repr(e)))
             raise EngineFailure(E.SOLVER_UNAVAILABLE, f"solver unavailable: {e!r}") from e
         except Exception as e:
             return CaseOutcome(case.case_id, test_key, prepared, None, None, wd, error=f"run: {e!r}")
         if status.state == RunState.CANCELLED:
             raise CalibrationCancelled("cancelled during solver run")
         if status.state == RunState.LICENSE_TIMEOUT:
+            log.error("%scase %s/%s: %s license_waits=%d elapsed_s=%.3f end=%r", self.log_tag, test_key, case.case_id,
+                      E.LICENSE_TIMEOUT, int(status.license_waits), float(status.elapsed_s),
+                      log_text(status.termination_message))
             raise EngineFailure(E.LICENSE_TIMEOUT, "license wait exceeded solver.license_retry.max_wait_s")
         if status.solver_version:
             self.solver_versions.append(status.solver_version)
@@ -361,8 +391,46 @@ class Evaluator:
                 "shortfall": float(pair.shortfall)}
 
     # ---- 정리·이력 ----
+    def _log_eval(self, rec: EvalRecord) -> None:
+        """평가 요약 1줄 + 비정상 케이스별 1줄. 읽기 전용이며 어떤 오류도 엔진으로 올리지 않는다."""
+        if not log.isEnabledFor(logging.WARNING):
+            return
+        try:
+            tag = self.log_tag
+            solver_s = 0.0
+            fallback = False
+            parts: list[str] = []
+            for cid, c in rec.cases.items():
+                st = c.status
+                if st is not None:
+                    solver_s += float(st.elapsed_s)
+                    fallback = fallback or bool(st.fallback_used)
+                    parts.append(f"{c.test_key}/{cid}:{c.state}:{st.mode_used}{'+fallback' if st.fallback_used else ''}"
+                                 f":{float(st.elapsed_s):.2f}s")
+                else:
+                    parts.append(f"{c.test_key}/{cid}:{c.state}")
+                curve_ok = c.extracted is not None
+                if st is None or st.state != RunState.NORMAL or c.error or not curve_ok or (st and st.fallback_used):
+                    codes = ",".join(str(i.code) for i in (st.warnings if st is not None else ())) or "-"
+                    log.warning("%seval %05d case %s/%s: state=%s mode=%s fallback=%d codes=%s elapsed_s=%.3f "
+                                "license_waits=%d error=%r end=%r", tag, rec.eval_index, c.test_key, cid, c.state,
+                                st.mode_used if st is not None else "-", int(bool(st and st.fallback_used)), codes,
+                                float(st.elapsed_s) if st is not None else 0.0,
+                                int(st.license_waits) if st is not None else 0,
+                                log_text(c.error) if c.error else None,
+                                log_text(st.termination_message) if st is not None else None)
+            status = "failed" if rec.failed else ("penalized" if rec.penalized else "ok")
+            log.log(logging.INFO if status == "ok" else logging.WARNING,
+                    "%seval %05d stage=%s J=%.6e J_data=%.6e J_reg=%.6e status=%s valid=%d best=%d fallback=%d "
+                    "solver_s=%.3f wall_s=%.3f cases=[%s] theta={%s}", tag, rec.eval_index, rec.stage, rec.objective,
+                    float(rec.J), rec.J_reg, status, int(rec.valid), int(rec.is_best), int(fallback), solver_s,
+                    float(rec.wall_time_s), " ".join(parts), _fmt_theta(rec.theta))
+        except Exception:  # noqa: BLE001 — 로그 실패가 식별을 멈추면 안 된다
+            log.debug("eval log failed", exc_info=True)
+
     def finish(self, rec: EvalRecord, *, is_best: bool, record: bool = True) -> None:
         rec.is_best = is_best
+        self._log_eval(rec)
         if self.keep_all:
             keep_this = "all"
         elif self.keep_mode == "all":
