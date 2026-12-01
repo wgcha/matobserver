@@ -348,7 +348,7 @@ API 토큰을 만든다. `--name <이름>`(기본 service, `--admin`이면 admin
 | 7 | `lsq` 차분 물리 하한(plugins.md §4.1) | `fd_step_min_phys_rel: 0` | **레지스트리** `config/plugins.d/optim.yaml`의 `lsq` `defaults`(설정 파일 키가 아님 — 전 단계에 적용). 요청 `optimizer`·`elastic_optimizer`의 `options`로도 줄 수 있으나 그 단계에만 적용되고 joint 단계는 레지스트리 기본값을 쓴다 |
 | 8 | 연속 실패 차단(testspec.md §8.8) | `engine.abort_consecutive_failures: 0` | 설정 파일. 1.7 기본(5)에서는 곡선 없는 평가가 5회 이어지면 잡이 `CONSECUTIVE_RUNS_FAILED`로 실패한다 — 그 뒤 회복해 1.6에서 **성공하던 잡이 1.7에서 실패할 수 있다** |
 
-함께 볼 것: MatNexus run의 입력 데이터를 1.6과 같게 하려면 `matnexus.source_fetch: off`(데이터 경로 — 8개 규칙과 별개). `lsq` 1.1.0의 벌점·폴백 평가 격리와 고정 열 처리(plugins.md §4.1)는 끌 수 없다 — 벌점·폴백 평가가 없는 잡에서만 8개 설정으로 1.0.0과 같은 제안 수열이 된다(벌점 평가가 있는 잡은 1.6과 수치가 다를 수 있다). 레지스트리를 바꿔도 결과 `traceability.plugins.optimizer.lsq`는 `1.1.0`이다.
+함께 볼 것: MatNexus run의 입력 데이터를 1.6과 같게 하려면 `matnexus.source_fetch: off`(데이터 경로 — 8개 규칙과 별개). `lsq` 1.1.0의 벌점 평가 격리와 고정 열 처리(plugins.md §4.1)는 끌 수 없다 — 벌점 평가가 없는 잡에서만 8개 설정으로 1.0.0과 같은 제안 수열이 된다(벌점 평가가 있는 잡은 1.6과 수치가 다를 수 있다. explicit 폴백 평가는 1.0.0과 같이 다루므로 차이를 만들지 않는다). 레지스트리를 바꿔도 결과 `traceability.plugins.optimizer.lsq`는 `1.1.0`이다.
 
 ## 4. 완료 기준 테스트 (Impl-Backend)
 
