@@ -9,6 +9,7 @@
   한 반복 ≈ d+1 평가이므로 「연속 k회」를 반복 단위로 본다.
 * 초기 설계점 전부 실패 판정: 첫 단계의 처음 min(3, 예산) 평가가 모두 곡선 없이 실패.
 * 잔차 벡터를 `EvalOutcome.components["residual:NNNNNNN"]`로 최적화기에 넘긴다(lsq Gauss–Newton용, 다른 최적화기는 무시).
+  explicit 폴백 여부도 `components["fallback_used"]`(0/1)로 넘긴다(lsq 가 폴백 평가를 야코비안에서 격리). 결과·이력에는 싣지 않는다.
 
 로그(`matobserver.engine`, 표준 logging — 워커의 `<logging.dir>/worker.log`로 간다): 잡 시작·종료, 단계 시작·종료(종료 사유·평가 수·
 최적 J), 평가별 요약(evaluate.py), `EngineFailure` 코드. 같은 내용을 잡 작업 폴더 `engine.log`에도 쓴다(`worker_error.log`와 같은 폴더).
@@ -42,15 +43,68 @@ JOB_LOG_NAME = "engine.log"  # 잡 작업 폴더 안 엔진 로그 파일
 _LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"  # ops.runtime.setup_file_logging 과 같은 형식
 
 
+class _ForwardAbove(logging.Handler):
+    """엔진 로거를 INFO로 낮춘 동안 상위 로거(루트 등)로 가는 레코드를 원래 유효 레벨 이상으로만 넘긴다.
+
+    잡 로그 때문에 서버 로그·콘솔에 INFO 줄이 새로 나오지 않게 한다(루트 로거 설정은 읽지도 바꾸지도 않는다)."""
+
+    def __init__(self, parent: logging.Logger | None, level: int) -> None:
+        super().__init__(level)
+        self._parent = parent
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if self._parent is not None:
+            self._parent.callHandlers(record)
+
+
+_LEVEL_LOCK = threading.Lock()
+_level_users = 0  # 엔진 로거 레벨을 낮춰 쓰는 실행 수(잡 스레드 여럿)
+_level_saved: tuple[int, bool, logging.Handler] | None = None  # (원래 level, propagate, 전달 핸들러)
+
+
+def _raise_engine_verbosity() -> bool:
+    """엔진 로거(`matobserver.engine`)만 INFO까지 내도록 한다 — 워커의 로그 설정 없이 엔진을 직접 부르는 경로에서도
+    잡 폴더 `engine.log`에 평가 줄이 남게. 이미 INFO 이하이거나 `logging.disable`로 막혀 있으면 아무것도 하지 않는다."""
+    global _level_users, _level_saved
+    with _LEVEL_LOCK:
+        if _level_saved is None:
+            if log.getEffectiveLevel() <= logging.INFO or not log.isEnabledFor(logging.CRITICAL):
+                return False
+            fwd = _ForwardAbove(log.parent if log.propagate else None, log.getEffectiveLevel())
+            _level_saved = (log.level, log.propagate, fwd)
+            log.addHandler(fwd)
+            log.propagate = False
+            log.setLevel(logging.INFO)
+        _level_users += 1
+        return True
+
+
+def _restore_engine_verbosity() -> None:
+    global _level_users, _level_saved
+    with _LEVEL_LOCK:
+        _level_users -= 1
+        if _level_users <= 0 and _level_saved is not None:
+            level, propagate, fwd = _level_saved
+            _level_users, _level_saved = 0, None
+            log.removeHandler(fwd)
+            log.setLevel(level)
+            log.propagate = propagate
+
+
 def _attach_job_log(services: Any) -> logging.Handler | None:
-    """잡 작업 폴더 `engine.log`에 엔진 로거 출력을 덧붙인다(이 스레드의 레코드만). 실패하면 None — 식별은 계속한다."""
+    """잡 작업 폴더 `engine.log`에 엔진 로거 출력을 덧붙인다(이 스레드의 레코드만, 핸들러 자체 레벨 INFO).
+
+    엔진 로거의 유효 레벨이 INFO보다 높으면 실행 동안만 엔진 로거를 INFO로 낮춘다(상위 로거로는 원래 레벨 이상만 전달).
+    실패하면 None — 식별은 계속한다."""
     try:
         h: logging.Handler = logging.FileHandler(services.workdir() / JOB_LOG_NAME, encoding="utf-8", delay=True)
     except Exception:  # noqa: BLE001
         return None
     tid = threading.get_ident()
+    h.setLevel(logging.INFO)
     h.addFilter(lambda r: r.thread == tid)
     h.setFormatter(logging.Formatter(_LOG_FORMAT))
+    h._mo_raised = _raise_engine_verbosity()  # type: ignore[attr-defined]
     log.addHandler(h)
     return h
 
@@ -59,6 +113,8 @@ def _detach_job_log(h: logging.Handler | None) -> None:
     if h is None:
         return
     log.removeHandler(h)
+    if getattr(h, "_mo_raised", False):
+        _restore_engine_verbosity()
     try:
         h.close()
     except Exception:  # noqa: BLE001

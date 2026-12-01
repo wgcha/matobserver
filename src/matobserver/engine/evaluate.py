@@ -26,17 +26,36 @@ from . import objective as OBJ
 from .context import Prepared, SlotCtx, scalar_active
 
 RESIDUAL_PREFIX = "residual:"
+FALLBACK_KEY = "fallback_used"  # lsq 옵션 `fallback_key` 기본값과 같아야 한다
 
 log = logging.getLogger("matobserver.engine")
 
-# 절대 경로(Windows 드라이브·UNC·POSIX 2단 이상) → `<path>`. 로그에 사내 경로를 남기지 않기 위한 최선 노력(공백 포함 경로는 앞부분만).
-_PATH_RE = re.compile(r"""(?:[A-Za-z]:[\\/]|\\\\)[^\s'"<>|]*|(?<![\w.<>/])/(?:[^\s/'"<>]+/)+[^\s'"<>]*""")
+# 절대 경로(Windows 드라이브·UNC·POSIX 2단 이상) → `<path>`. 로그에 사내 경로를 남기지 않는다. 공백 든 경로도 전체를 가린다:
+#  (1) 따옴표로 싼 절대 경로는 닫는 따옴표까지 통째로(따옴표는 남긴다).
+#  (2) 따옴표가 없으면 공백 뒤 토큰에 구분자가 이어지는 동안 계속 먹는다. Windows식(드라이브·UNC)은 `\`가 나오기 전의
+#      일반 단어를 3개까지 허용("C:\Program Files (x86)\..."), 끝의 "단어 … 이름.확장자"는 단어 2개까지 허용.
+#      POSIX는 `/`가 흔한 글자("N/mm")라 공백 바로 뒤 토큰에 `/`가 있거나 확장자로 끝날 때만 잇는다.
+#  가리는 쪽으로 넘치는 것은 허용(경로 뒤 한두 단어가 같이 가려질 수 있다).
+_T = r"""[^\s'"<>|]"""  # 경로 토큰 글자
+_W = r"""[^\s'"<>|\\/:;,=]"""  # 구분자·구두점 없는 일반 단어 글자
+_EXT = r"""\.[A-Za-z]\w{0,7}(?![\w.])"""
+_WIN_START = r"""(?:[A-Za-z]:[\\/]|\\\\)"""
+_PATH_RE = re.compile(
+    rf"""(?P<q>['"])(?:{_WIN_START}|/)(?:(?!(?P=q)).)*(?P=q)"""
+    rf"""|{_WIN_START}{_T}*(?:(?:\ {_W}+){{0,3}}?\ [^\s'"<>|\\]*\\{_T}*|\ [^\s'"<>|\\/]*/{_T}*|(?:\ {_W}+){{0,2}}?\ {_W}+{_EXT})*"""
+    rf"""|(?<![\w.<>/])/(?:[^\s/'"<>]+/)+[^\s'"<>]*(?:\ [^\s'"<>|/]*/{_T}*|\ {_W}+{_EXT})*""",
+    re.DOTALL)
 _LOG_TEXT_MAX = 240
+
+
+def _mask(m: "re.Match[str]") -> str:
+    q = m.group("q")
+    return f"{q}<path>{q}" if q else "<path>"
 
 
 def log_text(value: Any, limit: int = _LOG_TEXT_MAX) -> str:
     """로그용 문구: 절대 경로를 가리고 한 줄로 접어 `limit`자로 자른다."""
-    s = " ".join(_PATH_RE.sub("<path>", str(value)).split())
+    s = " ".join(_PATH_RE.sub(_mask, str(value)).split())
     return s if len(s) <= limit else s[: limit - 3] + "..."
 
 
@@ -96,8 +115,16 @@ class EvalRecord:
         """(1.2) 최적화 목적 = J(데이터) + J_reg (plastic·joint 단계). J 정의는 불변(testspec.md §8.3)."""
         return float(self.J) + self.J_reg
 
+    @property
+    def fallback_used(self) -> bool:
+        """어느 케이스든 implicit 실패 뒤 explicit 폴백으로 얻은 평가인가(솔버 `RunStatus.fallback_used`)."""
+        return any(c.status is not None and bool(c.status.fallback_used) for c in self.cases.values())
+
     def outcome(self) -> EvalOutcome:
-        comp: dict[str, float] = {"J_data": float(self.J), "J_reg": self.J_reg}
+        """최적화기에 넘기는 결과. `components`는 최적화기 전용(결과 파일·이력에는 싣지 않는다):
+        `J_data`·`J_reg`·`residual:NNNNNNN`·`fallback_used`(0/1 — lsq 가 폴백 평가를 야코비안에서 격리, `fallback_key`)."""
+        comp: dict[str, float] = {"J_data": float(self.J), "J_reg": self.J_reg,
+                                  FALLBACK_KEY: 1.0 if self.fallback_used else 0.0}
         for i, v in enumerate(np.concatenate([self.residual, self.reg_residual])):
             comp[f"{RESIDUAL_PREFIX}{i:07d}"] = float(v)
         return EvalOutcome(J=self.objective, penalized=bool(self.penalized), components=comp)

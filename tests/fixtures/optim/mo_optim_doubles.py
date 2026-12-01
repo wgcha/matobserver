@@ -390,6 +390,38 @@ class FlakyAdapter(_SB):
         return super().run(prepared, ncpu, timeout_s, cancel)
 
 
+class FallbackAdapter(_SB):
+    """옵션 `fallback_calls`(run 호출 순번, 0부터)의 해석을 "implicit 실패 → explicit 폴백 성공"으로 돌려준다:
+    `fallback_used=True`, `mode_used="explicit"`, 곡선은 `bias` 배(폴백 해석의 계통 편차). 엔진→lsq 폴백 격리 시험용."""
+
+    name: ClassVar[str] = "fallback_beam"
+    version: ClassVar[str] = "0.0.1"
+
+    def __init__(self, options=None):
+        super().__init__(options)
+        self.calls = {int(i) for i in self.options.get("fallback_calls", ())}
+        self.bias = float(self.options.get("bias", 1.05))
+        self.n_run = 0
+        self._fb_dirs: set[str] = set()
+
+    def run(self, prepared, ncpu, timeout_s, cancel):
+        st = super().run(prepared, ncpu, timeout_s, cancel)
+        i, self.n_run = self.n_run, self.n_run + 1
+        if i in self.calls and st.state == _RunState.NORMAL:
+            from dataclasses import replace as _r
+            self._fb_dirs.add(str(prepared.workdir))
+            return _r(st, mode_used="explicit", fallback_used=True)
+        return st
+
+    def extract(self, prepared, status):
+        ex = super().extract(prepared, status)
+        if str(prepared.workdir) not in self._fb_dirs:
+            return ex
+        from matobserver.core.types import CurveData as _CD
+        curves = {k: _CD(v.x, v.y * self.bias, v.x_quantity, v.y_quantity) for k, v in ex.curves.items()}
+        return _Extracted(curves, ex.scalars, ex.field_max, ex.energy)
+
+
 class ExplicitBiasAdapter(_SB):
     """explicit 재현 검사용: explicit(overrides) 실행 곡선에 배율·KE/IE·실패를 옵션으로 준다 (O-14)."""
 
@@ -483,5 +515,6 @@ def double_entries() -> list[PluginEntry]:
     return [PluginEntry("solver", "spy_beam", f"{m}:SpyAdapter", "0.0.1"),
             PluginEntry("solver", "flaky_beam", f"{m}:FlakyAdapter", "0.0.1"),
             PluginEntry("solver", "xc_beam", f"{m}:ExplicitBiasAdapter", "0.0.1"),
+            PluginEntry("solver", "fallback_beam", f"{m}:FallbackAdapter", "0.0.1"),
             PluginEntry("solver", "card_beam", f"{m}:CardAdapter", "0.0.1"),
             PluginEntry("test_spec", "bending_mu", f"{m}:FrictionTestSpec", "0.0.1")]

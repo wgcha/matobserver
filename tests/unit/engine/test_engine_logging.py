@@ -50,6 +50,15 @@ def _dump(obj) -> str:
     return json.dumps(_strip(obj), sort_keys=True, default=str)
 
 
+@pytest.fixture
+def engine_level():
+    """시험 동안만 엔진 로거 레벨을 바꾼다(setLevel — 레벨 캐시까지 갱신) → 끝나면 복원."""
+    lg = logging.getLogger(LOGGER)
+    prev = lg.level
+    yield lg.setLevel
+    lg.setLevel(prev)
+
+
 def _msgs(caplog, level=None):
     return [r.getMessage() for r in caplog.records if r.name == LOGGER and (level is None or r.levelno == level)]
 
@@ -168,6 +177,70 @@ def test_job_log_file_written_and_handler_released(tmp_path, caplog):
 def test_log_text_hides_absolute_paths(raw, kept, gone):
     out = log_text(raw)
     assert kept in out and gone not in out and "<path>" in out
+
+
+@pytest.mark.parametrize("raw, expect", [
+    # 따옴표로 싼 경로(공백 포함): 따옴표 안 전체
+    (r"FileNotFoundError(2, 'No such file', 'C:\\Program Files\\LSTC\\ls-dyna smp.exe')",
+     "FileNotFoundError(2, 'No such file', '<path>')"),
+    ('open "/data/my work/run 1" failed', 'open "<path>" failed'),
+    (r"PermissionError(13, 'denied', '\\\\licsrv01\\share name\\server one.lic')", "PermissionError(13, 'denied', '<path>')"),
+    # 따옴표 없는 경로(공백 포함): 구분자·확장자가 이어지는 끝까지
+    (r"cannot open C:\Program Files (x86)\LSTC\ls dyna\main file.k failed badly", "cannot open <path> failed badly"),
+    (r"license \\licsrv01\share name\server one.lic missing", "license <path> missing"),
+    ("see D:/work dir/a b.k now", "see <path> now"),
+    ("open /data/my work/j 1/main.k failed at 3.2 N/mm", "open <path> failed at 3.2 N/mm"),
+    (r"C:\my dir\my big file.k: No such file", "<path>: No such file"),
+    (r"copy C:\a b\c.k to /srv/x y/z.k done", "copy <path> to <path> done"),
+])
+def test_log_text_hides_whole_path_with_spaces(raw, expect):
+    assert log_text(raw) == expect
+
+
+def test_log_text_keeps_non_paths_near_paths():
+    """경로가 아닌 글자(케이스 ID·단위·종료 문구)는 남는다."""
+    assert log_text("case t1/t1-c1 slope 3.2 N/mm end='E r r o r'") == "case t1/t1-c1 slope 3.2 N/mm end='E r r o r'"
+    assert log_text(r"C:\work\a.k not found (code 2)") == "<path> not found (code 2)"
+
+
+def test_job_log_written_without_logging_setup(tmp_path, engine_level):
+    """워커 없이 엔진을 직접 부르는 경로(로거 유효 레벨 WARNING): engine.log에는 INFO 평가 줄까지 남고,
+    상위 로거(루트 핸들러)로는 INFO가 새로 나가지 않으며, 엔진 로거의 레벨·propagate·핸들러와 루트 설정은 그대로다."""
+    lg, root = logging.getLogger(LOGGER), logging.getLogger()
+    engine_level(logging.WARNING)
+
+    class _Collect(logging.Handler):  # 루트에 붙은 레벨 0 핸들러(서버 로그 파일·콘솔 대역)
+        def emit(self, record):
+            seen.append(record)
+
+    seen: list[logging.LogRecord] = []
+    probe = _Collect(level=logging.NOTSET)
+    root.addHandler(probe)
+    try:
+        before = (lg.level, lg.propagate, list(lg.handlers), root.level, list(root.handlers))
+        svc = _svc(tmp_path, "a")
+        run_calibration(_spec(tmp_path, solver=("flaky_beam", {"fail_rate": 0.3, "seed": 4}), n_eval=20), svc)
+        after = (lg.level, lg.propagate, list(lg.handlers), root.level, list(root.handlers))
+    finally:
+        root.removeHandler(probe)
+    assert after == before
+    lines = (svc.workdir() / RUN.JOB_LOG_NAME).read_text(encoding="utf-8").splitlines()
+    assert "calibration start:" in lines[0] and "calibration end: ok" in lines[-1]
+    assert sum(bool(re.search(r"eval \d{5} stage=", ln)) for ln in lines) == len(svc.evals)
+    assert any(" INFO " in ln and "status=ok" in ln for ln in lines)
+    recs = [r for r in seen if r.name == LOGGER]
+    assert recs and all(r.levelno >= logging.WARNING for r in recs)  # 경고(실패 평가)는 그대로 전달, INFO는 파일에만
+    assert len(recs) == sum(" WARNING " in ln or " ERROR " in ln for ln in lines)
+
+
+def test_job_log_level_restored_after_failure(tmp_path, engine_level):
+    lg = logging.getLogger(LOGGER)
+    engine_level(logging.ERROR)
+    with pytest.raises(EngineFailure):
+        run_calibration(_spec(tmp_path, solver=("flaky_beam", {"fail_rate": 1.0})), _svc(tmp_path, "b"))
+    assert lg.level == logging.ERROR and lg.propagate is True and RUN._level_saved is None and RUN._level_users == 0
+    text = (tmp_path / "b" / "cal_TEST" / RUN.JOB_LOG_NAME).read_text(encoding="utf-8")
+    assert "calibration start:" in text and "calibration end: failed" in text
 
 
 def test_log_text_keeps_plain_text_single_line_and_bounded():

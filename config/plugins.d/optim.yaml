@@ -15,7 +15,7 @@ plugins:
   - type: optimizer
     name: lsq
     class: "matobserver.optimizers.lsq:LeastSquares"
-    version: "1.0.0"
+    version: "1.1.0"
     enabled: true
     defaults:
       fd_step_rel: 0.01

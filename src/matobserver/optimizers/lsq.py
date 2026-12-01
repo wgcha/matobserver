@@ -21,6 +21,9 @@
   재평가하고, 그래도 오염이면 그 변수를 그 반복에서 고정(열 0)한다. 쓸 수 있는 열이 하나도 없거나 중심점 자체가 오염이면
   그 반복은 스칼라 모드로 명시적으로 전환한다(벌점 포함 J만 신뢰). 오염된 시험점은 깨끗한 중심을 대체하지 못한다.
   횟수는 `state()["impl"]["robust"]`에 남는다.
+  엔진은 `EvalRecord.outcome()`에서 케이스 `RunStatus.fallback_used`를 `components["fallback_used"]`(0/1)로 싣는다.
+
+버전: 1.1.0 — 위 두 항목(차분 간격 하한·오염 평가 격리)으로 같은 입력의 제안점이 1.0.0과 달라진다(상태 형식은 호환).
 """
 
 from __future__ import annotations
@@ -39,7 +42,7 @@ _MATCH_TOL = 1e-9
 
 class LeastSquares(BaseOptimizer):
     name: ClassVar[str] = "lsq"
-    version: ClassVar[str] = "1.0.0"
+    version: ClassVar[str] = "1.1.0"
     max_batch: ClassVar[int] = 1
 
     def __init__(self, options: Mapping[str, Any] | None = None) -> None:
