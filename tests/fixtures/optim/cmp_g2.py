@@ -1,11 +1,18 @@
-"""G2-압축 실행기 (module-boundaries.md §5.3 O-22–O-28·O-37). 픽스처 = compression/g2_compression.json.
+"""G2-압축 실행기 (module-boundaries.md §5.3 O-22–O-28·O-37·O-40). 픽스처 = compression/g2_compression.json.
 
 각 함수는 잡 하나를 `run_calibration`으로 돌리고 판정용 수치(E·테이블·μ 오차, J/J(참값), 경고)를 돌려준다.
 테이블 오차 = 유효 범위 안 테이블 노드 응력의 Swift 참값 대비 최대 상대오차.
+
+(1.6) 판정은 **기본 설정**(module-boundaries.md §5.3 G2-압축 주): 잡 설정·슬롯 옵션으로 `alignment.max_slope_*`·
+`smoothing_weight`·`first_node_strain`을 바꾸지 않고, 곡선은 MatNexus `/curve` 상한(`matnexus.curve_max_points`)과 같은
+5000점(`raw_points`)으로 준다. 2000점 변형은 `n` 인자(O-39 점 수 민감도).
+
+`root`가 없으면 `tempfile.TemporaryDirectory`로 만들고 실행 후 지운다(1.4–1.5 픽스처의 임시 폴더 누수 수정).
 """
 
 from __future__ import annotations
 
+import functools
 import math
 import tempfile
 from pathlib import Path
@@ -25,6 +32,19 @@ MAT = F["material"]
 SEEDS = CD.SEEDS
 
 
+def with_root(fn):
+    """`root=None`이면 임시 폴더를 만들어 넘기고 함수가 끝나면 지운다(결과 dict만 돌려받는 호출용)."""
+
+    @functools.wraps(fn)
+    def wrapper(*a, root=None, **kw):
+        if root is not None:
+            return fn(*a, root=Path(root), **kw)
+        with tempfile.TemporaryDirectory(prefix="mo_g2c_") as td:
+            return fn(*a, root=Path(td), **kw)
+
+    return wrapper
+
+
 def _svc(root: Path, cfg: dict | None = None):
     return D.FakeServices(Path(root), CD.make_registry(), Config({**CFG, **(cfg or {})}))
 
@@ -33,12 +53,10 @@ def _ref():
     return D.reference(nu=MAT["nu"], rho=MAT["rho"])
 
 
-# testspec.md §8.3 정칙화 기준 기울기 s_ref = σ_y/max_strain 은 압축(max_strain ≈ 0.5)에서 기본 w = 0.01의 J_reg가 데이터 J를
-# 수백 배 압도한다(무잡음 테이블 오차 27%). G2-압축 테이블 잡은 슬롯 옵션 smoothing_weight = 0 (계약 미해결 보고).
-# 노드 0.002는 압축 격자(공칭 변형률 0.4/170점)로 분해되지 않아 첫 노드를 0.01로(슬롯 옵션 first_node_strain).
-TABLE_OPTS = dict(F["table_options"])
-# G2-압축 노이즈 0.5%에서 max_slope 기본(창 0.02·대역 0.9)은 선택 편향(x₀·k₀) → 창 0.05(허용 상한) (G3-8 보고; O-22 탄성 전용은 대역 0.7). 잡 설정으로만 준다.
-CFG = dict(F["config"])
+# (1.6) 기본 설정: 잡 설정·테이블 슬롯 옵션 없음(1.4–1.5의 창 0.05·smoothing 0·first_node 0.01 제거).
+TABLE_OPTS: dict = dict(F.get("table_options") or {})
+CFG: dict = dict(F.get("config") or {})
+RAW_POINTS = int(F["raw_points"])
 
 
 def slot_input(model: str, name: str = "body", **kw) -> dict:
@@ -77,14 +95,15 @@ def j_true(spec, svc, truth_theta: dict[str, float]) -> float:
     return ev.evaluate(truth_theta, "plastic", elastic_only=False).J
 
 
-def run_o22(noise: float, seed: int, *, root=None) -> dict[str, Any]:
-    root = Path(root or tempfile.mkdtemp())
+@with_root
+def run_o22(noise: float, seed: int, *, root=None, n: int | None = None, cfg=None) -> dict[str, Any]:
+    root = Path(root)
     c = F["o22"]
     t, _ = cyl_test("t1", hd=c["h_over_D"], mu_true=c["mu"], strain_max=c["strain_max"], noise=noise, seed=seed,
-                    root=root, barrel=False, friction={"mode": "fixed", "value": c["mu"]}, swift_p=None)
+                    root=root, barrel=False, friction={"mode": "fixed", "value": c["mu"]}, swift_p=None, n=n)
     slot = {"slot": "body", "role": "identify", "material_model": "mat001", "reference": _ref()}
     spec = D.make_spec([t], [slot], optimizer=("", {}), elastic_optimizer=("", {}), solver=("surrogate_compression", {}))
-    res = run_calibration(spec, _svc(root, c.get("config")))
+    res = run_calibration(spec, _svc(root, cfg))
     return {"res": res, "E_err": res["slots"][0]["card_blocks"]["elastic"]["youngs_modulus"] / MAT["E"] - 1}
 
 
@@ -93,13 +112,15 @@ def _swift_truth(slot="body", E=None, swift_p=None):
     return {f"{slot}.E": E or MAT["E"], f"{slot}.K": K, f"{slot}.eps0": e0, f"{slot}.n": n}
 
 
+@with_root
 def run_cyl(model: str, noise: float, seed: int, *, hd: float, mu_true: float, mu_mode: str, barrel: bool,
-            strain_max: float = 0.4, root=None, budget: int = 160, cfg=None, with_truth=True) -> dict[str, Any]:
+            strain_max: float = 0.4, root=None, budget: int = 160, cfg=None, with_truth=True,
+            n: int | None = None) -> dict[str, Any]:
     """O-23(μ 고정)·O-24(μ 식별 + 배럴링)·O-25(μ 식별, 배럴링 없음)."""
-    root = Path(root or tempfile.mkdtemp())
+    root = Path(root)
     fr = {"mode": "fixed", "value": mu_true} if mu_mode == "fixed" else {"mode": "identify"}
     t, info = cyl_test("t1", hd=hd, mu_true=mu_true, strain_max=strain_max, noise=noise, seed=seed, root=root,
-                       barrel=barrel, friction=fr)
+                       barrel=barrel, friction=fr, n=n)
     slot = slot_input(model)
     spec = D.make_spec([t], [slot], optimizer=("", {}), elastic_optimizer=("", {}), solver=("surrogate_compression", {}),
                        max_evaluations=budget)
@@ -130,9 +151,10 @@ def run_cyl(model: str, noise: float, seed: int, *, hd: float, mu_true: float, m
     return out
 
 
+@with_root
 def run_o26(case: str, noise: float, seed: int = 1, *, root=None, budget: int = 40) -> dict[str, Any]:
     """μ 민감도 체크 판정 픽스처 (testspec.md §8.4): E 고정 70 GPa, Swift 참값 initial, μ_true 0.1, max_slope."""
-    root = Path(root or tempfile.mkdtemp())
+    root = Path(root)
     c = F["o26"]
     cc = c["cases"][case]
     t, info = cyl_test("t1", hd=cc["h_over_D"], mu_true=c["mu_true"], strain_max=cc["strain_max"], noise=noise,
@@ -177,13 +199,14 @@ def bending_test(key, root, *, noise, seed, slots_layers=None, mats=None, swift_
     return D.make_test(key, [run], man, geom, store_dir=Path(root))
 
 
-def run_o27(model: str, noise: float, seed: int, *, root=None, budget: int = 200) -> dict[str, Any]:
+@with_root
+def run_o27(model: str, noise: float, seed: int, *, root=None, budget: int = 200, n: int | None = None) -> dict[str, Any]:
     """굽힘 box + 압축 원기둥(배럴링, μ identify) 같은 재료 슬롯, 단일 솔버 surrogate_compression."""
-    root = Path(root or tempfile.mkdtemp())
+    root = Path(root)
     c = F["o27"]["compression"]
     tb = bending_test("t1", root, noise=noise, seed=seed)
     tc_, info = cyl_test("t2", hd=c["h_over_D"], mu_true=c["mu_true"], strain_max=c["strain_max"], noise=noise,
-                         seed=seed, root=root, barrel=True, friction={"mode": "identify"})
+                         seed=seed, root=root, barrel=True, friction={"mode": "identify"}, n=n)
     spec = D.make_spec([tb, tc_], [slot_input(model)], optimizer=("", {}), elastic_optimizer=("", {}),
                        solver=("surrogate_compression", {}), max_evaluations=budget)
     svc = _svc(root)
@@ -201,9 +224,10 @@ def run_o27(model: str, noise: float, seed: int, *, root=None, budget: int = 200
             "codes": sorted({w["code"] for w in res["metadata"]["warnings"]})}
 
 
+@with_root
 def run_o28(*, root=None, budget: int = 300, slots_override=None) -> dict[str, Any]:
     """모드 B 탄소성: 2슬롯 layered_box 굽힘(stack z) + 압축(stack z, 직렬). 무잡음."""
-    root = Path(root or tempfile.mkdtemp())
+    root = Path(root)
     c = F["o28"]
     mats = {s: (v["E"], tuple(v["swift"])) for s, v in c["slots"].items()}
     layers = [(s, t) for s, t in c["layers"]]
@@ -215,7 +239,7 @@ def run_o28(*, root=None, budget: int = 300, slots_override=None) -> dict[str, A
     from matobserver.solvers.surrogate.compression import compress_layers
 
     unis = {s: CD.swift_card(*mats[s][:1], *mats[s][1]) for s in mats}
-    d = np.linspace(0.0, cc["strain_max"] * H, 4000)
+    d = np.linspace(0.0, cc["strain_max"] * H, RAW_POINTS)
     clayers = [(s, t) for s, t in cc["layers"]]
     Fv = compress_layers([(s, t, W * T_) for s, t in clayers], unis, "z", d, cc["mu"])["F"]
     Cc = 2.0e-8  # 교정된 압축(미교정이면 §8.5 규칙으로 압축 탄성 가중이 0이 되어 두 E가 굽힘 하나로만 정해진다)
@@ -237,9 +261,10 @@ def run_o28(*, root=None, budget: int = 300, slots_override=None) -> dict[str, A
     return out
 
 
+@with_root
 def run_o37(*, root=None, budget: int = 80, noise: float = 0.0, seed: int = 0) -> dict[str, Any]:
     """C 식별 옵션: E fixed_value, 곡선에 참 C 가산(시험측 보정 없음, 해석측 x += C·F)."""
-    root = Path(root or tempfile.mkdtemp())
+    root = Path(root)
     c = F["o37"]
     t, _ = cyl_test("t1", hd=c["h_over_D"], mu_true=c["mu"], strain_max=c["strain_max"], noise=noise, seed=seed,
                     root=root, barrel=False, friction={"mode": "fixed", "value": c["mu"]}, C=c["C_true"])

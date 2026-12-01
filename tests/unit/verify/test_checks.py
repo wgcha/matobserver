@@ -183,7 +183,9 @@ def test_max_slope_vs_force_window_on_compression_curve():
     c = _compression_curve()
     k_ms = rc.fitted_slope(c.x, c.y, CFG, "max_slope")
     k_fw = rc.fitted_slope(c.x, c.y, CFG, "force_window")
-    assert k_ms == pytest.approx(5.5e8, rel=0.02)  # 대역 0.9 창 합집합이 항복 꺾임 근처를 일부 포함
+    # (1.6) 기본 대역 0.7: 창 합집합이 항복 꺾임(탄성 → 5% 경화) 너머 일부를 포함해 k₀ ≈ −5% (1.4–1.5 대역 0.9는 ≈ −1%)
+    assert k_ms == pytest.approx(5.5e8, rel=0.06)
+    assert rc.fitted_slope(c.x, c.y, Config({"alignment.max_slope_band": 0.9}), "max_slope") == pytest.approx(5.5e8, rel=0.02)
     assert k_fw is None or k_fw < 0.5 * 5.5e8  # F_peak 비율 창은 소성 구간에 걸린다
     fit = rc.max_slope_fit(c.x, c.y, CFG)
     assert fit is not None and fit[2] == 0.0 and fit[3] <= 1.6e4 / 5.5e8 * 1.2  # 맞춤 구간 ≈ 탄성 구간

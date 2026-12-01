@@ -69,7 +69,7 @@ FRICTION = {"oneOf": [{"type": "null"}, {"type": "object", "required": ["mode", 
                                                                             "shared"]},
                                                         "check": FRICTION_CHECK}}]}
 TEST_WINDOW = {"type": "object", "required": ["axis", "x_min", "x_max", "x_elastic_end"],
-               "properties": {"x_toe_fit_hi": _num_n, "x_final": {"type": ["object", "null"]},
+               "properties": {"x_toe_fit_hi": _num_n, "x_toe_window_m": _num_n, "x_final": {"type": ["object", "null"]},
                               "cut_by": {"enum": [None, "data_end", "failure", "user_window", "max_nominal_strain"]}}}
 
 WARNING = {"type": "object", "required": ["code", "message"], "properties": {"code": {"type": "string"},

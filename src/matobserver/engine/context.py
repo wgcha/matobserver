@@ -36,7 +36,6 @@ from matobserver.core.types import (
 )
 
 from . import alignment as AL
-from . import compat as CPT
 from .identifiability import config_signature
 
 MATERIAL_CONFIG_OPTIONS = {  # 설정 → 재료 모델 옵션 (요청·레지스트리 옵션이 없을 때만)
@@ -891,7 +890,7 @@ def build_sim_case(tc: TestCtx, cc: CaseCtx, slot_names: Sequence[str], cfg: Any
     fp = field_percentile_p(tc, cfg)
     if fp is not None:
         kw["field_percentile"] = fp
-    out = CPT.build(OutputRequest, **kw)
+    out = OutputRequest(**kw)
     return SimulationCase(case_id=cc.case_id, test_key=tc.key, recipe_ref=tc.test.recipe.recipe_ref,
                           recipe_dir=Path(tc.test.recipe.store_dir), manifest=tc.manifest, params_si=dict(cc.params_si),
                           engine_params_si=eng, specimen_mesh=cc.mesh, jig_mesh=cc.jig,

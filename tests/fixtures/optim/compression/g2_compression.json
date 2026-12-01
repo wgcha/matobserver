@@ -1,5 +1,5 @@
 {
- "_doc": "G2-압축 픽스처 (module-boundaries.md §5.3 O-22–O-28·O-37, testspec.md §8.4 O-26). SI. 노이즈 시드 1–13, 곡선 잡음 다음 배럴링 잡음(같은 default_rng(seed)).",
+ "_doc": "G2-압축 픽스처 (module-boundaries.md §5.3 O-22–O-28·O-37·O-40, testspec.md §8.4 O-26). SI. 노이즈 시드 1–13, 곡선 잡음 다음 배럴링 잡음(같은 default_rng(seed)). (1.6) 기본 설정 판정: 잡 설정·테이블 슬롯 옵션 없음, 원시 점 수 = MatNexus curve_max_points 5000(2000점 변형은 테스트 인자).",
  "material": {
   "E": 2500000000.0,
   "swift": [
@@ -13,23 +13,12 @@
  "cylinder": {
   "D0": 0.01
  },
- "raw_points": 20000,
- "config": {
-  "alignment.max_slope_window_frac": 0.05
- },
- "table_options": {
-  "smoothing_weight": 0.0,
-  "first_node_strain": 0.01
- },
+ "raw_points": 5000,
  "compliance_m_per_n": 0.0,
  "o22": {
   "h_over_D": 1.5,
   "mu": 0.1,
-  "strain_max": 0.02,
-  "config": {
-   "alignment.max_slope_band": 0.7
-  },
-  "_doc": "탄성 전용(곡선 전체가 기하 강화 탄성): 대역 0.9는 0.5% 잡음에서 맞춤 구간이 조각나 x₀가 흔들림(E 중앙 0.87%) → 대역 0.7(G3-8)"
+  "strain_max": 0.02
  },
  "o23": {
   "h_over_D": [

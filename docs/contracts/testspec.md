@@ -1,8 +1,10 @@
-schema_version: 1.5 · 상태: 초안(MINOR 1.5 — 배포 개정, 이 문서 내용 변경 없음) · 2026-11-30
+schema_version: 1.6 · 상태: 초안(MINOR 1.6 — 압축 정렬·정칙화 개정: §5 1단계 순서, §5.2 `max_slope` 창 폭, §8.3 s_ref, §8.6 적층 비대칭) · 2026-11-30
 
 # TestSpec·응답 정의·정렬 규칙 계약
 
 근거: plan.md 「시험 정의(TestSpec)와 데이터 정렬 규칙」, 「정렬·재샘플링 규칙(표준, 1차부터 적용)」, 「변위 채널과 컴플라이언스 보정」, 「방법론」(목적함수), 「고속 시험(n차)」, 「해석 실행 전략」(축대칭·대칭 축소, μ 민감도 체크), decisions.md(8단계 규칙, 크로스헤드 기본·C 레시피 등록, 다중 시험 동시 피팅, 식별성 진단, 2026-10-24 압축 μ 기본 식별, 2026-11-30 2차 압축 착수·MatNexus 치수 기준).
+
+(1.6) 압축 Verifier 판정(decisions 2026-11-30: 기본 설정에서 G2-압축 미달)에 따른 개정: 1단계 제하 판정·컴플라이언스 보정 순서(§5·§7), `max_slope` 잡음 연동 창 폭·대역 0.7·탄성 단계 해석측 탐색 범위(§5.2), 정칙화 기준 기울기 s_ref = σ_y/ε₁(§8.3), 모드 B 적층 비대칭 지침(§8.6), TestSpec 생성 옵션 `test_input`(§1)·`TestData.meta.x_limit_m`(§13.8) 명시. 굽힘도 1단계 순서(C가 있을 때)·s_ref 때문에 결과 수치가 바뀐다([module-boundaries.md §5.3](module-boundaries.md) O-33).
 
 (1.4) 2차 압축 TestSpec `compression`은 §13, μ 민감도 체크는 §8.4, 다중 시험 동시 피팅 규칙은 §8.5, 모드 B 탄소성은 §8.6, 압축 대리모델 G2 기준은 [module-boundaries.md §5.3](module-boundaries.md) O-22–O-28·O-37·O-38. 공학적으로 불확실한 기본값은 「G3 확인 항목」(G3-n, [module-boundaries.md §8.1](module-boundaries.md))으로 표시한다.
 
@@ -20,6 +22,8 @@ schema_version: 1.5 · 상태: 초안(MINOR 1.5 — 배포 개정, 이 문서 �
 | 검증 규칙 | `validate()` | §10.2 |
 
 새 시험은 TestSpec 추가로만 대응하고 엔진은 수정하지 않는다. MatNexus `test_type_key`가 어떤 TestSpec의 `matnexus_test_type_keys`에도 없으면 잡 생성 400 `TEST_TYPE_UNMAPPED`.
+
+(1.6 명시) **생성 옵션 `test_input`**: 엔진은 시험(`tests[]` 원소)마다 TestSpec 인스턴스를 따로 만들고, 생성 옵션 `options["test_input"]`에 그 시험의 요청 해석값을 넣는다(키는 [plugins.md §4.5](plugins.md)). TestSpec은 메서드 인자로 `test_input`을 받지 않는 `map_run`·`responses`·`initial_hints` 등에서도 이 값(신율계 게이지 길이·형상 요청값·마찰)을 쓴다. 메서드 인자 `test_input`이 있으면 그것이 우선한다. 1.4–1.5 구현이 이미 이렇게 동작한다(이 개정은 계약에 적는 것뿐).
 
 (1.4) 2차 `compression` 값: 데이터 매핑 §13.1, 허용 형상 `cylinder`·`frustum`·`box`·`layered_box`·`stp` §13.2, 응답 §13.7, 해석 모드 `quasi_static`, 검증 §13.12, 지그 = 파라미터형 레시피 `jig.compression_platens`([recipe.md §4.5.1](recipe.md)).
 
@@ -113,7 +117,7 @@ SolverAdapter `capabilities().extractors`가 지원 이름을 선언한다. 출�
 
 | 단계 | 대상 | 규칙 | 설정 키(기본값) |
 | --- | --- | --- | --- |
-| 1 정규화 | 시험·해석 | (a) SI 확인(MatNexus 정본 단위, 해석은 어댑터가 SI). (b) NaN·inf 점 제거. (c) **시험측만** 컴플라이언스 보정(§7). (d) 단조 하중 구간: 앞에서부터 누적 최대 x를 갱신하는 점만 남기고, xₖ < max(x₀..xₖ₋₁) − `unload_tol_rel`·(x범위)인 첫 k에서 자른다(제하 구간 제외). (e) 중복 x: \|Δx\| ≤ `dedup_tol_rel`·(x범위)인 연속 점은 y 평균 한 점으로 → x 엄격 증가 | `unload_tol_rel`(0.005), `dedup_tol_rel`(1e-9), `min_raw_points`(20), `min_loading_fraction`(0.3) |
+| 1 정규화 | 시험·해석 | (a) SI 확인(MatNexus 정본 단위, 해석은 어댑터가 SI). (b) NaN·inf 점 제거. (c) **시험측만** 컴플라이언스 보정(§7) δ = δ_ch − C·F, 이어서 x 기준 **안정 정렬**(같은 x는 원 순서 유지). (d) 단조 하중 구간: 앞에서부터 누적 최대 x를 갱신하는 점만 남기고, xₖ < max(x₀..xₖ₋₁) − `unload_tol_rel`·(x범위)인 첫 k에서 자른다(제하 구간 제외). (1.6) (d)는 **컴플라이언스 보정 전 원 x**(크로스헤드 채널 값)에 적용한다. (e) 중복 x: \|Δx\| ≤ `dedup_tol_rel`·(x범위)인 연속 점은 y 평균 한 점으로 → x 엄격 증가. **적용 순서(1.6): (a) → (b) → (d) → (c)·안정 정렬 → (e)**(1.5까지는 (c) → (d)) | `unload_tol_rel`(0.005), `dedup_tol_rel`(1e-9), `min_raw_points`(20), `min_loading_fraction`(0.3) |
 | 2 기준축 | 응답별 | `ResponseDef.axis`. 준정적은 `displacement`/`deflection`, 고속은 `time` | — |
 | 3 원점 정렬 (토우 맞춤 구간은 G4 조정 항목) | 시험·해석 같은 규칙 | 접촉 시작 i_c = yᵢ ≥ `contact_force_ratio`·F_peak인 첫 i. 준정적이고 `toe_correction=true`면: y ∈ [`toe_fit_lo`, `toe_fit_hi`]·F_peak 이고 피크 이전인 점으로 y = k₀x + b 최소제곱 → x₀ = −b/k₀. 아니면 x₀ = x_{i_c}. x ← x − x₀, x<0 점 제거, (0, 0) 앞에 추가. 맞춤 점 < `toe_fit_min_points`이면 `CURVE_NO_ELASTIC_REGION`. 고속(n차): t₀ = t_{i_c}, 선택적으로 보조 변수 `time_shift` ∈ ±`time_shift_bounds_s` | `contact_force_ratio`(0.02), `toe_correction`(true), `toe_fit_lo`(0.10), `toe_fit_hi`(0.40), `toe_fit_min_points`(5), `time_shift_bounds_s`(n차, null) |
 | 4 비교 구간 | 시험 기준 | 파손 절단: 피크 인덱스 p 이후 y_q < (1 − `failure_drop_ratio`)·F_peak인 첫 q → x_fail = x_{q−1}(없으면 x_max). 목표 구간 X = [X_l, X_u], X_l = max(0, user_window.x_min, window.x_min), X_u = min(x_exp_max, x_fail, user_window.x_max, window.x_max). 해석 범위는 매 평가에서 교집합: 유효 상한 U = min(X_u, x_sim_max) | `failure_cut`(true), `failure_drop_ratio`(0.3) |
@@ -122,12 +126,14 @@ SolverAdapter `capabilities().extractors`가 지원 이름을 선언한다. 출�
 | 7 해석 출력 간격 | 덱 생성(**엔진 소관**) | 엔진이 TestSpec `engine_params()`의 mo_dend·mo_tend를 받은 뒤 계산한다. Δx_min = 케이스의 모든 run·응답 격자 간격 최소값. 변위 기준축: v = mo_dend/mo_tend, `dt_out` = Δx_min/(v·k). 시간 기준축: `dt_out` = Δt_min/k. `dt_plot` = mo_tend/`solver.d3plot_frames`. implicit 최대 시간 증분 `dt_max` = `dt_out`(≤ dt_out 보장, 출력 시점을 건너뛰지 않게). 예약 파라미터 `mo_dtout`, `mo_dtplt`, `mo_dtmax`로 기록([recipe.md §3.2](recipe.md)) | `output_oversample` k(4), `solver.d3plot_frames`(20) |
 | 8 범위 부족 | 해석 | 미도달 비율 s = max(0, (X_u − x_sim_max)/(X_u − X_l)). J에 `objective.shortfall_penalty`·s 가산(§8). s>0이면 그 평가는 `penalized` | `objective.shortfall_penalty`(1.0) |
 
+(1.6) 1단계 순서 변경 근거: 보정 후 x에 (d) 누적 최대 필터를 걸면, 점 간격 Δx가 C·(하중 잡음)과 같은 자릿수인 촘촘한 데이터에서 하중 잡음이 양(+)인 점은 보정 x가 작아져 누적 최대를 갱신하지 못하고 빠진다. 남는 점의 하중이 계통적으로 낮아지는 편향이다: C = 2e-8 m/N에서 하중 −0.17 ~ −1.04%, C = 2e-7 m/N에서는 보정 x의 후퇴가 제하 판정 허용을 넘어 (d)가 곡선 앞부분에서 잘라 곡선이 사라졌다. 원 x에서 제하를 판정하고 보정 후에는 정렬만 하면 편향 ≤0.03%. 제하 판정은 시험기가 실제로 움직인 크로스헤드 x로 하는 것이 맞다는 점도 같은 결론이다. C가 없으면(보정 생략) 순서 변경은 결과를 바꾸지 않는다(안정 정렬은 이미 단조인 x를 바꾸지 않음).
+
 ### 5.1 탄성/소성 구간 분할 (5단계 보조 규칙)
 
 - `window.split = none` 또는 잡에 plastic 단계 변수가 하나도 없으면(예: 전 슬롯 `mat001`): Ω1 = X 전체, Ω2 = ∅.
 - `auto`: 3단계 k₀(토우 보정 없으면 같은 맞춤 구간으로 계산)를 써서 x_e = { x > x(`toe_fit_hi`·F_peak) 이고 y(x) < (1 − `elastic_dev_tol`)·k₀·x 인 최소 x }. 없으면 x_e = X_u(전 구간 탄성). x_e는 [X_l, X_u]로 자른다.
 - 설정 키: `alignment.elastic_dev_tol`(**0.01**, 1.1; 1.0은 0.05 — G2에서 초기 소성 혼입으로 E −1.3% 편향, 0.015는 테이블 오차 3.2–3.5%로 G2 기준 3% 미달), `alignment.elastic_min_raw_points`(5).
-- (1.4) `toe_method = max_slope`(§5.2)이면 위 식의 하한 「x > x(`toe_fit_hi`·F_peak)」 대신 「x > 맞춤 구간 끝 x_fit_hi」를 쓴다. 나머지는 같다.
+- (1.4) `toe_method = max_slope`(§5.2)이면 위 식의 하한 「x > x(`toe_fit_hi`·F_peak)」 대신 (1.6) 「x > x_fit_hi + w」(x_fit_hi = §5.2 ④ 맞춤 구간 끝, w = §5.2 시험측 창 폭)를 쓴다. 나머지는 같다. 1.4–1.5는 「x > x_fit_hi」(창 전체 합집합 끝). (1.6) +w 근거: §5.2 ④가 x_fit_hi를 마지막 대역 창의 중심으로 당겼으므로(1.5 끝보다 w/2 앞), 하한을 그대로 두면 x_e 탐색이 대역 창 안(잡음이 k₀ 직선 아래로 1% 내려가는 점)에서 시작될 수 있다. 하한을 마지막 대역 창 끝 너머(x_fit_hi + w)로 둔다.
 
 ### 5.2 토우 맞춤 방법 `toe_method` (1.4, 3단계 보조 규칙)
 
@@ -136,9 +142,28 @@ SolverAdapter `capabilities().extractors`가 지원 이름을 선언한다. 출�
 | 방법 | 규칙 | 설정 키(기본) |
 | --- | --- | --- |
 | `force_window` | 3단계 표의 규칙(y ∈ [`toe_fit_lo`, `toe_fit_hi`]·F_peak, 피크 이전) | — |
-| `max_slope` | 압축처럼 F_peak가 항복 하중의 수 배가 되어 F_peak 비율 창이 소성 구간에 걸리는 시험용(ASTM D695·ISO 604의 「가장 가파른 처음 직선 구간」, MatNexus `compression.toe_compensation`·`tangent` 방법과 같은 취지). ① 하중이 처음 0.5·F_peak에 닿는 점 x_half까지의 하중 구간을 `filter.presample_points` 균일 x로 선형 재표본(탐색 영역 = [x₀, x_half] — 압축은 x 범위 대부분이 소성이라 전체 범위 기준 창은 탄성 구간보다 넓어진다) ② 폭 w = `max_slope_window_frac`·x_half의 이동 창마다 최소제곱 기울기 k(창), 창 평균 하중이 `contact_force_ratio`·F_peak 미만인 창은 제외 ③ k_max = max k, 맞춤 구간 = argmax 창을 포함하고 k ≥ `max_slope_band`·k_max인 연속 창들의 합집합 [x_fit_lo, x_fit_hi] ④ 그 구간의 **원본 점**으로 y = k₀x + b 최소제곱 → x₀ = −b/k₀. 맞춤 원본 점 < `toe_fit_min_points`이면 `CURVE_NO_ELASTIC_REGION` | `alignment.toe_method`(`force_window`), `alignment.max_slope_window_frac`(0.02, 허용 범위 0.001–0.05), `alignment.max_slope_band`(0.9) — **G3 확인 항목 G3-8** |
+| `max_slope` | 압축처럼 F_peak가 항복 하중의 수 배가 되어 F_peak 비율 창이 소성 구간에 걸리는 시험용(ASTM D695·ISO 604의 「가장 가파른 처음 직선 구간」, MatNexus `compression.toe_compensation`·`tangent` 방법과 같은 취지). ① 하중이 처음 0.5·F_peak에 닿는 점 x_half까지의 하중 구간을 `filter.presample_points` 균일 x로 선형 재표본(탐색 영역 = [x_s, x_half], x_s = 1단계 후 곡선 첫 점 x, 탐색 폭 L_s = x_half − x_s — 압축은 x 범위 대부분이 소성이라 전체 범위 기준 창은 탄성 구간보다 넓어진다) ② 폭 w(1.6, 아래 「창 폭」)의 이동 창마다 최소제곱 기울기 k(창), 창 평균 하중이 `contact_force_ratio`·F_peak 미만인 창은 제외 ③ k_max = max k, 대역 창 = argmax 창을 포함하고 k ≥ `max_slope_band`·k_max인 연속 창들 ④ (1.6) 맞춤 구간 [x_fit_lo, x_fit_hi] = 대역 창들의 **창 중심**의 합집합(창 중심 = 창의 첫·끝 재표본 점의 중점): x_fit_hi = 마지막 대역 창의 중심(= 창 합집합 끝 − w/2), x_fit_lo = 첫 대역 창의 중심, 단 첫 대역 창이 첫 유효 창(창 평균 하중 ≥ `contact_force_ratio`·F_peak인 첫 창)이면 그 창의 시작점. 그 구간의 **원본 점**으로 y = k₀x + b 최소제곱 → x₀ = −b/k₀. (1.4–1.5는 대역 창 전체의 합집합) 맞춤 원본 점 < `toe_fit_min_points`이면 `CURVE_NO_ELASTIC_REGION` | `alignment.toe_method`(`force_window`), `alignment.max_slope_window_frac`(0.02, 허용 범위 0.001–0.05), `alignment.max_slope_band`(**0.7**, 1.6; 1.4–1.5는 0.9), (1.6) `alignment.max_slope_slope_tol` τ(0.03, > 0) — **G3 확인 항목 G3-8** |
 
-`max_slope`의 x_fit_hi는 결과 `metadata.tests[].window.x_toe_fit_hi`로 기록한다(result.md §4.1).
+(1.6) **창 폭 w** (② — 1.4–1.5의 w = `max_slope_window_frac`·x_half를 대체):
+
+```
+w     = min( max(frac·L_s, w_n), 0.25·L_s )                     [m]
+w_n   = ( σ̂·√(12·Δx̄) / (τ·k_sec) )^(2/3)
+k_sec = 0.5·F_peak / L_s                                          (x_half까지의 할선 기울기)
+frac  = alignment.max_slope_window_frac,  τ = alignment.max_slope_slope_tol
+```
+
+- σ̂: §8.4 「잡음 기준」과 같은 MAD 추정 σ̂ = 1.4826·median(\|Δy − median(Δy)\|)/√2. 대상 점은 탐색 영역 [x_s, x_half] 안의 1단계 후 **원본 점**(재표본 점이 아님)이고 Δy는 그 이웃 차분. Δx̄ = 같은 점들의 평균 점 간격(x 범위 / (점 수 − 1)).
+- w_n의 뜻: 간격 Δx̄로 균일한 점들 위 폭 w 창의 최소제곱 기울기 표준오차 σ̂·√(12·Δx̄/w³)가 τ·k_sec가 되는 폭이다. 창 기울기의 잡음 오차를 원본 점 수·밀도와 무관하게 할선 기울기의 τ 이하로 맞춘다. 1.5의 고정 비율 창은 잡음·점 수(MatNexus `curve_max_points` 5000점 대 원시 20000점)에 따라 k_max가 잡음 첨두로 끌려가는 선택 편향(x₀·k₀)이 있었다. 무잡음 곡선(σ̂ = 0)이면 w = frac·L_s다.
+- 상한: w_n > 0.25·L_s이면 w = 0.25·L_s로 자르고 경고 `ALIGN_TOE_WINDOW_CAPPED`(`test_key`·`run_id`)를 낸다. 탐색 영역의 1/4 폭 창으로도 기울기 정밀도 τ를 맞출 수 없을 만큼 잡음이 크다는 뜻이며, k₀(E 초기값)와 원점 x₀의 신뢰도가 낮다. 맞춤은 그대로 진행한다.
+- 재표본 점 위 창 점 수 m = max(2, round(w/Δx_r) + 1), Δx_r = L_s/(`filter.presample_points` − 1). m이 재표본 점 수보다 크면 탐색 영역 전체를 한 창으로 본다.
+- **해석측은 시험측과 같은 절대 창 폭 w를 쓴다**: 그 응답·run의 시험측 w[m]를 그대로 쓰고, 해석 곡선의 σ̂·Δx̄·L_s로 다시 계산하지 않는다. 해석 곡선은 잡음이 없고 출력 점 간격이 달라서, 따로 계산하면 시험과 다른 폭의 창으로 다른 직선 구간을 고르게 된다. 탐색 영역 ①·k_max·대역 ③·맞춤 ④는 해석 곡선 자신의 값으로 한다. 해석측에는 상한 경고를 내지 않는다.
+- (1.6) **④ 창 중심 합집합 근거**: 탄성→소성 꺾임에 걸친 창은 기울기가 탄성과 소성 사이의 중간값이라 대역 0.7 안에 들어오는 일이 많고, 창 전체 합집합의 끝은 항복점을 약 0.4·w 넘는다. 그 구간 원본 점으로 맞추면 k₀가 낮아진다(G2-압축 0.5% 잡음 5000점 −4%, 2000점 −8%). 창 중심까지만 쓰면 꺾임 너머 점이 빠진다. 토우 쪽은 첫 유효 창부터 대역이면 그 창 앞쪽 절반이 이미 직선 위라 시작점까지 쓴다.
+- **탄성 단계 비교 구간**(1.6): `toe_method = max_slope`이면 `elastic` 단계(§8 표)는 Ω1 격자 중 x ≤ x_fit_hi − x₀(맞춤 구간 끝을 원점 이동 후 좌표로, = 결과 `window.x_toe_fit_hi`)인 점만 비교한다(나머지 Ω1 격자점은 그 단계의 오차·잔차에서 뺌). 그 점 수 < `elastic_min_raw_points`이면 Ω1 전체를 비교한다. `friction_check`·`plastic`·`joint` 단계와 최종 평가는 Ω1 전체. 근거: §5.1 x_e는 x_fit_hi + w 너머라 Ω1 끝(x_fit_hi − x₀ < x ≤ x_e)은 k₀를 맞춘 직선 구간 밖이고 초기 소성이 섞일 수 있다. 소성이 없는 탄성 전용 카드와 그 구간을 비교하면 E가 편향되므로, 탄성 전용 비교는 k₀를 맞춘 구간 안에서만 한다.
+- **탄성 단계 해석측 탐색 범위**(1.6 확정. 1.4–1.5 구현의 계약 해석을 계약에 올림): `elastic` 단계(탄성 전용 카드, §8 표)에서는 해석측 토우 탐색 ①–④를 시험 Ω1 안의 점, 곧 해석 원 x ≤ x_e + max(x₀,exp, 0)인 점(x_e = 시험측 Ω1 상한, x₀,exp = 시험측 3단계 원점 이동량. 시험 원점 이동 전 좌표로 환산한 Ω1 상한)으로 한정한다. 그런 점이 3개 미만이면 한정하지 않는다. 구한 원점 이동량은 해석 곡선 전체에 같게 적용한다. 근거: 탄성 전용 카드로 소성 구간까지 민 곡선은 기하 강화로 기울기가 계속 커져 「가장 가파른 처음 직선 구간」이 탄성 구간 밖에서 잡힌다. `friction_check`·`plastic`·`joint` 단계는 한정하지 않는다.
+- **레시피 검사도 같은 규칙**: dry-run 검사([recipe.md §7.2](recipe.md))의 `max_slope` 기울기(verify `max_slope_fit` — `VERIFY_UNITS`·`VERIFY_PENETRATION`·`VERIFY_MESH_CONVERGENCE`의 초기 기울기)도 ①–④와 위 창 폭 규칙을 쓴다. 시험측 곡선이 없으므로 σ̂·Δx̄·k_sec는 그 곡선 자신에서 계산한다(해석 곡선은 보통 σ̂ ≈ 0 → w = frac·L_s). 상한에 걸리면 경고 코드 없이 check `detail`에 적는다. `VERIFY_REFERENCE_CURVE`는 엔진 `align_pair`를 쓰므로 기대 곡선을 시험측으로 두고 위 시험측·해석측 규칙을 그대로 쓴다.
+
+`max_slope`의 x_fit_hi(④의 창 중심 기준 끝, 원점 이동 후 좌표. §5.1의 +w를 더하지 않은 값)는 결과 `metadata.tests[].window.x_toe_fit_hi`로, (1.6) 시험측 창 폭 w는 `window.x_toe_window_m`로 기록한다(둘 다 run이 여럿이면 run 평균, result.md §4.1).
 
 ## 6. 변위 채널 선택 (굽힘)
 
@@ -161,13 +186,13 @@ SolverAdapter `capabilities().extractors`가 지원 이름을 선언한다. 출�
 | 항목 | 규칙 |
 | --- | --- |
 | C 출처 | 레시피 매니페스트 `compliance.value_m_per_n`(장비+지그 교정값). **식별 변수가 아니다**(E와 비식별) |
-| 적용 주체 | **엔진 정렬 1단계 (c)에서만** 적용(원점 정렬 전). `TestSpec.map_run`은 C를 `TestData.compliance_m_per_n`에 실어 전달만 하고 x를 바꾸지 않는다. 이중 적용 금지(계약 테스트 T6이 map_run 결과의 x가 원 채널과 같음을 검사). 해석측에는 적용하지 않음(지그 강체) |
+| 적용 주체 | **엔진 정렬 1단계 (c)에서만** 적용(원점 정렬 전, (1.6) (d) 제하 판정·누적 최대 필터 **다음** — 보정 후에는 x 안정 정렬만, §5 1단계). `TestSpec.map_run`은 C를 `TestData.compliance_m_per_n`에 실어 전달만 하고 x를 바꾸지 않는다. 이중 적용 금지(계약 테스트 T6이 map_run 결과의 x가 원 채널과 같음을 검사). 해석측에는 적용하지 않음(지그 강체) |
 | C 없음 | 보정 없이 실행, 경고 `COMPLIANCE_MISSING`("E 신뢰도 낮음"), 결과 `metadata.compliance.applied=false` |
 | 처짐계 | 보정 생략, `compliance.applied=false`, `reason="deflectometer"` |
-| (1.4) C 식별(압축 옵션) | 시험측 보정 생략(`applied=false`, `reason="identified"`). 대신 엔진이 매 평가 **해석측** x에 C·F_sim을 더해(x_sim ← x_sim + C·F_sim, 1단계 (c) 위치) 원 크로스헤드 곡선과 비교한다 — 시험측 전처리를 잡 시작 시 1회로 고정하는 규칙(§2)을 지키기 위함. §13.5.1 |
+| (1.4) C 식별(압축 옵션) | 시험측 보정 생략(`applied=false`, `reason="identified"`). 대신 엔진이 매 평가 **해석측** x에 C·F_sim을 더해(x_sim ← x_sim + C·F_sim, 1단계 (c) 위치 — (1.6) 해석측도 (d) 다음, 더한 뒤 안정 정렬) 원 크로스헤드 곡선과 비교한다 — 시험측 전처리를 잡 시작 시 1회로 고정하는 규칙(§2)을 지키기 위함. §13.5.1 |
 | (1.4) 압축계·신율계(`strain` 채널) | 보정 생략, `compliance.applied=false`, `reason="compressometer"`(기준 길이 = 초기 높이) 또는 `"extensometer"`(기준 길이 = 요청 게이지 길이). §13.3 |
 | 장비 불일치 | 매니페스트 `compliance.instruments`가 있고 run의 `instrument`가 목록에 없으면 경고 `COMPLIANCE_INSTRUMENT_MISMATCH`(보정은 적용) |
-| 보정 후 검사 | 보정된 δ가 하중 구간에서 단조가 아니게 되면(C 과대) 경고 `COMPLIANCE_NONMONOTONIC` 후 1단계 (d) 규칙대로 처리 |
+| 보정 후 검사 | (1.6) 보정 δ(정렬 전)에 δₖ < max(δ₀..δₖ₋₁) − `unload_tol_rel`·(보정 후 하중 구간 δ의 범위 max δ − min δ — 1단계 (d)를 통과한 점들의 보정값 기준. 원 곡선 전체 x범위가 아님)인 점이 있으면(C 과대 의심) 경고 `COMPLIANCE_NONMONOTONIC`. 점은 자르지 않고 1단계 안정 정렬로 처리한다(제하 판정은 이미 원 x에서 끝남). 1.5까지는 경고 후 1단계 (d)로 잘랐다 |
 
 ## 8. 목적함수와 다중 시험 결합
 
@@ -184,7 +209,8 @@ J_{r,i} = Σ_k w_k · e_{r,i,k}  +  λ_s · s_{r}                               
   (1.4) scalar_baseline s₀가 있으면:
               J_{r,i} = |s_sim − s_exp| / max(|s_exp − s₀|, objective.scalar_baseline_floor_rel·|s₀|, objective.scalar_floor)
   (1.4) evaluate_at = final_x 이면 s_sim = 해석 이력 s(x)를 run r의 x_final,r에서 선형 보간한 값.
-        x_final,r = 시험 곡선의 1단계(d) 단조 하중 구간 마지막 점 x(컴플라이언스 보정·3단계 원점 이동 후, 4단계 절단 전).
+        x_final,r = 시험 곡선의 1단계 결과(단조 하중 구간 → 컴플라이언스 보정·정렬 → 중복 처리, (1.6) 순서 §5)의 마지막 점 x
+                    (3단계 원점 이동 후, 4단계 절단 전).
         해석이 x_final,r에 못 미치면 J_{r,i} = objective.failed_run_J(그 평가 penalized).
   (1.4) 스칼라 응답은 s_exp가 있는 run만 평균에 넣는다(mean_r는 그 run들에 대해서만). 하나도 없으면 그 응답은 시험에서 빠진다(Σ_i w_i에서도 제외).
 
@@ -196,7 +222,7 @@ J_{r,i} = Σ_k w_k · e_{r,i,k}  +  λ_s · s_{r}                               
 
 | 규칙 | 내용 | 설정 키(기본) |
 | --- | --- | --- |
-| 탄성 단계 | w_plastic = 0 으로 계산(Ω1만). **해석은 탄성 전용 카드로 한다**: identify 슬롯의 `NeutralMaterial`에서 `table`을 제거해(MAT_001 등가) 넘긴다 — σy 초기값이 탄성 구간 곡선을 왜곡해 E가 편향되는 것을 막기 위함. fixed 슬롯은 기준 카드 그대로 | — |
+| 탄성 단계 | w_plastic = 0 으로 계산(Ω1만). **해석은 탄성 전용 카드로 한다**: identify 슬롯의 `NeutralMaterial`에서 `table`을 제거해(MAT_001 등가) 넘긴다 — σy 초기값이 탄성 구간 곡선을 왜곡해 E가 편향되는 것을 막기 위함. fixed 슬롯은 기준 카드 그대로. (1.6) `toe_method = max_slope`이면 Ω1 중 x ≤ x_fit_hi − x₀인 격자점만 비교(§5.2 「탄성 단계 비교 구간」, 점 수 < `elastic_min_raw_points`면 Ω1 전체) | — |
 | 소성 단계 | 위 식 그대로(E 고정) | — |
 | 공동 재정밀화 단계(1.2) | 위 식 그대로, E와 소성 식별 변수를 함께(§8.2) | `engine.stages.joint.*` |
 | 정칙화(1.2) | **J는 데이터 잔차만이다(정의 불변)**. 테이블 정칙화 항 J_reg(§8.3)는 최적화기에 넘기는 목적값(`EvalOutcome.J` = J + J_reg, 잔차 벡터에 정칙화 잔차 추가)에만 더한다. history·결과의 `J`, `best_J`, `residuals`는 J_reg를 포함하지 않으며 J_reg는 `J_components.regularization`에 따로 기록 | `material.mat024_table.smoothing_weight` |
@@ -239,7 +265,7 @@ J_{r,i} = Σ_k w_k · e_{r,i,k}  +  λ_s · s_{r}                               
 
 ### 8.3 테이블 정칙화 (1.2)
 
-`mat024_table` 슬롯마다, 노드 기울기 s_i = (σ_{i+1} − σ_i)/(εp_{i+1} − εp_i), i = 0..m−1, 기준 기울기 s_ref = σ_y / max_strain(적용값):
+`mat024_table` 슬롯마다, 노드 기울기 s_i = (σ_{i+1} − σ_i)/(εp_{i+1} − εp_i), i = 0..m−1, 기준 기울기 s_ref = σ_y / ε₁ (1.6; ε₁ = 테이블 첫 비영(非零) 노드 소성변형률 = 적용 노드 배치의 εp_1 — `geometric`이면 `first_node_strain`, `linear`이면 max_strain/m, `explicit`이면 `strain_nodes[1]`. σ_y = 그 θ의 `sigma_y`):
 
 ```
 r_reg,i = √w · (s_{i+1} − s_i) / s_ref,   i = 0..m−2        (kind = adjacent_slope)
@@ -247,6 +273,7 @@ J_reg   = Σ_slots Σ_i r_reg,i²
 ```
 
 - w = `material.mat024_table.smoothing_weight`(기본 0.01, 0이면 끔). 슬롯 `options.smoothing_weight`로 덮을 수 있다.
+- (1.6) s_ref는 1.2–1.5의 σ_y / max_strain(적용값)을 대체한다. 근거: 옛 기준은 노드 범위 전체 평균 기울기 수준이라 첫 구간이 가파른 경화 곡선(Swift형)의 곡률 자체를 벌했다. 압축(auto max_strain ≈ 0.5)에서 무잡음 테이블 오차 27%였고, σ_y/ε₁에서는 0.86%. 굽힘도 수치가 바뀐다: G2 노이즈 0.5% 13시드 `mat024_table` 테이블 노드 오차 중앙/최대 2.53/3.72% → 2.18/4.42%(O-5 기준 ≤3%/≤5% 안). 그래서 굽힘 회귀 기준 O-33(1.3 대비 수치 동일)은 1.6에서 「수치 변경, 재판정」으로 바뀐다([module-boundaries.md §5.3](module-boundaries.md)). w 기본값은 그대로.
 - 계산 주체: MaterialModel `regularization_residuals(θ_local)`([plugins.md §4.3](plugins.md)). 엔진은 plastic·joint 단계 목적에만 더하고 elastic 단계에는 더하지 않는다.
 - 적용값은 해석된 옵션(`material_model.options.smoothing_weight`)에 기록되어 `input_hash`(설정·요청 경유)에 반영되고, 결과 `regularization`([result.md §2](result.md))에 남는다.
 
@@ -302,6 +329,7 @@ J_reg   = Σ_slots Σ_i r_reg,i²
 | 정칙화 | `mat024_table` 슬롯마다 독립(§8.3) | — |
 | 결과 | 슬롯별 `valid_range`(추출기 `field_max per slot`), 슬롯별 테이블. 불확도 `E_scaled`는 모드 B에서 null(result.md §4.4 기존) | — |
 | 권장 구성 | 굽힘(stack z) + 굽힘(stack y) + 압축처럼 하중 경로가 다른 시험 2개 이상. 단일 시험 2슬롯 탄소성은 사전 점검에서 거절 | — |
+| (1.6) 시험 간 적층 비대칭 | 2슬롯 layered_box를 두 시험으로 피팅할 때, 두 시험이 **같은 적층**(예: 굽힘·압축 모두 2 + 2 mm)이면 두 슬롯 E가 거의 같은 조합으로만 응답에 들어가 정규화 민감도 행렬의 조건수가 약 17이고 E가 ±18%까지 틀릴 수 있다. 시험마다 층 두께 비를 **비대칭**으로 바꾸면(예: 굽힘 1 + 3 mm, 압축 3 + 1 mm) 조건수 약 2.5. 시편 설계 지침이며 사전 점검(§9.2)은 n_cfg만 센다(적층이 같아도 시험 종류가 다르면 다른 구성) — 같은 적층이면 사후 진단 `ILL_CONDITIONED`·`HIGH_CORRELATION`을 함께 확인할 것 | — |
 
 ## 9. 케이스·식별성
 
@@ -431,7 +459,7 @@ n차 고속 TestSpec은 같은 `reference_strain_rate()`로 시험별 ε̇를 �
 | U-1 | 성공 기준 오차 임계값 미정 — 결과의 `metadata.residuals`로 판정 가능하도록만 계약 | 미결 |
 | T-10 | (1.4) 압축 μ는 Coulomb 상수 마찰(정·동마찰 같음, 압판–시편 접촉 한 쌍당 1개)로 본다. 레시피 접촉 카드는 FS = FD = `&fric`, DC = 0 — **G3 확인 항목 G3-13** | 가정 |
 | T-11 | (1.4) μ 민감도 체크 판정 임계 = max(하한 0.5%, 3 × 곡선 잡음 수준)(`mu_sensitivity_tol_floor`·`mu_sensitivity_noise_factor`, §8.4)와 체크 값 {0, 0.3}은 plan 값·초기값. MatNexus `/curve` LTTB 축약이 잡음 추정에 주는 영향도 함께 확인. LS-DYNA 원기둥(h/D 0.5–2)에서 판정과 식별 결과(테이블 오차)를 대조해 조정 — G3-7 | 가정 |
-| T-12 | (1.4) 압축 토우 맞춤은 `max_slope`(가장 가파른 처음 직선 구간). 창 2%·대역 0.9는 초기값 — G3-8, 실시험 G4에서 재조정 | 가정 |
+| T-12 | (1.4) 압축 토우 맞춤은 `max_slope`(가장 가파른 처음 직선 구간). 창 2%·대역 0.9는 초기값 — G3-8, 실시험 G4에서 재조정. (1.6) 창 = max(2%, 잡음 연동 w_n)·상한 25%, τ = 0.03, 대역 0.7로 조정(G2-압축 Verifier 판정 반영). 실시험 G4에서 재조정 | 가정 |
 | T-13 | (1.4) 비교 구간 상한을 공칭 압축 변형률 `max_nominal_strain`(0.6)으로 자른다 — 마찰이 큰 대변형에서 모서리 접힘·implicit 수렴 실패를 피하기 위함 — G3-9 | 가정 |
 | T-14 | (1.4) 배럴링 지름은 시험 후(제하 후) 측정값을 최종 변위 시점 해석값과 비교한다(반경 방향 탄성 회복 ν·σ/E·D는 무시) | 가정 |
 | T-15 | (1.4) 압축 ε̇_ref = V/h₀(공칭). 진변형률속도는 V/h로 시험 중 증가하나 기록은 공칭 하나로 한다 | 가정 |
@@ -572,7 +600,7 @@ n차 고속 TestSpec은 같은 `reference_strain_rate()`로 시험별 ε̇를 �
 | --- | --- | --- |
 | 1 정규화 | 부호 정규화(§13.3)는 map_run에서 이미 끝남. 다회 하중(사이클) 곡선은 1(d) 규칙으로 **첫 단조 하중 구간**만 쓴다(MatNexus `compression.engineering` 기본은 마지막 사이클 — J2 처녀 재료 식별에는 첫 하중이 맞으므로 다르게 둔다) | — |
 | 3 초기 접촉 정렬 | 압판 안착·평행도 때문에 토우가 길고, F_peak가 항복 하중의 수 배라 `force_window`가 소성 구간에 걸린다 → 응답 `window.toe_method = testspec.compression.toe_method`(기본 `max_slope`, §5.2). 해석측도 같은 방법 | `testspec.compression.toe_method`(`max_slope`) |
-| 4 하중 끝 판정 | ① 파손 절단(`failure_cut`, 취성 재료의 하중 급락) 그대로. ② (1.4) 공칭 변형률 상한: X_u ← min(X_u, `max_nominal_strain`·L_b)(L_b: 크로스헤드·압축계 = h₀, 신율계 = L_g). 잘렸으면 경고 `COMPRESSION_STRAIN_LIMITED`. ③ 연성 재료는 피크가 곡선 끝이므로 파손 절단이 동작하지 않는 것이 정상 | `testspec.compression.max_nominal_strain`(0.6) — G3-9 |
+| 4 하중 끝 판정 | ① 파손 절단(`failure_cut`, 취성 재료의 하중 급락) 그대로. ② (1.4) 공칭 변형률 상한: X_u ← min(X_u, `max_nominal_strain`·L_b)(L_b: 크로스헤드·압축계 = h₀, 신율계 = L_g). 잘렸으면 경고 `COMPRESSION_STRAIN_LIMITED`. (1.6 명시) 상한값은 `map_run`이 `TestData.meta["x_limit_m"]` = `max_nominal_strain`·L_b [m]로 run마다 실어 보내고, 엔진은 이 값으로 4단계 X_u를 자르고 배럴링 x_final 상한(§13.6)과 μ 민감도 체크(§8.4)의 시험측 전처리에도 같은 값을 쓴다. 키가 없으면(굽힘) 상한 없음. `meta`의 다른 키(`sign_flipped`·`length_basis_m`·`length_basis_ratio` 등)는 TestSpec 내부용. ③ 연성 재료는 피크가 곡선 끝이므로 파손 절단이 동작하지 않는 것이 정상 | `testspec.compression.max_nominal_strain`(0.6) — G3-9 |
 | 5 격자 | 그대로. 탄성 구간 점 수 보장(`elastic_min_points`)이 압축의 짧은 탄성 구간에서 특히 필요 | — |
 | 7 출력 간격 | 그대로(엔진 소관) | — |
 
@@ -646,3 +674,7 @@ k₀ = 3단계 기울기(보정 후), F_e = F(x_e), A₀ = 초기 단면적(cyli
 | 1.3 → 1.4 | 2026-11-30 | (검토 반영) §5.2 `max_slope` 창을 0.5·F_peak 도달점 기준으로, §8.4 잡음 연동 임계·O-26 픽스처, §8.5 미교정 압축 탄성 가중 자동 0·단독 경고·C 식별 옵션(§13.5.1), §9.3 VIF, §13.1 시험 종류별 치수 출처·run 수준 면적 대조, §13.6 배럴 상한 초과 처리, §13.13 유효 범위, 추출기 `field_percentile` |
 | 1.3 → 1.4 | 2026-11-30 | §9.2 소성 슬롯 사전 점검, §9.3 `FRICTION_HARDENING_CORRELATION`, §11 compression 행 승격, §12 T-10–T-16, §13 압축 TestSpec 신설 |
 | 1.4 → 1.5 | 2026-11-30 | 배포 개정(deploy.md §1.9–§1.13: 릴리스 패키지 zip·`update.bat`·`rollback.bat`·`dev_update.bat`). 이 문서는 버전 값만 바뀜 |
+| 1.5 → 1.6 | 2026-11-30 | 압축 Verifier 판정 반영(decisions 2026-11-30). §5 1단계 순서 (d) 원 x 제하 판정 → (c) 보정·안정 정렬 → (e), §7 적용 주체·`COMPLIANCE_NONMONOTONIC` 후 자르지 않고 정렬, §8 x_final 정의 문구 |
+| 1.5 → 1.6 | 2026-11-30 | §5.2 `max_slope` 창 폭 w = min(max(frac·L_s, w_n), 0.25·L_s)(잡음·점 간격 연동), 새 키 `alignment.max_slope_slope_tol`(0.03), `max_slope_band` 기본 0.9 → 0.7, 상한 경고 `ALIGN_TOE_WINDOW_CAPPED`, 해석측 같은 절대 w, 탄성 단계 해석측 탐색 = 시험 Ω1 안, verify 같은 규칙, 결과 `window.x_toe_window_m`, 탐색 영역 시작점 x_s·폭 L_s 표기(1.5의 「x_half」는 구현과 같은 x_half − x_s로 명확화) |
+| 1.5 → 1.6 | 2026-11-30 | §8.3 s_ref = σ_y/ε₁(σ_y/max_strain 대체, 굽힘 수치 변경), §8.6 시험 간 적층 비대칭 지침, §1 생성 옵션 `test_input` 명시, §13.8 `TestData.meta.x_limit_m` 명시, T-12 갱신. 새 키·기본값 변경은 `alignment.*`라 `config_hash`에 반영(1.5와 같은 요청도 `config_hash`·`input_hash`가 달라짐) |
+| 1.5 → 1.6 | 2026-12-01 | §5.2 ④ 맞춤 구간 = 대역 창 **중심**의 합집합(첫 유효 창에서 시작하면 그 창 시작점) — 1.4–1.5의 창 전체 합집합 대체, §5.1 `max_slope` x_e 탐색 하한 x_fit_hi → x_fit_hi + w, `elastic` 단계 비교 = Ω1 중 x ≤ x_fit_hi − x₀(점 수 < `elastic_min_raw_points`면 Ω1 전체; §5.2·§8 표). `window.x_toe_fit_hi`·verify `max_slope_fit`은 새 x_fit_hi. §7 보정 후 검사의 범위 기준(보정 후 하중 구간 δ 범위) 명시, §13.8 표 열 정리 |

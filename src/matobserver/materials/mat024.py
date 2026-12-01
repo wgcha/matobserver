@@ -88,9 +88,9 @@ class Mat024Coeff(_Mat024Common):
             raise ValueError("mat024_coeff: max_strain must be > 0")
 
     def initial_guess(self, hints):
-        """(1.4 계약 해석) `max_strain_auto`(엔진이 요청·레지스트리에 max_strain이 없을 때 켬)면 테이블 샘플 상한을 예상 소성
-        변형률 범위(eps_p_max0 + sigma_y0/E0)의 1.2배까지 **늘린다**(줄이지는 않음 — 굽힘 G2는 0.2 그대로). 압축은 εp가 0.2를
-        넘으므로 샘플 밖 선형 외삽이 해석을 왜곡하는 것을 막는다(결과 테이블은 유효 범위로 다시 샘플)."""
+        """(plugins.md §4.3, 1.6 명시) `max_strain_auto`(엔진이 요청·레지스트리에 max_strain이 없을 때 켬)이고 힌트에
+        eps_p_max0가 있으면 max_strain = max(0.2(설정값), 1.2·(eps_p_max0 + sigma_y0/E0))로 **늘리기만** 한다(굽힘 G2는
+        0.2 그대로). 압축은 εp가 0.2를 넘으므로 샘플 밖 선형 외삽이 해석을 왜곡하는 것을 막는다."""
         out = super().initial_guess(hints)
         if bool(self.options.get("max_strain_auto", False)) and "eps_p_max0" in self._hints:
             hi = self._hints["eps_p_max0"]
@@ -277,9 +277,10 @@ class Mat024Table(_Mat024Common):
             raise ValueError(f"mat024_table: node_spacing must be geometric|linear|explicit, got {self.node_spacing!r}")
 
     def initial_guess(self, hints):
-        """힌트 저장 후, `max_strain_auto`(엔진이 요청에 max_strain이 없을 때 켬)면 노드 상한을 사전 예상 유효 범위로 줄인다:
-        εp_hi = eps_p_max0 + sigma_y0/E0 (= 외층 공칭 전변형률 6hX_u/L², 소성변형률 상한). 노드가 데이터 범위를 크게 넘으면
-        비식별(검증 G2)."""
+        """힌트 저장 후, `max_strain_auto`(엔진이 요청에 max_strain이 없을 때 켬)이고 `node_spacing ≠ explicit`이고 힌트에
+        eps_p_max0가 있으면 노드 상한을 사전 예상 유효 범위로 둔다(plugins.md §4.3, 1.6 정정):
+        max_strain = max(eps_p_max0 + sigma_y0/E0, 2·first_node_strain) (sigma_y0·E0 힌트가 없으면 첫 항은 eps_p_max0).
+        설정값 0.2는 auto의 상한이 아니다(압축 εp ≈ 0.5–0.9). 굽힘은 예상 범위가 0.2보다 작아 1.2–1.5와 같은 값."""
         self._hints = {k: float(v) for k, v in (hints or {}).items()
                        if k in ("E0", "sigma_y0", "eps_p_max0") and v is not None and float(v) > 0}
         self._flow = flow_points(hints)
@@ -287,11 +288,7 @@ class Mat024Table(_Mat024Common):
             hi = self._hints["eps_p_max0"]
             if "sigma_y0" in self._hints and "E0" in self._hints:
                 hi += self._hints["sigma_y0"] / self._hints["E0"]
-            hi = max(hi, 2.0 * float(self.options.get("first_node_strain") or 0.002))
-            cap = float(self.options.get("max_strain", 0.2))
-            # (1.4 계약 해석, plugins.md §4.3 압축 주) auto면 설정 기본 max_strain이 상한이 되지 않는다: 예상 범위가 그보다
-            # 크면(압축) 그 범위까지 노드를 둔다. 예상 범위가 작으면(굽힘) 1.3 규칙 min(max_strain, hi)과 같다.
-            self.max_strain = min(cap, hi) if hi <= cap else hi
+            self.max_strain = max(hi, 2.0 * float(self.options.get("first_node_strain") or 0.002))
             self._build_nodes()
         return {p.name: float(p.initial) for p in self.param_space().params if p.initial is not None}
 
@@ -342,7 +339,8 @@ class Mat024Table(_Mat024Common):
 
     def regularization_residuals(self, theta_local: Mapping[str, float]) -> np.ndarray:
         """testspec.md §8.3 인접 기울기 정칙화: r_i = √w·(s_{i+1} − s_i)/s_ref, s_i = 노드 구간 기울기,
-        s_ref = σ_y/max_strain(적용값). w = `smoothing_weight`(0이면 빈 배열). 길이 m−1."""
+        (1.6) s_ref = σ_y/ε₁(ε₁ = 첫 비영 노드 εp = 적용 노드 배치의 nodes[1]; 1.2–1.5의 σ_y/max_strain 대체, 계약 M10).
+        w = `smoothing_weight`(0이면 빈 배열). 길이 m−1."""
         w = self.smoothing_weight
         if w <= 0:
             return np.array([])
@@ -350,7 +348,7 @@ class Mat024Table(_Mat024Common):
             return np.zeros(0)
         sig = self.node_stresses(theta_local)
         k = np.diff(sig) / np.diff(self.nodes)
-        s_ref = max(float(theta_local["sigma_y"]), 1e-300) / float(self.nodes[-1])
+        s_ref = max(float(theta_local["sigma_y"]), 1e-300) / float(self.nodes[1])
         return math.sqrt(w) * np.diff(k) / s_ref
 
     def resolved_options(self) -> Mapping[str, Any]:

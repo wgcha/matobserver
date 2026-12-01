@@ -25,7 +25,7 @@ from matobserver.engine import preflight, run_calibration
 from matobserver.engine.context import preprocess
 from matobserver.engine.evaluate import Evaluator
 from matobserver.engine.result_schema import RESULT_SCHEMA
-from matobserver.testspecs import _compat as C
+from matobserver.core.types import ResponseDef, ResponseWindow
 
 O26 = G.F["o26"]
 
@@ -158,14 +158,17 @@ def _toe_curve(n=6000):
 
 
 def _resp(tm):
-    return C.response_def(response_key="force_disp", kind="curve", test_channel="force", axis="displacement",
+    return ResponseDef(response_key="force_disp", kind="curve", test_channel="force", axis="displacement",
                           extractor={}, weight=1.0,
-                          window=C.response_window(x_min=None, x_max=None, split="auto", region_weights=None,
+                          window=ResponseWindow(x_min=None, x_max=None, split="auto", region_weights=None,
                                                    toe_method=tm))
 
 
 def test_o29_max_slope(tmp_path):
     x, y, k = _toe_curve()
+    k09 = AL.prepare_test(x, y, _resp("max_slope"), Config({"alignment.max_slope_band": 0.9})).k0
+    print(f"\nO-29 k0 상대오차: 대역 0.9 {abs(k09 / k - 1):.2e}, 기본 0.7 "
+          f"{abs(AL.prepare_test(x, y, _resp('max_slope'), Config()).k0 / k - 1):.2e}")
     at = AL.prepare_test(x, y, _resp("max_slope"), Config())
     assert at.ok and abs(at.k0 / k - 1) <= 1e-3, at.k0 / k
     assert at.x_toe_fit_hi is not None and at.toe_method == "max_slope"
@@ -176,8 +179,8 @@ def test_o29_max_slope(tmp_path):
     few = AL.prepare_test(x[::150], y[::150], _resp("max_slope"), Config())
     assert E.CURVE_NO_ELASTIC_REGION in {i.code for i in few.issues}
     # 기본 force_window = 1.3 결과 비트 동일 (응답 window에 toe_method 없음)
-    plain = C.response_def(response_key="force_disp", kind="curve", test_channel="force", axis="displacement",
-                           extractor={}, weight=1.0, window=C.response_window(x_min=None, x_max=None, split="auto",
+    plain = ResponseDef(response_key="force_disp", kind="curve", test_channel="force", axis="displacement",
+                           extractor={}, weight=1.0, window=ResponseWindow(x_min=None, x_max=None, split="auto",
                                                                              region_weights=None))
     a1 = AL.prepare_test(x, y, plain, Config())
     assert np.array_equal(a1.grid, fw.grid) and np.array_equal(a1.f_exp, fw.f_exp) and a1.x0 == fw.x0
@@ -290,6 +293,8 @@ def test_o35_o36_axisym_explicit_skip_and_schema(tmp_path):
     t = m["tests"][0]
     assert res["slots"][0]["material_family"] == "j2_plasticity"
     assert t["geometry"]["kind"] == "cylinder" and t["window"]["x_toe_fit_hi"] is not None
+    # (1.6) 시험측 max_slope 창 폭 w (무잡음 → frac·L_s, O-39)
+    assert t["window"]["x_toe_window_m"] is not None and 0 < t["window"]["x_toe_window_m"] < t["window"]["x_toe_fit_hi"]
     assert t["window"]["cut_by"] == "data_end" and set(t["window"]["x_final"]) == {"t1r"}
     assert t["scalars"] == {"barrel_diameter": {"runs_with_value": 1, "runs_total": 1}}
     assert t["sign_flipped"] == {"t1r": {"force": False, "x": False}}

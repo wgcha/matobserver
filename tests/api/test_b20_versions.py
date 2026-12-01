@@ -1,4 +1,4 @@
-"""B-20: 버전 일관성 — `__version__`·pyproject 일치, CONTRACT_SCHEMA_VERSION == 1.5, health·--version 노출 (deploy.md §3.1)."""
+"""B-20: 버전 일관성 — `__version__`·pyproject 일치, CONTRACT_SCHEMA_VERSION == 1.6, health·--version 노출 (deploy.md §3.1)."""
 
 from __future__ import annotations
 
@@ -21,8 +21,8 @@ def test_package_version_matches_pyproject():
     assert len(parts) == 3 and all(p.isdigit() for p in parts)  # SemVer X.Y.Z
 
 
-def test_contract_schema_version_is_1_5():
-    assert matobserver.CONTRACT_SCHEMA_VERSION == "1.5"
+def test_contract_schema_version_is_1_6():
+    assert matobserver.CONTRACT_SCHEMA_VERSION == "1.6"
     deploy = REPO / "docs" / "contracts" / "deploy.md"
     if deploy.exists():
         assert deploy.read_text(encoding="utf-8").startswith(f"schema_version: {matobserver.CONTRACT_SCHEMA_VERSION}")
@@ -46,7 +46,7 @@ def test_error_body_and_status_carry_contract_version(env):
     assert r.json()["schema_version"] == matobserver.CONTRACT_SCHEMA_VERSION
 
 
-def test_api_accepts_1_0_through_1_5_requests_only():
+def test_api_accepts_1_0_through_1_6_requests_only():
     from matobserver.api.schemas import SCHEMA_MAJOR, SCHEMA_MINOR
 
-    assert (SCHEMA_MAJOR, SCHEMA_MINOR) == (1, 5)
+    assert (SCHEMA_MAJOR, SCHEMA_MINOR) == (1, 6)

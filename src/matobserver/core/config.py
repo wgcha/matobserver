@@ -240,7 +240,8 @@ KEY_SPECS: Final[tuple[KeySpec, ...]] = (
     _k("alignment.elastic_min_raw_points", 5, "testspec.md §5.1 / CURVE_NO_ELASTIC_REGION"),
     _k("alignment.toe_method", "force_window", "testspec.md §5.2(1.4): 토우 맞춤 방법", choices=("force_window", "max_slope")),
     _k("alignment.max_slope_window_frac", 0.02, "testspec.md §5.2(1.4): 허용 범위 0.001-0.05 (G3-8)", types=_NUM),
-    _k("alignment.max_slope_band", 0.9, "testspec.md §5.2(1.4): k >= band * k_max (G3-8)", types=_NUM),
+    _k("alignment.max_slope_band", 0.7, "testspec.md §5.2(1.6: 0.7, 1.4-1.5: 0.9): k >= band * k_max (G3-8)", types=_NUM),
+    _k("alignment.max_slope_slope_tol", 0.03, "testspec.md §5.2(1.6): 창 기울기 잡음 허용 tau (> 0, 창 폭 w_n) (G3-8)", types=_NUM),
     # ---- objective · cases · identifiability ----
     _k("objective.region_weights", {"elastic": 1.0, "plastic": 1.0}, "testspec.md §8: 구간 가중 w_k", types=(dict,)),
     _k("objective.shortfall_penalty", 1.0, "testspec.md §5 8단계 / §8 λ_s", types=_NUM),

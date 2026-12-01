@@ -1,4 +1,4 @@
-schema_version: 1.5 · 상태: 초안(MINOR 1.5 — 배포 개정, 이 문서 내용 변경 없음) · 2026-11-30
+schema_version: 1.6 · 상태: 초안(MINOR 1.6 — 압축 정렬·정칙화 개정: `max_strain_auto` 식 정정, TestSpec `test_input`·`TestData.meta.x_limit_m` 명시, M10 s_ref) · 2026-11-30
 
 # 플러그인 계약
 
@@ -452,16 +452,16 @@ class MaterialModel(Protocol):
 | `mat024_coeff` | `hardening_law` | `material.mat024_coeff.default_law`(=`swift`) | `swift`\|`voce`\|`swift_voce` |
 | | (1.1 주의) | — | 경화식 개별 계수(K·ε0·n 등)는 강상관으로 **비유일할 수 있다**. 결과 판정·불확도·외삽 판단은 계수가 아니라 샘플링된 테이블(`card_blocks.table`) 기준([result.md §2](result.md)) |
 | | `table_points` | `result.table_points`(=50) | to_neutral 테이블 샘플 수 |
-| | `max_strain` | `material.mat024.max_strain`(=0.2) | 샘플링 상한(유효 범위와 별개, 결과에서 잘림 [result.md §3.2](result.md)) |
+| | `max_strain` | `material.mat024.max_strain`(=0.2) | 샘플링 상한(유효 범위와 별개, 결과에서 잘림 [result.md §3.2](result.md)). (1.6 명시) `max_strain_auto`(아래 table 행과 같은 조건)면 `initial_guess`에서 max_strain = max(0.2(설정값), 1.2·(eps_p_max0 + sigma_y0/E0))로 **늘리기만** 한다(굽힘은 0.2 그대로, 압축은 예상 범위의 1.2배) |
 | `mat024_table` | `table_nodes` | `material.mat024_table.nodes`(=8) | m+1개 노드(εp=0 포함) |
 | | `node_spacing` | `geometric` | `geometric`\|`linear`\|`explicit` |
 | | `strain_nodes` | — | `explicit`일 때 εp 리스트(0으로 시작, 엄격 증가) |
 | | `first_node_strain` | `material.mat024_table.first_node_strain`(=0.002) | (1.1) `geometric` 배치의 첫 비영(非零) 노드 εp. 이후 노드는 `max_strain`까지 등비 |
 | | `smoothing_weight` | `material.mat024_table.smoothing_weight`(=0.01) | (1.2) 인접 기울기 정칙화 가중(testspec.md §8.3). 0이면 끔 |
-| | `max_strain_auto` | 엔진이 설정(요청·레지스트리 기본에 `max_strain`이 없을 때 true) | (1.2 문서화) true면 `initial_guess`에서 max_strain = min(max_strain, eps_p_max0 + sigma_y0/E0, 하한 2·first_node_strain)로 줄인다. **실제 적용 max_strain은 `resolved_options()`에 기록** |
+| | `max_strain_auto` | 엔진이 설정(요청·레지스트리 기본에 `max_strain`이 없을 때 true) | (1.6 정정) true이고 `node_spacing ≠ explicit`이고 힌트에 `eps_p_max0`가 있으면 `initial_guess`에서 max_strain = max(eps_p_max0 + sigma_y0/E0, 2·first_node_strain)(sigma_y0·E0 힌트가 없으면 첫 항은 eps_p_max0)로 정하고 노드를 다시 배치한다. **설정값 0.2는 auto의 상한이 아니다**: 테이블 노드는 예상 소성변형률 범위까지 둔다(압축 εp ≈ 0.5–0.9). 굽힘은 예상 범위가 0.2보다 작아 1.2–1.5와 같은 값(1.2 문서의 min(max_strain, ·)과 결과 같음). **실제 적용 max_strain은 `resolved_options()`에 기록** |
 | | `max_strain` | 0.2 | 마지막 노드 εp |
 
-(1.4) 압축은 εp가 굽힘보다 훨씬 크다(공칭 60%면 εp ≈ 0.9). `max_strain_auto`의 eps_p_max0는 TestSpec 힌트(압축은 [testspec.md §13.10](testspec.md))에서 오므로 규칙은 그대로다. 요청·레지스트리 `max_strain`(0.2)을 명시하면 압축 유효 범위를 잘라 쓰게 되므로, 압축 잡에는 `max_strain`을 주지 않는 것(auto)을 권장한다.
+(1.4) 압축은 εp가 굽힘보다 훨씬 크다(공칭 60%면 εp ≈ 0.9). `max_strain_auto`의 eps_p_max0는 TestSpec 힌트(압축은 [testspec.md §13.10](testspec.md))에서 온다. 요청·레지스트리 `max_strain`(0.2)을 명시하면 압축 유효 범위를 잘라 쓰게 되므로, 압축 잡에는 `max_strain`을 주지 않는 것(auto)을 권장한다. (1.6 정정) 1.2 문서의 min(max_strain, ·) 식과 1.4 주(「규칙은 그대로」)는 서로 맞지 않았다. 1.4 구현(위 두 행: table은 예상 범위까지, coeff는 1.2배까지 늘림)이 정본이며, 굽힘 결과는 1.2–1.5와 같다.
 
 #### 4.3.1 재료군 `family` — 비-J2 확장 지점 (1.4 예약, 구현 없음)
 
@@ -622,6 +622,10 @@ class TestData:                      # TestSpec.map_run 결과
     scalars: Mapping[str, float]     # RunRecord.scalars 중 TestSpec이 쓰는 것
     dimensions: Mapping[str, float]
     meta: Mapping[str, Any]
+    # (1.4) "sign_flipped": {"force": bool, "x": bool} (압축 부호 정규화, testspec.md §13.3)
+    # (1.6 명시) "x_limit_m": float — 비교 구간 상한(압축 공칭 변형률 상한 max_nominal_strain·L_b [m]).
+    #   엔진이 정렬 4단계 X_u 상한·배럴링 x_final 상한·μ 민감도 체크에 쓴다(testspec.md §13.8). 없으면 상한 없음
+    # 그 밖의 키는 TestSpec 내부용(엔진은 읽지 않는다)
 
 @runtime_checkable
 class TestSpec(Protocol):
@@ -630,6 +634,7 @@ class TestSpec(Protocol):
     matnexus_test_type_keys: ClassVar[tuple[str, ...]]   # ("flexural",)
     load_mode: ClassVar[str]                             # (1.1) result.md §4.7 equivalence.load_mode (bending: "three_point_bending")
     def __init__(self, options: Mapping[str, Any]) -> None: ...
+        # (1.6 명시) options["test_input"]: 엔진이 시험마다 주입하는 요청 해석값(아래 표). 시험마다 인스턴스가 따로 있다
     def allowed_geometries(self) -> tuple[str, ...]: ...
     def required_channels(self) -> tuple[tuple[str, ...], ...]: ...   # AND of OR-groups
     def required_dimensions(self) -> tuple[str, ...]: ...
@@ -661,6 +666,23 @@ class TestSpec(Protocol):
         # (1.4) 요청 kind가 "auto"일 때 확정(compression: testspec.md §13.1). auto를 지원하지 않는 TestSpec은
         # 요청 kind를 그대로 반환하고, "auto"면 Issue GEOMETRY_KIND_AMBIGUOUS를 validate에서 낸다
 ```
+
+(1.6 명시) **생성 옵션 `test_input`**: 엔진은 `tests[]` 원소마다 TestSpec 인스턴스를 만들고 레지스트리·설정 옵션에 `options["test_input"]`(매핑)을 더해 넘긴다. 1.4 구현부터 이렇게 동작했고 1.6에서 계약에 적는다. TestSpec은 인자로 `test_input`을 받지 않는 메서드(`map_run`·`responses`·`initial_hints`·`engine_params` 등)에서 이 값을 쓴다. 인자 `test_input`을 받는 메서드는 인자 값이 이 값보다 우선한다. 모르는 키는 무시한다.
+
+| 키 | 값 | 비고 |
+| --- | --- | --- |
+| `test_key`, `test_type` | 시험 키, 시험 종류 | 항상 |
+| `recipe` | `recipe_ref` | 항상 |
+| `geometry` | 요청 `geometry`(`kind`가 `auto`일 수 있음 — 확정은 `resolve_geometry_kind`) | 항상 |
+| `recipe_params` | 요청 `recipe_params`(SI) | 항상 |
+| `displacement_channel` | 요청 값(`auto` 등) | 항상 |
+| `friction` | 해석된 마찰 설정(시험별 > 최상위 > TestSpec 기본, testspec.md §13.5) | 값이 있을 때만 |
+| `extensometer` | 요청 `tests[].extensometer`(신율계 게이지 길이) | 값이 있을 때만 |
+| `compliance` | 요청 `tests[].compliance`(C 식별 옵션) | 값이 있을 때만 |
+| `region_weights` | 요청 `tests[].region_weights` | 값이 있을 때만 |
+| `kind_requested` | 요청 kind(`auto` 포함) | 값이 있을 때만 |
+| `job_tests` | 같은 잡 시험 목록 요약(`share_with` 검사용) | 값이 있을 때만 |
+| `all_identify_E_fixed` | 잡의 모든 identify 슬롯 E가 `fixed_value`인지(C 식별 조건, testspec.md §13.5.1) | 값이 있을 때만 |
 
 (1.4) `reference_points(manifest, test_input=None)`: 신율계 게이지 점처럼 요청 값에 따라 위치가 정해지는 참조점을 위해 선택 인자 `test_input`(요청 TestInput 해석값)을 받는다. bending은 무시한다. `validate`는 kind별 필수 치수·형상 규칙·마찰·스칼라 입력 검사를 Issue로 낸다(compression: [testspec.md §13.12](testspec.md)).
 
@@ -729,7 +751,7 @@ class RateInfo:
 | M7 | `mat024_coeff`: Swift/Voce 해석식 값과 테이블 점 일치 | 상대오차 ≤1e-9 |
 | M8 | `mat024_table`: 임의 θ에서 단조성(변수 정의로 보장) | 위반 0 |
 | M9 | (1.1) 호출 순서 `bind → initial_guess → param_space`에서 initial이 경계 안, 순서를 지키면 결정적 | 통과 |
-| M10 | (1.2) `resolved_options()`가 `max_strain`(auto 적용값)·`smoothing_weight`를 포함, `regularization_residuals`: 선형 테이블 → 0 벡터, weight=0 → 빈 배열, 길이 m−1 | 통과 |
+| M10 | (1.2) `resolved_options()`가 `max_strain`(auto 적용값)·`smoothing_weight`를 포함, `regularization_residuals`: 선형 테이블 → 0 벡터, weight=0 → 빈 배열, 길이 m−1. (1.6) 잔차 = √w·(s_{i+1} − s_i)/s_ref, **s_ref = σ_y/ε₁**(ε₁ = 첫 비영 노드 εp, testspec.md §8.3. 1.2–1.5의 σ_y/max_strain 대체): 임의 θ에서 이 식과 상대오차 ≤1e-12. `max_strain_auto` 적용값 = §4.3 표 식(table: max(eps_p_max0 + sigma_y0/E0, 2·first_node_strain), coeff: max(0.2, 1.2·(eps_p_max0 + sigma_y0/E0))) | 통과 |
 | M11 | (1.4) `capabilities().family == "j2_plasticity"`, `to_neutral` 결과 `family == "j2_plasticity"`·`blocks == {}`, `to_card_blocks()` 키 집합 M4와 같음 | 통과 |
 | M12 | (1.4) `flow_eps_*`·`flow_sig_*` 힌트: 있으면 initial이 그 곡선 기반(table: 노드 보간값과 ≤1e-9, coeff: 맞춤 곡선의 힌트 점 RMS 상대오차 ≤ 맞춤 전), 없으면 1.3과 같은 initial(비트 동일), 경계 안 | 통과 |
 
@@ -822,3 +844,5 @@ class RateInfo:
 | 1.3 → 1.4 | 2026-11-30 | (재검토 반영) `Extracted.field_percentile`·`OutputRequest.field_percentile`, `solver.lsdyna.batch_env`, Windows `batch_command` 예 정정, O-범위 갱신 |
 | 1.3 → 1.4 | 2026-11-30 | (검토 반영) 대칭 배율 출처 = 메시 symmetry(stp → 1), `param_targets` `sim:compliance`, R9 compliance, `field_percentile`, O-27 오기 수정, 계약 S18·T18 |
 | 1.4 → 1.5 | 2026-11-30 | 배포 개정(deploy.md §1.9–§1.13: 릴리스 패키지 zip·`update.bat`·`rollback.bat`·`dev_update.bat`). 이 문서는 버전 값만 바뀜 |
+| 1.5 → 1.6 | 2026-11-30 | §4.3 `max_strain_auto` 식을 구현과 일치(table: max(eps_p_max0 + sigma_y0/E0, 2·first_node_strain), 설정 0.2는 상한 아님 / coeff: 1.2배까지 늘림 / 굽힘 값 불변), 1.2 문서 min 식과 1.4 주의 모순 해소 |
+| 1.5 → 1.6 | 2026-11-30 | §4.5 TestSpec 생성 옵션 `test_input`(엔진 주입 키 표), `TestData.meta`의 `x_limit_m`·`sign_flipped` 명시(1.4 구현 동작을 계약에 올림), 계약 M10에 s_ref = σ_y/ε₁(testspec.md §8.3)·auto 식 |

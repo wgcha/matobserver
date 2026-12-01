@@ -1,4 +1,4 @@
-schema_version: 1.5 · 상태: 초안(MINOR 1.5 — 배포 개정, 이 문서 내용 변경 없음) · 2026-11-30
+schema_version: 1.6 · 상태: 초안(MINOR 1.6 — dry-run `VERIFY_PENETRATION` 압축 예외 명시, `max_slope` 기울기 창 규칙 참조) · 2026-11-30
 
 # 레시피 계약 (지그·경계조건)
 
@@ -429,7 +429,7 @@ verification:
 | `VERIFY_TERMINATION` | 정상 종료 | d3hsp/messag `Normal termination`. primary 실패 후 fallback 성공은 PASS + WARN `VERIFY_FALLBACK_USED` | FAIL |
 | `VERIFY_RESPONSE` | 응답 추출 | 모든 `responses`에서 곡선 점 ≥ `recipe_verify.min_points`(20), x 단조 하중 구간 존재, F_peak > 0 | FAIL |
 | `VERIFY_UNITS` | 단위 일관성 | parametric 굽힘: dry-run 초기 기울기 k_sim과 보 이론 k_th = 4·E·b·h³/L³의 비 ∈ [1/`recipe_verify.unit_ratio_tol`, `unit_ratio_tol`](기본 1.5). (1.4) parametric 압축: k_th = E·A₀/h₀(cylinder πD²/4, box W·T), frustum E·π·D_t·D_b/(4h₀) — 같은 비 범위(축대칭 `force_scale` 2π 오선언·대칭 배율 오류 검출). fixed: 비 ∈ [0.1, 10](자릿수 오류 검출) | FAIL |
-| `VERIFY_PENETRATION` | 시편–지그 관통 | d3hsp 초기 관통 보고 최대값 ≤ `recipe_verify.max_initial_penetration_m`(1e-6) 그리고 첫 출력 시점 접촉력 ≤ `recipe_verify.max_initial_force_ratio`(0.01)·F_peak | FAIL |
+| `VERIFY_PENETRATION` | 시편–지그 관통 | d3hsp 초기 관통 보고 최대값 ≤ `recipe_verify.max_initial_penetration_m`(1e-6) 그리고 첫 출력 시점 접촉력 ≤ `recipe_verify.max_initial_force_ratio`(0.01)·F_peak. (1.6 명시) **압축 예외**: 초기 기울기 방법이 `max_slope`인 응답(압축 기본 — 응답 `window.toe_method` > `testspec.compression.toe_method`)은 첫 출력 하중 F₁ 중 탄성 직선 예측을 넘는 분 F₁ − k₀·\|x₁ − x₀\|(0 미만이면 0)만 판정한다(k₀ = 하중 구간의 `max_slope` 기울기, [testspec.md §5.2](testspec.md); x₀·x₁ = 첫·둘째 출력 점 x). 압축은 탄성 기울기가 커서 관통이 없는 정상 덱도 첫 출력 하중이 F_peak의 수 %가 되기 때문. k₀를 못 구하면 F₁ 그대로 | FAIL |
 | `VERIFY_MESH_CONVERGENCE` | 메시 수렴 | `size_factors` 각각 실행, 인접 크기 간 `initial_slope`·`force_at_end` 상대 변화 ≤ `recipe_verify.mesh_convergence_tol`(0.02) | FAIL |
 | `VERIFY_REFERENCE_CURVE` | 기대 곡선(있을 때) | 엔진 공개 함수(`engine.alignment.align_pair` + `engine.objective.curve_error`, [module-boundaries.md §4.6](module-boundaries.md))로 정렬 8단계 후 J(Ω 전체) ≤ `recipe_verify.reference_curve_tol`(0.05) | FAIL |
 | `WARN_MASS_SCALING` | 질량 스케일링 | `*CONTROL_TIMESTEP` DT2MS ≠ 0 또는 `*CONTROL_IMPLICIT_*` 질량 관련 설정 | WARN |
@@ -438,6 +438,8 @@ verification:
 | `WARN_KE_RATIO` | explicit 준정적 | `glstat_ratio` 최대 > `solver.explicit.max_ke_ratio`(0.05) | WARN |
 | `WARN_NO_FALLBACK` | primary=implicit, fallback=none | — | WARN |
 | `WARN_COMPLIANCE_MISSING` | C 미교정 | `compliance` null | WARN |
+
+(1.6) 위 표의 검사에서 초기 기울기 방법이 `max_slope`이면(`VERIFY_UNITS`의 k_sim, `VERIFY_PENETRATION`의 k₀, `VERIFY_MESH_CONVERGENCE`의 `initial_slope`) 정렬과 같은 ①–④·창 폭 규칙([testspec.md §5.2](testspec.md) 「창 폭」, 1.6 잡음 연동 w·대역 0.7)을 그 해석 곡선 자신에 적용한다. 창 폭 상한에 걸리면 경고 코드 없이 check `detail`에 적는다.
 
 ### 7.3 `VerificationReport` (A3 응답 `verification`)
 
@@ -489,3 +491,4 @@ verification:
 | 1.3 → 1.4 | 2026-11-30 | (검토 반영) 정적 검사 `RECIPE_STP_SYMMETRY_INVALID`(stp ⇒ symmetry none, 굽힘 포함), §4.3 STP 행 |
 | 1.3 → 1.4 | 2026-11-30 | 정적 검사 `RECIPE_FRICTION_PARAM_MISSING`·`RECIPE_MODEL_DIMENSION_INVALID`, 기존 코드 판정 범위 확장, `VERIFY_UNITS` 압축식, 가정 R-11·R-12 |
 | 1.4 → 1.5 | 2026-11-30 | 배포 개정(deploy.md §1.9–§1.13: 릴리스 패키지 zip·`update.bat`·`rollback.bat`·`dev_update.bat`). 이 문서는 버전 값만 바뀜 |
+| 1.5 → 1.6 | 2026-11-30 | §7.2 `VERIFY_PENETRATION` 압축 예외(`max_slope` 응답은 첫 출력 하중의 탄성 직선 예측 초과분만 판정 — 1.4 구현의 계약 해석을 계약에 올림), `max_slope` 기울기 검사가 testspec.md §5.2 1.6 창 규칙을 따름 |

@@ -42,7 +42,14 @@ def curve(noise: float, seed: int, plastic: bool = True):
 
 
 def run_one(model: str, noise: float, seed: int, *, root: Path | None = None, cfg=None, params=None):
-    root = Path(root or tempfile.mkdtemp())
+    """`root`가 없으면 임시 폴더를 만들고 실행 후 지운다(TemporaryDirectory — 1.4–1.5의 mkdtemp 누수 수정)."""
+    if root is None:
+        with tempfile.TemporaryDirectory(prefix="mo_g2b_") as td:
+            return _run_one(model, noise, seed, Path(td), cfg=cfg, params=params)
+    return _run_one(model, noise, seed, Path(root), cfg=cfg, params=params)
+
+
+def _run_one(model: str, noise: float, seed: int, root: Path, *, cfg=None, params=None):
     x, F, ep_true = curve(noise, seed, plastic=model != "mat001")
     t = D.make_test("t1", [D.make_run("r", x, F, width=W, thickness=H, span=L)], D.make_manifest(),
                     {"kind": "box", "dimensions": {"total_length": TL}}, store_dir=root)

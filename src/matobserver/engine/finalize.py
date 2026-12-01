@@ -576,6 +576,8 @@ def _test_summary(tc: TestCtx, tparams: Mapping[str, float], tol_b: float, prep:
                    "x_elastic_end": (float(np.mean([a.x_e for a in ats])) if ats else None),
                    "x_toe_fit_hi": (float(np.mean([a.x_toe_fit_hi for a in ats if a.x_toe_fit_hi is not None]))
                                     if any(a.x_toe_fit_hi is not None for a in ats) else None),
+                   "x_toe_window_m": (float(np.mean([a.x_toe_window_m for a in ats if a.x_toe_window_m is not None]))
+                                      if any(a.x_toe_window_m is not None for a in ats) else None),  # (1.6)
                    "x_final": (xfin or None),
                    "cut_by": (max(set(cuts), key=cuts.count) if cuts else None)},
         "identified_params": idp,

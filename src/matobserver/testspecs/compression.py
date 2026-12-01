@@ -30,11 +30,10 @@ from matobserver.core.types import (
     RateInfo,
     ReferencePointRequest,
     ResponseDef,
+    ResponseWindow,
     RunRecord,
     TestData,
 )
-
-from . import _compat as C
 
 ALLOWED = ("cylinder", "frustum", "box", "layered_box", "stp")
 AXISYM_KINDS = ("cylinder", "frustum")
@@ -519,11 +518,11 @@ class CompressionTestSpec:
                     ext = {**ext, **alts["strain_platen"]}
                 axis = "strain"
             w = dict(r.get("window") or {})
-            curves.append(C.response_def(
+            curves.append(ResponseDef(
                 response_key=str(r.get("response_key", "force_disp")), kind="curve",
                 test_channel=str(r.get("test_channel", "force")), axis=axis,
                 extractor={k: _extractor(v) for k, v in ext.items()}, weight=float(r.get("weight", 1.0)),
-                window=C.response_window(x_min=_fnum(w.get("x_min")), x_max=_fnum(w.get("x_max")),
+                window=ResponseWindow(x_min=_fnum(w.get("x_min")), x_max=_fnum(w.get("x_max")),
                                          split=w.get("split", "auto"), region_weights=w.get("region_weights"),
                                          toe_method=w.get("toe_method") or self.toe_method)))
         if not curves:
@@ -539,12 +538,12 @@ class CompressionTestSpec:
             elif x_quantity == "strain" and sym not in ("eighth",):
                 xs = {"name": "nodout_rel_disp", "node": {"ref": "platen_top_ref"},
                       "ref_nodes": [{"ref": "platen_bottom_ref"}], "component": comp, "sign": -1}
-            curves.append(C.response_def(
+            curves.append(ResponseDef(
                 response_key="force_disp", kind="curve", test_channel="force",
                 axis="strain" if x_quantity == "strain" else "displacement",
                 extractor={"y": _extractor({"name": "rcforc_resultant", "contact_id": 1, "component": comp, "sign": -1,
                                             "scale": "symmetry"}), "x": _extractor(xs)},
-                weight=1.0, window=C.response_window(x_min=None, x_max=None, split="auto", region_weights=None,
+                weight=1.0, window=ResponseWindow(x_min=None, x_max=None, split="auto", region_weights=None,
                                                      toe_method=self.toe_method)))
         out: list[ResponseDef] = list(curves)
         if self._barrel_active():
@@ -554,10 +553,10 @@ class CompressionTestSpec:
                        {"name": "nodout_radial_max", "node_set": {"ref": "outer_surface"}, "axis": "y"})
             d0s = [v for v in self._diam0.values()]
             d0 = float(np.mean(d0s)) if d0s else _fnum(request_dims(self.test_input.get("geometry")).get("diameter"))
-            out.append(C.response_def(
+            out.append(ResponseDef(
                 response_key="barrel_diameter", kind="scalar", test_channel="barrel_diameter", axis=None,
                 extractor={"value": _extractor(val), "x": fx}, weight=self.barrel_weight,
-                window=C.response_window(x_min=None, x_max=None, split="none", region_weights=None, toe_method=None),
+                window=ResponseWindow(x_min=None, x_max=None, split="none", region_weights=None, toe_method=None),
                 evaluate_at="final_x", scalar_baseline=d0))
         return tuple(out)
 
@@ -569,26 +568,26 @@ class CompressionTestSpec:
         axisym = self._axisym(manifest) if manifest else self._kind(ti) in AXISYM_KINDS
         out = []
         if axisym:
-            out.append(C.ref_point("top_center", {"x": 0.0, "y": "max"}))
-            out.append(C.ref_point("outer_surface", {"x": "max"}, kind="node_set"))
+            out.append(ReferencePointRequest("top_center", {"x": 0.0, "y": "max"}))
+            out.append(ReferencePointRequest("outer_surface", {"x": "max"}, kind="node_set"))
         else:
-            out.append(C.ref_point("top_center", {"x": 0.0, "y": 0.0, "z": "max"}))
+            out.append(ReferencePointRequest("top_center", {"x": 0.0, "y": 0.0, "z": "max"}))
         ext = ti.get("extensometer")
         lg = _fnum((ext or {}).get("gauge_length"))
         if lg:
             h0 = request_dims(ti.get("geometry")).get("height")
             if axisym:
                 if h0:
-                    out.append(C.ref_point("gauge_top", {"x": "max", "y": h0 / 2 + lg / 2}))
-                    out.append(C.ref_point("gauge_bottom", {"x": "max", "y": h0 / 2 - lg / 2}))
+                    out.append(ReferencePointRequest("gauge_top", {"x": "max", "y": h0 / 2 + lg / 2}))
+                    out.append(ReferencePointRequest("gauge_bottom", {"x": "max", "y": h0 / 2 - lg / 2}))
             else:
                 w = request_dims(ti.get("geometry")).get("width")
                 xw = w / 2 if w else "max"
                 if sym == "eighth":
-                    out.append(C.ref_point("gauge_top", {"x": xw, "y": 0.0, "z": lg / 2}))
+                    out.append(ReferencePointRequest("gauge_top", {"x": xw, "y": 0.0, "z": lg / 2}))
                 elif h0:
-                    out.append(C.ref_point("gauge_top", {"x": xw, "y": 0.0, "z": h0 / 2 + lg / 2}))
-                    out.append(C.ref_point("gauge_bottom", {"x": xw, "y": 0.0, "z": h0 / 2 - lg / 2}))
+                    out.append(ReferencePointRequest("gauge_top", {"x": xw, "y": 0.0, "z": h0 / 2 + lg / 2}))
+                    out.append(ReferencePointRequest("gauge_bottom", {"x": xw, "y": 0.0, "z": h0 / 2 - lg / 2}))
         return tuple(out)
 
     # ------------------------------------------------------------------ 초기값 (§13.10)
