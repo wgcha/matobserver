@@ -552,8 +552,8 @@ KNOWN_EXECUTABLES = KNOWN_LAUNCHERS | frozenset("""mpirun.exe smpd smpd.exe srun
     lsdyna_mpp_dp lsdyna_mpp_sp.exe lsdyna_mpp_dp.exe lsdyna_smp_sp lsdyna_smp_dp lsdyna_smp_sp.exe lsdyna_smp_dp.exe
     l2a l2a.exe""".split())
 #: 배치 인자 토큰 가운데 숫자로 보는 꼴: 숫자·구분자뿐(`4`, `-4`, `x2`), 단위 붙은 숫자(`900m`, `2000mb`), 점 버전(`R16.1.0`,
-#: `3.12`), LS-DYNA 주 버전(`R16`). 그 밖의 버전 꼴 이름(`r750`, `v241`, `zbox8`)은 넣는다
-_ARG_NUMBER = re.compile(r"[xX]?[\d.\-]+|\d+(?:\.\d+)?[kKmMgGtT]?[bBwW]?|[vVrR]?\d+(?:[._]\d+)+|[rR]\d{1,2}")
+#: `3.12`), LS-DYNA 주 버전(`R16` — R0–R19). 그 밖의 버전 꼴 이름(`r750`, `r75`, `v241`, `zbox8`)은 넣는다
+_ARG_NUMBER = re.compile(r"[xX]?[\d.\-]+|\d+(?:\.\d+)?[kKmMgGtT]?[bBwW]?|[vVrR]?\d+(?:[._]\d+)+|[rR]1?\d")
 
 
 def _common_word(s: str) -> bool:

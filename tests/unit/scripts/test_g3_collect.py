@@ -1429,6 +1429,7 @@ def test_collect_sensitive_batch_args_env_values_and_unc_servers():
     # 숫자·단위 붙은 숫자·점 버전·LS-DYNA 주 버전, 옵션 플래그, 키=값의 키, 알려진 실행 파일, 자리표시는 넣지 않는다
     assert not vals & {"2", "4", "8", "900m", "-8", "r16", "r16.1.0", "-hosts", "hosts", "-np", "np", "machinefile",
                        "mpiexec", "lsdyna_mpp_dp.exe", "memory", "ncpu", "jobid", "{main}", "{ncpu}", "host"}
+    assert g._arg_tokens("-n 2 r75 R16 r19 R20 2000mb 3.12 cmd") == ["r75", "R20"]  # LS-DYNA 주 버전 꼴은 R0–R19 만
     assert g._unc_hosts(r"x \\?\UNC\r790\s\a.k and //r791/s and https://r792/api") == ["r790", "r791", "r792"]
     assert g._pieces(r"\\r770\share\x.k")[0] == "r770"  # UNC 서버 마디는 호스트 자리 — 버전 꼴 필터를 건너뛴다
 
