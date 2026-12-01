@@ -1,4 +1,4 @@
-schema_version: 1.6 · 상태: 초안(MINOR 1.6 — 계약 버전 값만, 배포 절차 변경 없음) · 2026-11-30
+schema_version: 1.7 · 상태: 초안(MINOR 1.7 — 계약 버전 값·패키지 0.7.0, 배포 절차 변경 없음) · 2026-12-01
 
 # 배포·운영 계약 (Windows)
 
@@ -253,7 +253,7 @@ PID 파일: `runtime.pid_dir`(기본 `<paths.data_dir>/run`)의 `server.pid`, `w
 항목별 상태 `OK` \| `WARN` \| `FAIL` \| `SKIP` \| `INFO`. 사람용 표(ID, 항목, 상태, 상세) + `--json`:
 
 ```json
-{"version": "0.6.0", "contract_schema_version": "1.6", "config_path": "C:\\...\\matobserver.yaml",
+{"version": "0.7.0", "contract_schema_version": "1.7", "config_path": "C:\\...\\matobserver.yaml",
  "summary": {"ok": 10, "warn": 1, "fail": 0, "skip": 1},
  "checks": [{"id": "D03", "name": "lsdyna_version", "status": "WARN", "detail": "버전 문자열 미확인", "data": {}}]}
 ```
@@ -296,7 +296,7 @@ API 토큰을 만든다. `--name <이름>`(기본 service, `--admin`이면 admin
 | 항목 | 규칙 |
 | --- | --- |
 | 패키지 버전 | SemVer `X.Y.Z` (`matobserver.__version__`, `pyproject.toml`) |
-| 계약 버전 | `matobserver.CONTRACT_SCHEMA_VERSION = "1.6"` (이 문서 묶음의 schema_version; 1.3 → 1.4는 2차 압축 개정, 1.4 → 1.5는 배포 개정, 1.5 → 1.6은 압축 정렬·정칙화 개정이며 모두 패키지 MINOR 상승 대상 — 예: 0.4.x → 0.5.0, 0.5.x → **0.6.0**). `/v1/health`의 `schema_version`, `matobserver --version`, 결과 `schema_version`이 이 값 |
+| 계약 버전 | `matobserver.CONTRACT_SCHEMA_VERSION = "1.7"` (이 문서 묶음의 schema_version; 1.3 → 1.4는 2차 압축 개정, 1.4 → 1.5는 배포 개정, 1.5 → 1.6은 압축 정렬·정칙화 개정, 1.6 → 1.7은 실솔버·실데이터 대비 개정이며 모두 패키지 MINOR 상승 대상 — 예: 0.4.x → 0.5.0, 0.5.x → 0.6.0, 0.6.x → **0.7.0**). `/v1/health`의 `schema_version`, `matobserver --version`, 결과 `schema_version`이 이 값 |
 | 관계 | 계약 MINOR 상승 → 패키지 MINOR 이상 상승. 계약 MAJOR 상승 → 패키지 MAJOR 상승. 패키지 PATCH는 계약을 바꾸지 않는다. 0.x 동안에도 이 규칙을 따른다 |
 | 표기 | 릴리스 노트 머리에 「contract schema_version X.Y」 명시(릴리스 워크플로가 `CONTRACT_SCHEMA_VERSION`에서 읽음) |
 
@@ -353,3 +353,4 @@ API 토큰을 만든다. `--name <이름>`(기본 service, `--admin`이면 admin
 | 1.3 → 1.4 | 2026-11-30 | 계약 버전 값 1.4(§3.1, doctor 예시), 배포 절차 변경 없음. 업데이트 시 새 설정 키(module-boundaries.md §6 「(1.4)」)는 기본값으로 채워진다(설정 파일 수정 불필요) |
 | 1.4 → 1.5 | 2026-11-30 | 배포 개정(사용자 결정: 배치 파일 더블클릭 업데이트). 릴리스 패키지 `matobserver_package.zip`(본체 + Windows x64 의존성 wheel 번들 cp311–cp313 + 스크립트 + `SHA256SUMS`, §1.9), 번들에서 `--no-index` 설치(§1.3), 폴더 구조 `app`·`app_prev`·의존성 해시 기반 venv 재사용·백업(§1.10), `-Update` 재정의(같은 버전 「이미 최신」, 백업, 자동 롤백, §1.4), 매개변수 `-Package`·`-Reinstall`·`-Rollback`(§1.2), `update.bat`(§1.11)·`rollback.bat`(§1.12)·`dev_update.bat`(§1.13, 사내 실측 반영: `.venv` 자동 생성·`activate.bat` 미사용·ASCII 출력), 종료 코드 24·25(§1.7), 릴리스 자산(§3.2), 완료 기준 B-19 확장·B-34·B-35(§4). 설정 키 변경 없음. 계약 버전 값 1.5. 보완(같은 날): `matobserver token new`(§2.5), `dev_update.bat` 4단계에서 토큰이 없으면 자동 생성(§1.13, 사내 실측 doctor D01 FAIL 대응) |
 | 1.5 → 1.6 | 2026-11-30 | 계약 버전 값 1.6, 패키지 0.6.0(§3.1 규칙: 계약 MINOR → 패키지 MINOR), doctor 예시 값. 배포 절차 변경 없음. 업데이트 시 새 설정 키 `alignment.max_slope_slope_tol`은 기본값으로 채워지고, 설정 파일에 `alignment.max_slope_band`를 적어 둔 설치는 그 값이 유지된다(기본값 0.7 변경은 키를 적지 않은 설치에만 적용) |
+| 1.6 → 1.7 | 2026-12-01 | 계약 버전 값 1.7, 패키지 0.7.0(§3.1 규칙), doctor·스모크 스크립트의 기대값. 배포 절차 변경 없음. 업데이트 시 새 설정 키(module-boundaries.md §6 「(1.7)」)는 기본값으로 채워진다. **주의**: 1.7 기본값은 1.6과 다른 수치 규칙을 켠다(`alignment.output_rule = region`, `engine.selection_objective = residual_sq`, `lsq` `fd_step_min_phys_rel = 0.01`) — 1.6 결과를 재현하려면 설정 파일에 1.6 값(`grid_min`, `j_plus_reg`, 0)을 명시한다. `solver.lsdyna.license_wait_patterns`는 G3에서 문구를 확인한 뒤 사내 PC 설정 파일에 채운다 |

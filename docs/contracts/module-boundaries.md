@@ -1,4 +1,4 @@
-schema_version: 1.6 · 상태: 초안(MINOR 1.6 — 압축 정렬·정칙화 개정: 완료 기준 O-39·O-40, O-33 재설정, S-15 리더 명시, 설정 키) · 2026-11-30
+schema_version: 1.7 · 상태: 초안(MINOR 1.7 — 실솔버·실데이터 대비: 완료 기준 O-41–O-48·S-22·B-36–B-39, 설정 키, G3-15·G3-16, §10 1.7 신규 항목 소유표) · 2026-12-01
 
 # 모듈 경계·구현 소유 계약
 
@@ -7,6 +7,8 @@ schema_version: 1.6 · 상태: 초안(MINOR 1.6 — 압축 정렬·정칙화 개
 (1.4) 2차 압축: 파일 소유 추가(§1), 2D 축대칭 `.k` 규격 활성(§2), 경계 데이터 추가(§4), 완료 기준 M-10–M-15·S-13–S-21·O-22–O-38·B-21–B-33(§5), 설정 키(§6), G3 확인 항목(§8.1), 1.4 신규 항목 소유표(§9).
 
 (1.6) 압축 Verifier 판정(decisions 2026-11-30) 반영: 완료 기준 O-39(정렬 1단계 순서·`max_slope` 창)·O-40(정칙화 s_ref·굽힘 재판정), O-33을 「수치 변경, 재판정」으로, G2-압축 기본 설정 판정(§5.3 주), S-15 공용 접촉 ID 리더, 설정 키(§6), B-10, G3-8 갱신.
+
+(1.7) 설계 검토(decisions 2026-12-01)와 사용자 결정 반영: 완료 기준 O-41(`max_slope` 직선성 가드)·O-42(잡음 비 R)·O-43(출력 간격)·O-44(연속 실패 차단·종료 사유)·O-45(모드 B plastic 2구간, O-28 xfail 해제)·O-46(joint 예산 하한)·O-47(`lsq` 1.1.0)·O-48(G2 전 항목 1.7 재판정, O-23 구성 E 기준 제안), S-22(라이선스 대기 분류), B-36–B-39, 설정 키(§6), B-11, G3-8 갱신·G3-15·G3-16(§8.1), 1.7 신규 항목 소유표(§10). 파일 소유(§1)·경계 데이터(§4)는 바뀌지 않는다(새 타입 필드는 plugins.md).
 
 ## 1. 패키지 레이아웃과 파일 소유
 
@@ -282,6 +284,7 @@ def verify_recipe(recipe: ResolvedRecipe, services: EngineServices, strict: bool
 | S-19 | (1.4) 축대칭 케이스에 `RunOverrides`(explicit 검사)가 들어오면 `IncompatibleOverride`(엔진은 사전에 skip하므로 방어 경로) | 통과 |
 | S-21 | (1.4) 계약 S18: 대칭 배율 출처 = 메시 symmetry(1.3 굽힘 quarter 레시피 + stp 픽스처에서 배율 1), `field_percentile` 추출(3D·축대칭 d3plot 픽스처) | 통과 |
 | S-20 | (1.4) 대칭·2D 압축 샘플의 μ 체크 해석(μ = 0, 0.3)이 같은 덱에서 `fric`만 다름(덱 텍스트 diff = `mo_params.k`의 fric 한 줄) | 통과 |
+| S-22 | (1.7) 계약 S19(`lsdyna`): 라이선스 대기 분류 — 가짜 배치 스크립트 픽스처로 「대기 문구 + 출력 0건 + 시간 초과」→ 재시도·누적 초과 `LICENSE_TIMEOUT`, 패턴 없음 또는 출력 있음 → `TIMEOUT`. `RunStatus.termination_message`에 분류 근거. `solver.lsdyna.license_wait_patterns` 기본 `[]`에서 1.6과 같은 판정 | 통과 |
 
 ### 5.3 Impl-Optim
 
@@ -314,7 +317,7 @@ def verify_recipe(recipe: ResolvedRecipe, services: EngineServices, strict: bool
 | O-25 | (1.4) **G2-압축 μ 식별, 배럴링 없음(μ–경화 상관 진단)**: O-24에서 배럴링만 뺌 | 시드마다 (a) 테이블 O-23 노이즈 기준 + \|Δμ\| ≤0.04 를 만족하거나, (b) 결과에 `FRICTION_HARDENING_CORRELATION`과 권고 `add_barrel_diameter`가 있어야 한다. 테이블 최대 오차 > 5%인데 (b)가 없는 시드가 하나라도 있으면 실패(「조용히 틀린 결과」 금지). 시드별 \|corr(μ, ·)\|·VIF_μ·R²_μ 기록 |
 | O-26 | (1.4) μ 민감도 체크 판정 — 픽스처·기대값은 [testspec.md §8.4](testspec.md) 「검증 픽스처」(E 70 GPa 고정, Swift 500 MPa·0.01·0.2 참값 initial, D₀ 10 mm, μ_true 0.1): (i) h₀/D₀ = 3.0·상한 0.01 → d_t ≈ 0.0128, 잡음 0% `identify`(τ = 0.005) / 잡음 0.5% 시드 1 `fixed_insensitive`(ν ≈ 0.0056, τ ≈ 0.017); (ii) h₀/D₀ = 0.5·상한 0.4 → d_t ≈ 0.19, 두 잡음 모두 `identify`. 엔진 d_t를 엔진이 보고한 Ω2 격자 위 대리모델 직접 계산과 대조, ν_t 식, 예산 2평가 포함·history `stage=friction_check`·예약 규칙, 생략 사유 3종 | d_t 상대오차 ≤1e-9(같은 격자), 기준값 대비 ±15%, 판정·예산·생략 코드 일치 |
 | O-27 | (1.4) **G2 다중 시험(굽힘 + 압축, 같은 재료 슬롯)**: `surrogate_compression` 단일 솔버, 굽힘 box + 압축 원기둥(배럴링 있음, μ identify) | 노이즈 0%: E ≤1%, 테이블(합집합 유효 범위) ≤3%. 노이즈 0.5%: E 중앙값 ≤0.5%·최대 ≤1.5%, 테이블 중앙값 ≤3%·최대 ≤5%, μ는 O-24 기준, J/J(참값) ≤1.2 전 시드 |
-| O-28 | (1.4) 모드 B 탄소성: 2슬롯 layered_box — 굽힘(stack z) + 압축(stack z, 직렬) 동시 피팅. 단일 시험 2소성 슬롯 → `IDENTIFIABILITY_UNDERDETERMINED`, 3소성 슬롯 → `MODE_B_PLASTIC_SLOTS_EXCEEDED` | 노이즈 0%: 슬롯별 E ≤2%, 테이블 ≤5%(슬롯 유효 범위). 판정 코드 일치 |
+| O-28 | (1.4) 모드 B 탄소성: 2슬롯 layered_box — 굽힘(stack z) + 압축(stack z, 직렬) 동시 피팅. 단일 시험 2소성 슬롯 → `IDENTIFIABILITY_UNDERDETERMINED`, 3소성 슬롯 → `MODE_B_PLASTIC_SLOTS_EXCEEDED`. (1.6) R4 뒤 테이블 a 9.0%·b 24%로 strict xfail(별도 과제, decisions 2026-12-01). **(1.7) plastic 2구간(testspec.md §8.7)으로 xfail 해제 — 기준 완화 없음, O-45** | 노이즈 0%: 슬롯별 E ≤2%, 테이블 ≤5%(슬롯 유효 범위). 판정 코드 일치 |
 | O-29 | (1.4) 정렬 `toe_method = max_slope`(testspec.md §5.2): F_peak = 5·F_y 합성 압축 곡선(토우 포함)에서 k₀ 상대오차 ≤1e-3(`force_window`는 같은 곡선에서 실패함을 함께 기록), 맞춤 점 부족 → `CURVE_NO_ELASTIC_REGION`, 기본값 `force_window`일 때 1.3 결과와 비트 동일((1.6) C 없는 곡선 기준 — C가 있으면 1단계 순서 변경으로 달라짐, O-39) | 통과 |
 | O-30 | (1.4) 스칼라 응답: `scalar_baseline` 분모·하한, `evaluate_at = final_x` 보간·미도달 페널티, 값 없는 run 제외, 잔차 원소 순서 | testspec.md §8 값과 일치 |
 | O-31 | (1.4) μ 공유(`share_with`, R10): θ에 변수 1개, 두 시험 `fric` 같은 값, 결과 `friction.share_with`; 압축 공칭 변형률 상한 절단(`COMPRESSION_STRAIN_LIMITED`) | 일치 |
@@ -327,12 +330,22 @@ def verify_recipe(recipe: ResolvedRecipe, services: EngineServices, strict: bool
 | O-36 | (1.4) 결과 조립: result.md 1.4 필드(`material_family`, `friction`, `window.x_toe_fit_hi`·`x_final`·`cut_by`, `per_scalar`, `per_stage.friction_check`, 압축 등가화 구성) JSON Schema 검증 | 통과 |
 | O-39 | (1.6) 정렬 개정(testspec.md §5·§5.2·§7): (a) 1단계 순서 — 촘촘한 합성 크로스헤드 곡선(δ_ch = δ_spec + C·F, 하중 잡음 0.5%)에서 C ∈ {2e-8, 2e-7} m/N 모두 곡선이 남고 보정 곡선 하중 편향 ≤0.03%(1.5 순서의 편향은 기록), C 없음이면 1.5와 비트 동일, `COMPLIANCE_NONMONOTONIC` 후 점을 자르지 않음. (b) `max_slope` 창 — σ̂ = 0이면 w = frac·L_s, 잡음 곡선에서 w = w_n 식(≤1e-12), w_n > 0.25·L_s → w 상한·`ALIGN_TOE_WINDOW_CAPPED`, 해석측이 시험측 w를 그대로 씀, `elastic` 단계 해석측 탐색이 시험 Ω1 안으로 한정, verify `max_slope_fit`이 엔진과 같은 (k₀, x_fit_hi), 결과 `window.x_toe_window_m`, 기본 `max_slope_band` 0.7·`max_slope_slope_tol` 0.03. 같은 곡선을 5000점·20000점으로 표본화한 k₀ 차이를 기록. (c) `max_slope` 맞춤 구간(§5.2 ④, R4) — 맞춤 구간이 대역 창 **중심**의 합집합(첫 유효 창에서 시작하면 그 창 시작점)으로 창별 독립 계산과 일치(≤1e-9·L_s), §5.1 x_e > x_fit_hi + w, `window.x_toe_fit_hi`·verify x_fit_hi = 새 x_fit_hi(+w 없음), `elastic` 단계 비교 라벨 = Ω1 중 x ≤ x_fit_hi − x₀(해석 실패 평가도 같은 라벨, 점 < `elastic_min_raw_points`면 Ω1 전체, `plastic`·`joint`·`force_window`는 Ω1 전체) | 일치 |
 | O-40 | (1.6) 정칙화 s_ref = σ_y/ε₁(testspec.md §8.3): 계약 M10(1.6). 굽힘 G2 재판정 — O-4·O-5(13시드, 기준 불변)를 1.6 구현으로 다시 판정(참고: 개정 시 측정 `mat024_table` 테이블 노드 오차 중앙/최대 2.18/4.42%). G2-압축 O-22–O-28도 1.6 **기본 설정**으로 재판정(아래 주) | 통과 |
+| O-41 | (1.7) **`max_slope` 직선성 가드**(testspec.md §5.2 「맞춤 구간 직선성 검사와 탐색 영역 축소」). 픽스처 `tests/fixtures/optim/cmp_g2_lttb.py`(재료 polymer·metal × 공칭 0.1·0.4 × 곡선 uniform·lttb·raw, 잡음 0.5%, 정렬 시드 1–5·식별 시드 1–13). (a) **폴리머 불변**: G2-압축 폴리머 픽스처 곡선(O-22–O-27 구성, 5000·2000점, 시드 1–13)과 polymer uniform·raw에서 축소 0회, (k₀, x₀, w, x_fit_hi)가 1.6 구현과 비트 동일. (b) **금속형 검출**: metal·공칭 0.4 세 경로 전 시드에서 `ALIGN_TOE_SEARCH_REDUCED`(조용히 틀린 k₀ 없음 — 창 폭이 항복 변위를 넘는데 경고·이슈가 없는 시드 0). (c) **금속형 정상화 수치**: 무잡음 같은 규칙 k₀ 대비 편차 — raw 중앙값 ≤0.5%·최대 ≤1.5%, lttb(§5.4 보정 포함) 같은 기준, uniform 5000점은 최대 ≤3%(기록: 개정 시 측정 −0.9%/2.0%), 원점 \|x₀\| ≤ 0.05·x_y 전 경로. (d) 미해소 분기: 축소 반복 상한 0·점 부족 합성 곡선에서 `ALIGN_TOE_FIT_NONLINEAR`와 마지막 성공 맞춤 유지. (e) 해석측 한정: 시험측 축소 run에서 해석 탐색이 x ≤ x_srch + max(x₀,exp, 0)로 한정되고 결과 `window.x_toe_search_hi`·`toe_search_reductions` 기록. (f) 전체 식별(O-23 구성 `mat024_table`, metal 공칭 0.4 raw, 13시드): 테이블 노드 오차 중앙값 ≤3%·최대 ≤5%, J/J(참값) ≤1.2 전 시드(개정 시 측정 1.57/2.32%, ≤1.054). E는 기록만(0.46/1.43%) — 금속형 E는 판정 기준 밖(testspec.md T-18). (g) O-26 (ii)(금속형 공칭 0.4, 잡음 0.5%)의 d_t·판정이 기존 기준(±15%, `identify`) 안. (h) verify `max_slope_fit`이 엔진과 같은 (k₀, x_fit_hi, 축소 횟수). `test_g2_compression_metal_lttb.py`의 strict xfail은 위 기준에 맞춰 해제하거나(통과 항목) 사유를 「범위 밖, 경고 있음」으로 바꾼다(metal uniform 5000점의 O-22 준용 k₀·E 기준) | 일치·통과 |
+| O-42 | (1.7) **잡음 백색성 비 R**(testspec.md §5.4): (a) σ̂_b·R 식(합성 백색 잡음에서 R = 1 ± 0.25, 블록 수 < `noise_min_blocks`·σ̂ = 0이면 R 없음). (b) 균일·원시 곡선(G2 픽스처 전 구성, 시드 1–13)에서 R < 1.5 → σ̂·w·ν_t가 1.6과 비트 동일, 경고 없음. (c) LTTB 2만 → 5천 점 전 시드 R > 1.5 → `CURVE_NOISE_NOT_WHITE`, 보정 후 탐색 영역 σ̂/σ(가한 값) 중앙값 ∈ [0.8, 1.25](개정 시 측정 0.97), §8.4 ν_t도 같은 보정. (d) polymer·공칭 0.4 lttb: k₀ 편차 중앙값 ≤0.5%·최대 ≤1.5%, 전체 식별 13시드 테이블 중앙값 ≤3%·최대 ≤5%·J/J(참값) ≤1.2(개정 시 측정 \|E\| 0.42/1.37%, 테이블 2.57/4.15%). (e) `curve_source`: 요청 표기·MatNexus `/curve` 경로 표기(점 수 = 상한 → `downsampled`)가 `RunRecord.specimen_meta` → 결과 `runs[].curve_source`로 가고 `downsampled`이면 `CURVE_DOWNSAMPLED_INPUT`, 표기를 바꿔도 수치 결과는 같다. (f) 결과 `window.noise_ratio` | 일치·통과 |
+| O-43 | (1.7) **출력 간격 규칙 `region`**(testspec.md §5 7단계·§5.3): Δx_out = min(Δx_Ω2/k, (x_e − X_l)/n_e) 식(≤1e-12), Ω2 = ∅이면 1.6과 같은 값, 굽힘 G2 픽스처는 1.6과 같은 `mo_dtout`(비트 동일), 압축 폴리머 픽스처 스텝 수 1,711 → 729(계산값 ±1), `output_rule = grid_min`이면 1.6과 비트 동일, `output_max_steps` 적용·`OUTPUT_INTERVAL_CAPPED`, `output_elastic_min_steps` 범위 밖 → 설정 로드 오류, explicit 검사 재계산·dry-run 적용 범위, 결과 `cases[].output_steps` | 일치 |
+| O-44 | (1.7) **연속 실패 차단·종료 사유**(testspec.md §8.8): 가짜 어댑터로 (a) 곡선 없는 평가 연속 n_f회 → `EngineFailure(CONSECUTIVE_RUNS_FAILED)`, 부분 곡선 평가·성공 평가가 끼면 카운터 0, 단계 경계를 넘어 통산, diagnostics·roundtrip·explicit 평가 제외, n_f = 0이면 끔(무작위 30% 실패 주입 O-9는 그대로 통과). (b) `components["fallback_used"]`가 폴백 평가에 1.0. (c) `per_stage.*.reason_detail`·`optimizer_stats`·`evaluations_failed/penalized/fallback`·`best_objective_sq` 기록, 정체·예산 종료의 `reason_detail` = `reason`. (d) `OPTIMIZER_STOP_DEGRADED` 조건. (e) history `run_detail`·`stage_phase`(경로 가림·240자). (f) 선택 목적 Φ: 단계 최적·정체·joint 채택이 ‖r‖² 기준, `engine.selection_objective = j_plus_reg`면 1.6과 비트 동일 | 일치 |
+| O-45 | (1.7) **모드 B plastic 2구간**(testspec.md §8.7): (a) **O-28 판정**(기준 불변: 슬롯별 E ≤2%, 테이블 ≤5%) — strict xfail을 걷어내고 통과(개정 시 측정 E 0.00/0.00%, 테이블 0.03/0.28%, J 1.4e-4). `max_slope` 창 폭 변형 `alignment.max_slope_window_frac` ∈ {0.019, 0.021, 0.025, 0.03}에서도 기준 충족(1.6은 값에 따라 통과·실패 교대). (b) 적용 조건 네 가지, F 구성(선언·`fixed_value` 제외·비재료 변수 제외), cap₁ = max(1, ⌊0.4·cap_p⌋), 2구간 초기점, 1구간 무효 시 처리, history `stage_phase`, 결과 `phases`. (c) **모드 A 비트 동일**: k_p = 1 잡(O-5·O-23 대표 케이스)은 `two_phase.enabled` true/false 결과가 같다. (d) `two_phase.enabled = false`면 모드 B도 1.6 단일 구간 | 통과·일치 |
+| O-46 | (1.7) **joint 예산 하한**(testspec.md §8.2): joint 예약 = max(설정값 또는 ceil(0.2·N), n_it·(d_j + 1)), d_j 정의(μ 고정 뒤에도 예약 유지), `min_iterations = 0`이면 1.6과 비트 동일, 결과 `per_stage.joint.reserved_evaluations`·`budget_recommended`, N < N_rec → `BUDGET_BELOW_RECOMMENDED`(잡 생성 응답·결과 양쪽, 잡 진행). 참고(개정 시 측정, 설정으로 동치 재현): 굽힘 O-5 `mat024_table` N = 120(예약 24 → 33) 테이블 2.18/4.42% → 2.17/4.42%, O-23 N = 160(32 → 33)·O-24(32 → 36) 수치 불변 | 일치 |
+| O-47 | (1.7) **`lsq` 1.1.0**(plugins.md §4.1): 계약 O10–O13, 레지스트리 `version: "1.1.0"`·`defaults.fd_step_min_phys_rel: 0.01`, 엔진이 `StopSignal.detail`·`diagnostics()`를 기록(메서드 없는 최적화기 `bo`·`random`은 `{}`), `fd_step_min_phys_rel = 0` + 오염 평가 없음이면 1.0.0과 같은 ask 수열 | 통과 |
+| O-48 | (1.7) **G2 재판정(1.7 기본 설정)**: O-4·O-5(굽힘 13시드), O-22–O-28(압축), O-37·O-38을 1.7 구현·기본 설정으로 다시 판정(기준 불변, O-28은 O-45). 수치를 바꾸는 1.7 규칙 = 출력 간격 `region`(압축)·`lsq` 1.1.0 차분 하한(joint 단계 E)·선택 목적 Φ. 참고(개정 시 측정, 규칙 하나씩 따로 적용): 출력 간격 — O-23 `mat024_table` 테이블 1.65/3.39% → 1.33/3.39%, `mat024_coeff` 0.61/0.99% → 0.60/1.05%, J/J(참값) ≤1.034; 선택 목적 Φ — 굽힘 O-5 table 2.18/4.42% → 2.17/4.56%, coeff 1.68/4.60% → 1.68/4.40%, O-23·O-24 불변(joint 채택 뒤집힘 0건). **O-23 구성 E 기준(신설 제안, 사용자 확정 전까지 기록만)**: 잡음 0.5% 13시드 \|E\| 중앙값 ≤0.75%·최대 ≤1.5%(O-22보다 중앙값만 완화 — 공칭 0.4 탄소성에서는 Ω1이 비교 구간의 7%뿐). 근거 측정(폴리머 공칭 0.4, h₀/D₀ = 1): 균일 5000점 0.29/0.97%, 원시 2만 점 0.54/1.21%, LTTB 2만 → 5천 점 1.6 0.64/2.46% → 1.7(§5.4) 0.42/1.37%, μ 식별(O-24) 0.70/1.15%. 확정되면 O-23·O-24에 적용하고 `test_g2_compression_metal_lttb.py`의 준용 기준을 이것으로 바꾼다 | 통과(E 기준은 기록) |
 
 주(G2-압축, 1.6): 판정은 **기본 설정**으로 한다 — 잡 설정으로 `alignment.max_slope_*`·`smoothing_weight`를 바꾸거나 원시 점 수를 늘리지 않고, 곡선은 MatNexus `/curve` 상한(`matnexus.curve_max_points` 5000점)과 같은 점 수로 준다. 1.4–1.5 구현은 비기본 설정(창 0.05·평활 0·원시 20000점)에서만 통과했다(decisions 2026-11-30). 1.6 판정은 testspec.md §5.1·§5.2의 R4 규칙(④ 창 중심 합집합, x_e 하한 x_fit_hi + w, `elastic` 단계 비교 x ≤ x_fit_hi − x₀) 기준이다 — 창 전체 합집합(1.4–1.5 ④)은 꺾임에 걸친 중간 기울기 창 때문에 맞춤 끝이 항복을 ~0.4w 넘어 k₀ −4%(5000점)/−8%(2000점), J/J(참값) 1.3–2.5로 미달했다.
 
 주(G2-압축, 1.4): 곡선 잡음은 아래 1.2 노이즈 모델 그대로. 배럴링 스칼라 잡음 = 가산 정규 N(0, σ_D²), σ_D = 0.005·\|D_true − D₀\|(run마다 독립). 곡선 잡음은 `default_rng(seed)`, 배럴링 잡음은 독립 흐름 `default_rng([seed, 1])`에서 뽑는다 — 같은 rng에서 곡선 잡음 다음에 뽑으면 곡선 점 수에 따라 배럴링 표준정규 값이 바뀌어(5000점 시드 5 z = 3.27) 점 수 민감도 판정을 오염시킨다(사용자 결정 2026-12-01). 압축 픽스처(형상·Swift 참값·μ 참값)는 `tests/fixtures/optim/compression/`에 고정하고 시드 목록은 1.2와 같다. 판정은 Verifier가 독립 실행한다(G2-압축).
 
 주(G2 노이즈, 1.2): 노이즈 모델 = 가산 정규 잡음 F_noisy(x) = F_true(x) + N(0, σ²), σ = 0.005·max\|F_true\| (곡선마다 독립, 원 샘플점마다). 시드 고정 목록 `[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]`(numpy `default_rng(seed)`), 시드는 잡음 생성에만 쓰고 최적화 seed는 잡 기본값. 시드 추가는 허용, 판정은 이 13개 포함 전부.
+
+주(G2, 1.7): 판정은 1.7 **기본 설정**으로 한다(`alignment.output_rule = region`, `engine.selection_objective = residual_sq`, `engine.stages.joint.min_iterations = 3`, `engine.stages.plastic.two_phase.enabled = true`, `lsq` 1.1.0 기본 옵션). 잡음 모델·시드·픽스처는 1.2–1.6 주 그대로. 1.6 규칙(`grid_min`·`j_plus_reg`·`min_iterations 0`·`two_phase.enabled false`·`fd_step_min_phys_rel 0`·`max_slope_search_max_iter 0`·`noise_ratio_max` 무한대)을 설정으로 모두 주면 1.6 결과와 수치가 같아야 한다(회귀 확인용, `config_hash`는 다름). 금속형·LTTB 확장 픽스처(`cmp_g2_lttb`)는 O-41·O-42 전용이며 G2-압축 통과 판정(O-22–O-28)에 넣지 않는다 — 사용자 결정: G4 압축 대상은 폴리머만, 곡선 원천은 원본.
 
 ### 5.4 Impl-Backend
 
@@ -357,7 +370,7 @@ def verify_recipe(recipe: ResolvedRecipe, services: EngineServices, strict: bool
 | B-18 | (1.3) `file:` 비밀값 참조 로드·누락 시 D01 FAIL | 통과 |
 | B-19 | (1.3) install.ps1 Windows CI(windows-latest, Python 3.11): 비대화형 설치(`-NonInteractive -NoSchedule -Wheel <빌드 wheel> -LsDynaBatchScript <더미 .bat>`) → `doctor` 종료 코드 ≤1 → `-Update`(같은 wheel 재설치, 설정·DB 보존 확인) → `-Uninstall`(데이터 보존 확인) 스모크. 종료 코드 11(Python 미달 모사)·14(필수값 누락) 검사. (1.5) 패키지 zip `--no-index` 설치 → `update.bat` → 자동 롤백 → `rollback.bat` 확장(deploy.md §4) | 통과 |
 | B-20 | (1.3) 버전 일관성: `__version__`·`pyproject` 일치, `CONTRACT_SCHEMA_VERSION == "1.3"`, `/v1/health`·`--version` 노출 | 통과 |
-| B-21 | (1.4) 버전 일관성: `CONTRACT_SCHEMA_VERSION == "1.4"`(B-20의 값 갱신), 요청 `schema_version` "1.0"–"1.4" 수용·"1.5" 거절. (1.5) 값 `"1.5"`, "1.0"–"1.5" 수용·"1.6" 거절. (1.6) 값 `"1.6"`, "1.0"–"1.6" 수용·"1.7" 거절, 패키지 0.6.0(deploy.md §3.1) | 통과 |
+| B-21 | (1.4) 버전 일관성: `CONTRACT_SCHEMA_VERSION == "1.4"`(B-20의 값 갱신), 요청 `schema_version` "1.0"–"1.4" 수용·"1.5" 거절. (1.5) 값 `"1.5"`, "1.0"–"1.5" 수용·"1.6" 거절. (1.6) 값 `"1.6"`, "1.0"–"1.6" 수용·"1.7" 거절, 패키지 0.6.0(deploy.md §3.1). (1.7) 값 `"1.7"`, "1.0"–"1.7" 수용·"1.8" 거절, 패키지 0.7.0, 스모크 스크립트 기대값 | 통과 |
 | B-22 | (1.4) API 스키마: `test_type: compression`, `geometry.kind` cylinder·frustum·auto와 활성 필드(`diameter`·`top_diameter`·`bottom_diameter`·`height`, cylinder·frustum의 `dimensions` 금지), `displacement_channel: strain`, `TestInput.friction`·`run_scalars`·`extensometer`·`region_weights`, `FrictionInput.initial`·`share_with`, `InlineRun.scalars`·`specimen_meta` | 요청·응답 스키마 일치 |
 | B-23 | (1.4) 400 코드: api.md §7.4의 1.4 신규 10종 각각 최소 1요청(TestSpec·엔진 preflight가 내는 코드는 가짜 플러그인 대역으로) + `MODE_B_PLASTIC_UNSUPPORTED`가 더 이상 나오지 않음 | 코드 일치 |
 | B-24 | (1.4) 마찰 해석 우선순위(시험별 > 최상위 > TestSpec 기본), 최상위 `identify` + 굽힘 → `FRICTION_IDENTIFY_UNSUPPORTED`(1.3 동작 유지) | 통과 |
@@ -370,6 +383,10 @@ def verify_recipe(recipe: ResolvedRecipe, services: EngineServices, strict: bool
 | B-29 | (1.4) 설정 예시 파일에 §6 1.4 키 전부와 기본값, 환경변수 덮어쓰기 | 통과 |
 | B-30 | (1.4) 레지스트리: `mesh.yaml`·`optim.yaml`의 1.4 항목 로드, 비-J2 family 대역 플러그인 + `j2`만 지원 솔버 → `MATERIAL_FAMILY_UNSUPPORTED` | 통과 |
 | B-31 | (1.4) 검증 순서: `kind: auto` 확정이 ⑤ 직후·⑦ 이전, `SOLVER_MODEL_UNSUPPORTED`는 ⑨ | 통과 |
+| B-36 | (1.7) API 스키마: `InlineRun.curve_source`(`original`·`downsampled`·생략, 그 밖 값 400 `SCHEMA_INVALID`), 채널 점 수 > `api.inline_max_points` → 400 `CURVE_TOO_MANY_POINTS`(context `run_key`·`points`·`limit`), 상한 이하 20만 점 inline run이 잘리지 않고 `RunRecord.channels`에 그대로(길이·값 동일), `curve_source`가 `specimen_meta`에 들어가고 `fetched_hash`는 불변(1.6 픽스처 해시 유지) | 통과 |
+| B-37 | (1.7) MatNexus 클라이언트: `/curve` 응답 점 수 < `matnexus.curve_max_points` → `curve_source = original`, = 상한 → `downsampled`(기록된 응답 픽스처 2건). 1.6 픽스처의 채널·치수·`fetched_hash` 불변 | 통과 |
+| B-38 | (1.7) 상태·이력: 엔진 대역이 `CONSECUTIVE_RUNS_FAILED`를 던지면 잡 `failed`·`error.code` 일치·history 보존, HistoryItem `stage_phase`·`run_detail` 저장·조회(없는 값은 null·`{}`), `engine.preflight`가 낸 `BUDGET_BELOW_RECOMMENDED`가 E3 응답 `warnings`에 실림 | 통과 |
+| B-39 | (1.7) 설정: 예시 파일에 §6 「(1.7)」 키 전부와 기본값·환경변수 덮어쓰기, 범위 밖 값(`alignment.output_elastic_min_steps` < 12, `max_slope_knee_tol` ∉ [0.1, 0.5], `two_phase.first_fraction` ∉ [0.1, 0.9], `output_rule`·`selection_objective` 미정의 값) → 설정 로드 오류, 새 키가 `config_hash` 하위집합에 포함(값을 바꾸면 해시가 바뀜), `api.inline_max_points`·`solver.lsdyna.license_wait_patterns`는 `config_hash` 밖 | 통과 |
 
 ## 6. 설정 파일
 
@@ -383,7 +400,7 @@ def verify_recipe(recipe: ResolvedRecipe, services: EngineServices, strict: bool
 | `logging` | (1.3) `dir`, `max_bytes`(10 MiB), `backups`(5) | deploy.md §1.8 |
 | `doctor` | (1.3) `min_free_bytes`(10 GiB), `command_timeout_s`(10) | deploy.md §2.2 |
 | `jobstore` | `sqlite_path` | |
-| `api` | `host`, `port`, `page_default_limit`, `page_max_limit`, `idempotency_ttl_s`, `max_tests_per_job`, `max_runs_per_test`, `max_slots` | api.md |
+| `api` | `host`, `port`, `page_default_limit`, `page_max_limit`, `idempotency_ttl_s`, `max_tests_per_job`, `max_runs_per_test`, `max_slots`, (1.7) `inline_max_points`(200000) | api.md |
 | `auth` | `service_tokens[]`, `admin_tokens[]` | api.md §2 |
 | `files` | `max_bytes` | api.md §4.1 |
 | `artifacts` | `retention_days` | api.md §6 |
@@ -394,12 +411,12 @@ def verify_recipe(recipe: ResolvedRecipe, services: EngineServices, strict: bool
 | `recipe_verify` | `min_points`, `unit_ratio_tol`, `max_initial_penetration_m`, `max_initial_force_ratio`, `mesh_convergence_tol`, `reference_curve_tol` | recipe.md §7.2 |
 | `cli` | `server_url`, `poll_interval_s` | recipe.md §6 |
 | `solver` | `run_timeout_s`, `kill_grace_s`, `poll_interval_s`, `keep_d3plot`(best\|all\|none), `keep_all_files`, `d3plot_frames`, `implicit.t_end_s`, `explicit.loading_velocity_m_s`, `explicit.max_ke_ratio`, `license_retry.{interval_s,max_wait_s}` | plugins.md §4.2, testspec.md |
-| `solver.lsdyna` | (1.3) `executable`(선택, 버전 정보 읽기용), `version_command`(선택, 실행 없이 버전 출력), `batch_command`(인자 템플릿 리스트, Windows .bat 예 `["cmd", "/c", "{script}", "i={main}"]` — LS-DYNA 인자 문법 `i=`), (1.4) `batch_env`(맵, 값 치환 `{ncpu}` 등, 기본 `{"MO_NCPU": "{ncpu}"}` — 배치 스크립트 자식 프로세스 환경변수, 사내 MPP 배치 대응), `script`, `mode`(smp\|mpp), `ncpu`(기본 4), `precision`, `termination_patterns`, `license_error_patterns`, `version_pattern` | plugins.md §4.2 |
+| `solver.lsdyna` | (1.3) `executable`(선택, 버전 정보 읽기용), `version_command`(선택, 실행 없이 버전 출력), `batch_command`(인자 템플릿 리스트, Windows .bat 예 `["cmd", "/c", "{script}", "i={main}"]` — LS-DYNA 인자 문법 `i=`), (1.4) `batch_env`(맵, 값 치환 `{ncpu}` 등, 기본 `{"MO_NCPU": "{ncpu}"}` — 배치 스크립트 자식 프로세스 환경변수, 사내 MPP 배치 대응), `script`, `mode`(smp\|mpp), `ncpu`(기본 4), `precision`, `termination_patterns`, `license_error_patterns`, `version_pattern`, (1.7) `license_wait_patterns`(`[]` — 정규식 목록, 비면 분류 없음, G3-16) | plugins.md §4.2 |
 | `mesh` | `max_elements`, `min_scaled_jacobian`, `max_aspect_ratio`, `volume_rel_tol_parametric`, `volume_rel_tol_stp`, `gmsh_threads`(1), `jig.rigid_E_pa`(2.1e11), `jig.rigid_poisson`(0.3), `jig.rigid_density_kg_m3`(7850), (1.4) `jig.platen_size_factor`(2.0) | plugins.md §5.4·§4.4.1, 이 문서 §2 |
 | `geometry` | `layer_sum_rel_tol` | api.md §4.4 |
-| `engine` | `default_solver`, `default_plasticity_mode`, `default_seed`, `stages.elastic.optimizer`(lsq), `stages.plastic.optimizer`(lsq, 1.1), `stages.joint.enabled`(true, 1.2), `stages.joint.optimizer`(lsq), `stages.joint.max_evaluations`(null → ceil(0.2·N)), `stages.joint.e_bound_rel`(0.05), (1.0 별칭) `elastic_stage.optimizer`·`plastic_stage.optimizer`, `stagnation.{k,rel_tol}`, `abort_if_initial_all_failed`, (1.4) `stages.friction_check.enabled`(true), `multi_test.rate_ratio_warn`(10.0), `multi_test.temperature_tol_k`(5.0), `multi_test.zero_uncalibrated_compression_elastic`(true) | plugins.md §4.1, testspec.md §8.4·§8.5 |
+| `engine` | `default_solver`, `default_plasticity_mode`, `default_seed`, `stages.elastic.optimizer`(lsq), `stages.plastic.optimizer`(lsq, 1.1), `stages.joint.enabled`(true, 1.2), `stages.joint.optimizer`(lsq), `stages.joint.max_evaluations`(null → ceil(0.2·N)), `stages.joint.e_bound_rel`(0.05), (1.0 별칭) `elastic_stage.optimizer`·`plastic_stage.optimizer`, `stagnation.{k,rel_tol}`, `abort_if_initial_all_failed`, (1.4) `stages.friction_check.enabled`(true), `multi_test.rate_ratio_warn`(10.0), `multi_test.temperature_tol_k`(5.0), `multi_test.zero_uncalibrated_compression_elastic`(true), (1.7) `selection_objective`(`residual_sq`; `j_plus_reg` = 1.6), `stages.joint.min_iterations`(3; 0 = 1.6), `stages.plastic.two_phase.enabled`(true), `stages.plastic.two_phase.min_plastic_slots`(2), `stages.plastic.two_phase.first_fraction`(0.4, 범위 0.1–0.9), `abort_consecutive_failures`(5; 0 = 끔) | plugins.md §4.1, testspec.md §8·§8.2·§8.4·§8.5·§8.7·§8.8 |
 | `budget` | `default_max_evaluations`, `max_evaluations_limit`, `default_max_wall_time_s` | api.md §4.6 |
-| `alignment` | testspec.md §5 표의 키 전부, (1.4) §5.2 `toe_method`(`force_window`), `max_slope_window_frac`(0.02, 범위 0.001–0.05), `max_slope_band`(1.4–1.5: 0.9, **1.6: 0.7**), (1.6) `max_slope_slope_tol`(0.03) | testspec.md §5·§5.2 |
+| `alignment` | testspec.md §5 표의 키 전부, (1.4) §5.2 `toe_method`(`force_window`), `max_slope_window_frac`(0.02, 범위 0.001–0.05), `max_slope_band`(1.4–1.5: 0.9, **1.6: 0.7**), (1.6) `max_slope_slope_tol`(0.03), (1.7) `max_slope_knee_tol`(0.25, 범위 0.1–0.5), `max_slope_search_shrink`(0.5), `max_slope_search_max_iter`(8; 0 = 1.6), `noise_block_points`(8), `noise_min_blocks`(32), `noise_ratio_max`(1.5), `output_rule`(`region`; `grid_min` = 1.6), `output_elastic_min_steps`(12, 범위 12–1000), `output_max_steps`(null) | testspec.md §5·§5.2·§5.3·§5.4 |
 | `objective` | `region_weights`, `shortfall_penalty`, `failed_run_J`, `scalar_floor`, (n차 예약) `similarity`, (1.4) `scalar_baseline_floor_rel`(0.01) | testspec.md §8 |
 | `cases` | `dimension_merge_rel_tol` | testspec.md §9.1 |
 | `identifiability` | `precheck_mode`, `min_points_per_param`, `post_fit`, `fd_step_rel`, `max_extra_evals`, `corr_threshold`, `min_sensitivity`, `max_condition`, (1.4) `friction_corr_threshold`(0.9), `friction_vif_r2_threshold`(0.95) | testspec.md §9 |
@@ -409,6 +426,8 @@ def verify_recipe(recipe: ResolvedRecipe, services: EngineServices, strict: bool
 | `result` | `table_points`, `table_spacing`, `table_first_step`, `extrapolate_to_strain`, `extrapolation_method`, `at_bound_tol` | result.md §2–3 |
 | `uncertainty` | `per_specimen_refit`, `refit_max_evaluations` | result.md §4.4 |
 | `verify` | `roundtrip_enabled`, `roundtrip_tol`, `roundtrip_strain`; `explicit_check.enabled`(false), `explicit_check.elform`(1), `explicit_check.hourglass.ihq`(6), `explicit_check.hourglass.qm`(0.1), `explicit_check.loading_velocity_m_s`(0.5), `explicit_check.max_ke_ratio`(0.05), `explicit_check.max_region_error`(0.05), `explicit_check.max_peak_rel_diff`(0.05), `explicit_check.run_timeout_s`(null) | result.md §4.9·§4.12, testspec.md §8.1 |
+
+(1.7) 최적화기 옵션은 설정 파일이 아니라 레지스트리 `config/plugins.d/optim.yaml`의 `defaults`에 둔다: `lsq` `fd_step_min_phys_rel`(0.01; 0 = 1.0.0 동작), `fd_step_max_unit`(0.25), `fallback_key`(`fallback_used`) — plugins.md §4.1. 레지스트리 기본 옵션은 해석된 요청(`request_hash`)에 들어가 `input_hash`에 반영된다.
 
 `budget.default_max_evaluations`, `budget.max_evaluations_limit`, `default_max_wall_time_s`, `solver.run_timeout_s`는 plan 미결(해석 예산)이라 예시 파일에 자리표시값(`120`, `300`, `172800`, `3600`)과 주석 「미결」을 둔다.
 
@@ -462,6 +481,12 @@ decisions.md·plan.md 확정 사항이 어느 계약에 반영됐는지.
 | (1.4, plan) 배럴링 스칼라 응답, 모드 B 탄소성 2차 해제 | testspec.md §13.6·§8.6, api.md §4.3 |
 | (1.4) 계약 1.4 쟁점 3건: 시험 종류별 치수 출처, 새 test_type 응답 enum 값 MINOR, 미교정 압축 탄성 가중 자동 0·C 식별 옵션(11-30) | api.md §4.5.1·§9·§10 A-8·A-10, testspec.md §8.5·§13.1·§13.5.1, result.md §4.1 |
 | (1.4) 압축 육면체 1/8 대칭(11-30) | testspec.md §13.2, recipe.md §4.2 |
+| (1.7) G4 압축 대상은 폴리머만, 금속형은 가드·경고부터(12-01) | testspec.md §5.2 「맞춤 구간 직선성 검사와 탐색 영역 축소」·T-18, result.md §4.10, 이 문서 §5.3 O-41 |
+| (1.7) 시험 곡선 원천은 MatNexus `/source` 원본, `/curve`는 LTTB(12-01) | api.md §4.5·§4.5.1·A-11(inline 확정, `/source` 형식 확인 필요), testspec.md §5.4, 이 문서 O-42·B-36·B-37 |
+| (1.7) G4 통과 = matobserver API 직접 제출 + 결과 수동 반입(12-01) | api.md §4.5 원본 곡선 제출 규칙·A-11, result.md §7.3(변경 없음) |
+| (1.7) O-28: 모드 B plastic 2구간, MaterialModel이 1구간 고정 변수 선언, 모드 A 비트 동일, 기준 완화 없음(12-01) | testspec.md §8.7, plugins.md §4.3 `plastic_phase1_fixed`, 이 문서 O-45 |
+| (1.7) joint 예산 하한 3·(d+1), 예산 부족 경고(12-01) | testspec.md §8.2, result.md §4.8·§4.10, 이 문서 O-46 |
+| (1.7) 설계 검토 H3·H4·H5·M1(12-01) | testspec.md §5.3·§8·§8.8, plugins.md §4.1(`lsq` 1.1.0)·§4.2, api.md §7.3, 이 문서 O-43·O-44·O-47·S-22 |
 
 ## 8. 가정·미결
 
@@ -480,6 +505,7 @@ decisions.md·plan.md 확정 사항이 어느 계약에 반영됐는지.
 | B-8 | (1.4) `testspec.compression.*`·`engine.stages.friction_check.enabled`·`engine.multi_test.*`·`objective.scalar_baseline_floor_rel` 등 새 키가 `config_hash` 하위집합(result.md §4.11 기존 섹션)에 들어가므로 1.3 잡과 같은 요청도 1.4에서는 `config_hash`·`input_hash`가 달라진다. 「같은 input_hash → 같은 결과」 규칙은 유지(O-33은 해시 제외 수치 비교) (재검토 반영) **수치 변경 1건**: 1.3에서 굽힘 quarter(또는 half) 레시피 + `stp` 형상으로 돈 잡은 반력에 매니페스트 배율(4·2)이 잘못 곱해졌다. 1.4는 배율을 메시 symmetry(stp = none → 1)에서 읽으므로 같은 요청을 다시 돌리면 F·J·E가 달라진다(버그 수정, api.md 변경 이력) | 가정 |
 | B-9 | (1.4) 치수 출처 시험 종류별 기본(굽힘 `specimen`, 압축 `run_effective`) — decisions 2026-11-30, api.md §10 A-10 | 확정 |
 | B-10 | (1.6) 새 키 `alignment.max_slope_slope_tol`과 `alignment.max_slope_band` 기본값 변경(0.9 → 0.7)은 `config_hash` 하위집합(`alignment.*`)에 들어가므로 1.5 잡과 같은 요청도 1.6에서는 `config_hash`·`input_hash`가 달라진다. **수치 변경**: 정렬 1단계 순서(C가 있는 곡선, 굽힘 포함)·`max_slope` 창(압축)·s_ref(`mat024_table`, 굽힘 포함)는 설정 키가 아닌 규칙 변경이라 같은 설정 값이어도 결과가 바뀐다. 「같은 input_hash → 같은 결과」는 위 해시 변화로 유지된다(O-33 재설정, O-40) | 가정 |
+| B-11 | (1.7) 새 키(`alignment.*` 9개, `engine.*` 6개)가 `config_hash` 하위집합에 들어가므로 1.6 잡과 같은 요청도 1.7에서는 `config_hash`·`input_hash`가 달라진다. **수치 변경**: 출력 간격 `region`(압축), `lsq` 1.1.0 차분 하한(레지스트리 기본 옵션 → `request_hash`), 선택 목적 Φ. **수치 불변(측정)**: 폴리머형 압축·굽힘의 정렬 결과(§5.2·§5.4 새 규칙 미발동), 모드 A의 plastic 단계 구조, joint 예산 하한(G2 픽스처에서 joint가 상한 전에 끝남). 「같은 input_hash → 같은 결과」는 해시 변화로 유지(O-48) | 가정 |
 
 ### 8.1 (1.4) G3 확인 항목
 
@@ -494,13 +520,15 @@ decisions.md·plan.md 확정 사항이 어느 계약에 반영됐는지.
 | G3-5 | 2D `*SECTION_SHELL` 두께 칸 | 1.0 mm | 축대칭 정식화에서 쓰이지 않는 값 | S-16: 두께 칸 1.0과 10.0의 결과 동일 | Impl-Solver |
 | G3-6 | 압축 대리모델 마찰·배럴링식 | Siebel형 1 + μ_eff·φ·d/(3h), 배럴 c_b = 0.25, μ_s = 0.5 | 검증용 대리모델(plugins.md §4.2.1) | LS-DYNA 원기둥(μ = 0, 0.1, 0.3)과 F(공칭 0.3)·D_max 경향 비교 — 기록만(판정 아님) | Impl-Optim, Verifier |
 | G3-7 | μ 민감도 체크 임계·체크 값 | τ = max(0.005, 3·ν_t)(곡선 잡음 연동), {0, 0.3} | plan 값. 잡음 수준보다 작은 μ 효과는 J 개선이 잡음에 묻힘(testspec.md §8.4) | O-26 대리모델 픽스처로 규칙 검증 후, LS-DYNA 원기둥 h/D 0.5–2·실시험 곡선에서 ν_t 추정(MatNexus LTTB 축약 영향 포함)과 판정 → μ 고정 시 테이블 오차 대조, 계수 3·하한 0.005 조정 | Impl-Optim, Verifier |
-| G3-8 | 압축 토우 맞춤 | `max_slope`, 창 = 0.02·x_half(0.5·F_peak 도달점), 대역 0.9. (1.6) 창 w = min(max(0.02·L_s, w_n), 0.25·L_s)(잡음·점 간격 연동, τ = 0.03), 대역 0.7 | ASTM D695·ISO 604 「가장 가파른 직선 구간」. (1.6) G2-압축 Verifier 판정: 고정 비율 창의 잡음 선택 편향 | 실험 곡선 3종(금속·플라스틱·취성)에서 k₀ 안정성(창 0.1–5% 범위 민감도), (1.6) τ 0.01–0.1 민감도·`ALIGN_TOE_WINDOW_CAPPED` 발생 빈도 | Impl-Optim |
+| G3-8 | 압축 토우 맞춤 | `max_slope`, 창 = 0.02·x_half(0.5·F_peak 도달점), 대역 0.9. (1.6) 창 w = min(max(0.02·L_s, w_n), 0.25·L_s)(잡음·점 간격 연동, τ = 0.03), 대역 0.7 | ASTM D695·ISO 604 「가장 가파른 직선 구간」. (1.6) G2-압축 Verifier 판정: 고정 비율 창의 잡음 선택 편향 | 실험 곡선 3종(금속·플라스틱·취성)에서 k₀ 안정성(창 0.1–5% 범위 민감도), (1.6) τ 0.01–0.1 민감도·`ALIGN_TOE_WINDOW_CAPPED` 발생 빈도, (1.7) 직선성 지표 ρ 분포(긴 토우가 있는 실곡선에서 ρ < 0.75 오검출 여부)·`ALIGN_TOE_SEARCH_REDUCED` 발생 빈도·잡음 비 R 분포(원본 대 `/curve`) | Impl-Optim |
 | G3-9 | 공칭 변형률 상한 | 0.6 | 마찰 대변형에서 모서리 접힘·implicit 수렴 실패 회피 | 축대칭 μ = 0.3에서 0.6까지 implicit 정상 종료·요소 뒤집힘 없음 | Impl-Solver |
 | G3-10 | 결합·배럴링 가중 | W_t = 1.0, `barrel_weight` 0.5 | 정규화 J의 같은 척도 가정 | G2-압축 O-24·O-27 민감도(0.25·0.5·1.0) 기록 | Impl-Optim |
 | G3-11 | 1/8 대칭(높이 중앙면) | eighth | 상·하 압판 마찰 동일 시 대칭 | S-17: quarter 전 높이 모델과 소성 하중 ≤1% | Impl-Solver |
 | G3-12 | 원뿔대 반각 상한 | 30° | 압판 모서리 접촉·미끄럼 영역 확대 | 반각 30°에서 implicit 정상 종료 | Impl-Solver |
 | G3-14 | LS-DYNA 가상 시험 역식별(판정) | — | 대리모델 G2가 LS-DYNA 경로를 대신하지 못함 | 축대칭 원기둥 h₀/D₀ = 1(Swift 500 MPa·0.01·0.2, E 70 GPa, μ = 0.15)을 `lsdyna`로 돌려 F-δ·배럴링을 가상 시험으로 만들고(잡음 0.5%, 시드 1) 같은 레시피·`lsdyna`로 역식별: E ≤1%, 테이블(유효 범위) 최대 ≤3%, \|Δμ\| ≤0.02, J/J(참값) ≤1.2. **판정 항목**(실패 시 G3 불통과) | Verifier, Impl-Optim |
 | G3-13 | 마찰 모델 | Coulomb 상수(FS = FD = `&fric`, DC = 0) | 윤활 없는 준정적 시험 | 레시피 픽스처 덱 검토(Verifier) | Verifier |
+| G3-15 | (1.7) implicit 스텝 수·평가 시간 | `alignment.output_rule = region`, n_e = 12, `output_max_steps` null | 1.6 규칙은 압축 평가 1회에 1,700–11,000 스텝을 강제(설계 검토 H3). 대리모델은 비용이 0이라 실측 없음 | 축대칭 원기둥 샘플(S-16)과 굽힘 샘플(S-6)에서 `cases[].output_steps`, 실제 implicit 스텝 수(d3hsp), 평가 1회 경과 시간을 기록. `region` 대 `grid_min` F-δ 차(격자 위 최대 상대차 ≤0.5%)·초기 기울기 차 확인. 결과로 n_e·`output_max_steps`·`budget.*` 자리표시값(U-2)을 정한다 | Impl-Solver, Verifier |
+| G3-16 | (1.7) 라이선스 대기 동작 | `solver.lsdyna.license_wait_patterns` = `[]`(분류 없음) | 사내 LS-DYNA가 라이선스 부족 시 오류로 끝나는지 대기열에서 기다리는지 미확인(설계 검토 H5) | 라이선스 없는 상태로 샘플 덱 1회 실행 — 종료 여부·로그 문구(messag·d3hsp·표준 출력 끝 60줄)를 수집 도구로 기록, 대기형이면 문구를 패턴에 등록하고 S-22 픽스처와 대조 | Impl-Solver, Verifier |
 
 ## 9. (1.4) 신규 항목 소유표
 
@@ -539,6 +567,26 @@ decisions.md·plan.md 확정 사항이 어느 계약에 반영됐는지.
 | 설정 키(§6 「(1.4)」 표시 전부) | 설정 | §6 | 정의 문서의 소유자(testspec·engine·alignment·objective·identifiability·material → Impl-Optim, mesh → Impl-Mesh, matnexus → Impl-Backend) | Impl-Backend(`config/matobserver.example.yaml`, B-29) |
 | G3 확인 항목 G3-1–G3-14 | 검증 | §8.1 | 표의 담당 | Verifier(판정 기록) |
 
+## 10. (1.7) 신규 항목 소유표
+
+| 항목 | 종류 | 정의 | 소유(발생) | 통로 |
+| --- | --- | --- | --- | --- |
+| `max_slope` 직선성 검사·탐색 영역 축소, 해석측 한정, `AlignedTest`의 탐색 끝·축소 횟수 | 엔진(`engine/alignment.py`) | testspec.md §5.2 | Impl-Optim | Impl-Solver(`verify/`가 엔진 `max_slope_fit` 호출 — 코드 변경 없음, check `detail`만) |
+| 잡음 백색성 비 R·σ̂ 보정(§5.2 w_n, §8.4 ν_t) | 엔진(`engine/alignment.py`, `engine/friction_check.py`) | testspec.md §5.4 | Impl-Optim | — |
+| 출력 간격 `region`·스텝 상한 | 엔진(`engine/alignment.py` `output_intervals`, `engine/context.py`) / dry-run(`verify/dryrun.py`) | testspec.md §5.3 | Impl-Optim / Impl-Solver(dry-run 상한 적용) | — |
+| 선택 목적 Φ, joint 예산 하한, plastic 2구간, 연속 실패 차단, `reason_detail`·`optimizer_stats` 기록, `components.fallback_used` | 엔진(`engine/run.py`, `engine/evaluate.py`, `engine/finalize.py`) | testspec.md §8·§8.2·§8.7·§8.8 | Impl-Optim | — |
+| `lsq` 1.1.0, `StopSignal.detail` 채움, `diagnostics()` | 플러그인(`optimizers/lsq.py`, `config/plugins.d/optim.yaml`) | plugins.md §4.1 | Impl-Optim | — |
+| `MaterialCapabilities.plastic_phase1_fixed` 값 | 플러그인(`materials/`) | plugins.md §4.3 | Impl-Optim | — |
+| `StopSignal.detail`, `MaterialCapabilities.plastic_phase1_fixed` 필드, 오류·경고 코드 상수 | 공통 타입(`core/types.py`, `core/errors.py`) | plugins.md §4.1·§4.3, api.md §7.3·§7.4, result.md §4.10 | Impl-Backend(`core/` 규칙) | 전원 |
+| 라이선스 대기 분류 | 플러그인 기능(`solvers/lsdyna/`) | plugins.md §4.2, testspec.md §8.8 | Impl-Solver | Impl-Backend(예시 설정 `solver.lsdyna.license_wait_patterns`) |
+| `InlineRun.curve_source`, `api.inline_max_points`, `CURVE_TOO_MANY_POINTS`, history `stage_phase`·`run_detail`, `CONSECUTIVE_RUNS_FAILED` 저장 | API·잡(`api/`, `jobs/`, `validation/`) | api.md §4.5·§4.11·§7.3·§7.4 | Impl-Backend | — |
+| MatNexus `/curve` 경로의 `curve_source` 표기 | 연동(`matnexus/`) | api.md §4.5.1 | Impl-Backend | Impl-Optim(경고·결과 기록) |
+| `CURVE_DOWNSAMPLED_INPUT`, `CURVE_NOISE_NOT_WHITE`, `ALIGN_TOE_SEARCH_REDUCED`, `ALIGN_TOE_FIT_NONLINEAR`, `OUTPUT_INTERVAL_CAPPED`, `BUDGET_BELOW_RECOMMENDED`, `OPTIMIZER_STOP_DEGRADED` | 경고 | result.md §4.10 | Impl-Optim(엔진) | Impl-Backend(`BUDGET_BELOW_RECOMMENDED`를 E3 응답에 실음) |
+| 결과 1.7 필드(`window.*`, `runs[].curve_source`, `cases[].output_steps`, `termination.*`) | 결과 | result.md §4.1·§4.8 | Impl-Optim(조립) | Impl-Backend(저장·스키마) |
+| 설정 키(§6 「(1.7)」) | 설정 | §6 | 정의 문서의 소유자(alignment·engine → Impl-Optim, solver.lsdyna → Impl-Solver, api → Impl-Backend) | Impl-Backend(`core/config.py` 기본값·범위 검사, `config/matobserver.example.yaml`, B-39) |
+| 버전 값 1.7·패키지 0.7.0·스모크 기대값 | 배포 | deploy.md §3.1 | Impl-Backend | — |
+| G3-15·G3-16 | 검증 | §8.1 | 표의 담당 | Verifier |
+
 ## 변경 이력
 
 | 버전 | 날짜 | 변경(추가·기본값 조정만, 기존 필드 의미 불변) |
@@ -559,3 +607,4 @@ decisions.md·plan.md 확정 사항이 어느 계약에 반영됐는지.
 | 1.5 → 1.6 | 2026-11-30 | 압축 Verifier 판정 반영(decisions 2026-11-30): 완료 기준 O-39·O-40, O-33 「1.3 대비 수치 동일」 → 「수치 변경, 재판정」(O-40), O-29 C 없는 곡선 기준 명시, G2-압축 기본 설정 판정 주, S-15 공용 접촉 ID 리더 `deck.kfile.contact_ids`(정적 검사 포함, 38f3eca), 설정 키 `alignment.max_slope_slope_tol`(0.03)·`max_slope_band` 기본 0.7(§6), B-10, B-21 값 1.6, G3-8 갱신 |
 | 1.5 → 1.6 | 2026-12-01 | O-39 (c) `max_slope` R4(testspec.md §5.1·§5.2 ④·`elastic` 단계 비교 구간) 추가, G2-압축 1.6 판정 주에 R4 기준 명시 |
 | 1.5 → 1.6 | 2026-12-01 | G2-압축 잡음 주(1.4): 배럴링 잡음 rng를 곡선 잡음과 독립 흐름 `default_rng([seed, 1])`로 분리(O-24 Δμ 점 수 결합 제거, 기준 ≤4% 불변, 사용자 결정) |
+| 1.6 → 1.7 | 2026-12-01 | 설계 검토·사용자 결정(decisions 2026-12-01) 반영: 완료 기준 O-41–O-48(O-28 xfail 해제는 O-45, O-23 구성 E 기준은 제안·기록), S-22, B-36–B-39, B-21 값 1.7·패키지 0.7.0, G2 1.7 판정 주, 설정 키(§6: `alignment.*` 9개·`engine.*` 6개·`api.inline_max_points`·`solver.lsdyna.license_wait_patterns`, 레지스트리 `lsq` 기본 옵션), 결정 추적(§7), B-11, G3-8 갱신·G3-15·G3-16(§8.1), §10 1.7 신규 항목 소유표 |

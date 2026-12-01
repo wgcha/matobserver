@@ -1,4 +1,4 @@
-schema_version: 1.6 · 상태: 초안(MINOR 1.6 — `window.x_toe_window_m`, 경고 `ALIGN_TOE_WINDOW_CAPPED`) · 2026-11-30
+schema_version: 1.7 · 상태: 초안(MINOR 1.7 — `window` 탐색·잡음 필드, `runs[].curve_source`, `cases[].output_steps`, `termination` 세부 사유·plastic 2구간, 경고 9종) · 2026-12-01
 
 # 결과 스키마 계약
 
@@ -174,6 +174,11 @@ MatNexus `elastic` 블록은 온도별 행을 가질 수 있으나 이 SW는 온
 | `displacement_channel` | `displacement` \| `deflection` \| `strain`(1.4) |
 | `window.x_toe_fit_hi` | `toe_method = max_slope`일 때 맞춤 구간 끝(아니면 null). run이 여럿이면 run 평균 |
 | `window.x_toe_window_m` | (1.6) `toe_method = max_slope`일 때 시험측 창 폭 w [m]([testspec.md §5.2](testspec.md) 「창 폭」, 아니면 null). run이 여럿이면 run 평균 |
+| `window.x_toe_search_hi` | (1.7) `toe_method = max_slope`일 때 시험측 최종 탐색 영역 끝 x_srch [m](원점 이동 후 좌표, [testspec.md §5.2](testspec.md) 「맞춤 구간 직선성 검사와 탐색 영역 축소」). 축소가 없으면 x_half − x₀. 아니면 null. run 평균 |
+| `window.toe_search_reductions` | (1.7) 탐색 영역 축소 횟수(run 최대, 0 = 1.6과 같은 맞춤). `max_slope`가 아니면 null |
+| `window.noise_ratio` | (1.7) 잡음 백색성 비 R([testspec.md §5.4](testspec.md), run 평균, 계산 못 한 run 제외·전부 없으면 null). > `alignment.noise_ratio_max`(1.5)이면 축약 곡선으로 보고 σ̂를 보정했다는 뜻 |
+| `runs[].curve_source` | (1.7) `original` \| `downsampled` \| null(요청·MatNexus 조회 경로가 표기한 값, api.md §4.5·§4.5.1) |
+| `cases[].output_steps` | (1.7) 그 케이스의 해석 출력 스텝 수 = mo_tend/dt_out 반올림([testspec.md §5.3](testspec.md)). implicit 최대 증분이 이 간격이므로 implicit 스텝 수의 하한 |
 | `window.x_final` | 배럴링 응답이 활성일 때 run별 x_final(아니면 null) |
 | `window.cut_by` | X_u를 정한 규칙: `data_end` \| `failure` \| `user_window` \| `max_nominal_strain` |
 | `identified_params.compliance` | (C 식별 옵션) 식별한 C [m/N]([testspec.md §13.5.1](testspec.md)) |
@@ -280,6 +285,18 @@ MatNexus `elastic` 블록은 온도별 행을 가질 수 있으나 이 SW는 온
 
 `{reason, evaluations, evaluations_failed, wall_time_s, per_stage: {elastic: {reason, evaluations, best_eval_index}, plastic: {...}, joint: {..., accepted: bool}}, final_stage, e_by_stage}`. (1.4) `per_stage.friction_check: {evaluations, tests: [test_key...]}`(체크가 없으면 키 없음). (1.2) `final_stage`: `elastic`\|`plastic`\|`joint`. `e_by_stage`: `[{slot, elastic: E₁, plastic: E(=E₁), joint: E₃\|null, rel_change_joint: (E₃−E₁)/E₁}]` (Pa, 1). `reason`: `budget` | `stagnation` | `converged` | `wall_time` (wall_time이면 경고 `WALL_TIME_REACHED`).
 
+(1.7) 단계 항목 추가 필드([testspec.md §8.8](testspec.md)) — `reason` 값 집합은 그대로다:
+
+| 필드 | 정의 |
+| --- | --- |
+| `per_stage.<stage>.reason_detail` | `reason = converged`면 최적화기 `StopSignal.detail`(lsq 1.1.0: `small_steps` \| `radius_collapsed` \| `zero_gradient` \| `all_at_bounds` \| `no_trial_point` \| `zero_objective` \| `no_variables` \| `max_iter`, 확장 가능 문자열), 그 밖에는 `reason`과 같은 값 |
+| `per_stage.<stage>.optimizer_stats` | `Optimizer.diagnostics()` 그대로(없으면 `{}`). lsq 1.1.0: `{iterations, retries, frozen_columns, scalar_fallbacks, rejected_trials, final_radius, degraded}` |
+| `per_stage.<stage>.evaluations_failed`, `evaluations_penalized`, `evaluations_fallback` | 그 단계의 곡선 없는 평가 수, 벌점 평가 수, explicit 폴백을 쓴 평가 수 |
+| `per_stage.<stage>.best_objective_sq` | 단계 최적점의 선택 목적 Φ = ‖r‖²([testspec.md §8](testspec.md)). `J`와 다른 값이다(J는 노름의 합, 보고용) |
+| `per_stage.plastic.phases` | plastic 2구간([testspec.md §8.7](testspec.md))일 때만: `[{index: 1\|2, fixed_params: ["a.eps0", ...], evaluations, reason, reason_detail, best_eval_index}]`. 단일 구간이면 키 없음 |
+| `per_stage.joint.reserved_evaluations` | joint 예약 평가 수(하한 n_it·(d_j + 1) 적용 뒤, [testspec.md §8.2](testspec.md)) |
+| `budget_recommended` | 권장 최소 예산 N_rec(testspec.md §8.2). `evaluations` 상한보다 크면 경고 `BUDGET_BELOW_RECOMMENDED` |
+
 ### 4.9 `roundtrip` — 솔버 중립 테이블 왕복 검사
 
 Verifier 기능을 결과 확정 단계에서 자동 실행: 슬롯별 `card_blocks`로 1요소 단축 덱을 만들어 돌리고 응력–소성변형률이 입력 테이블을 재현하는지 본다.
@@ -316,6 +333,18 @@ Verifier 기능을 결과 확정 단계에서 자동 실행: 슬롯별 `card_blo
 | 코드 | 조건 | 정의 |
 | --- | --- | --- |
 | `ALIGN_TOE_WINDOW_CAPPED` | `max_slope` 잡음 연동 창 폭 w_n이 상한 0.25·L_s를 넘어 w를 상한으로 자름(k₀·원점 신뢰도 낮음). `test_key`·`run_id` 포함 | [testspec.md §5.2](testspec.md) |
+
+(1.7) 추가 경고 코드:
+
+| 코드 | 조건 | 정의 |
+| --- | --- | --- |
+| `ALIGN_TOE_SEARCH_REDUCED` | `max_slope` 맞춤 구간에 꺾임이 있어 탐색 영역을 줄여 다시 맞춤(탄성 구간이 짧은 재료·대변형 — 이 결과의 E는 판정 기준 밖). `test_key`·`run_id`, context `{reductions, search_ratio}` | [testspec.md §5.2](testspec.md) |
+| `ALIGN_TOE_FIT_NONLINEAR` | 축소를 끝까지 해도 맞춤 구간이 직선이 아님(k₀·x₀·탄성 구간 경계 신뢰 불가). `test_key`·`run_id`, context `{rho}` | 같음 |
+| `CURVE_NOISE_NOT_WHITE` | 잡음 백색성 비 R > `alignment.noise_ratio_max`(축약·재표본 곡선 의심, σ̂를 R로 보정). `test_key`·`run_id`, context `{noise_ratio}` | testspec.md §5.4 |
+| `CURVE_DOWNSAMPLED_INPUT` | 입력이 `curve_source = downsampled`(MatNexus `/curve` 상한 점 수 또는 요청 표기). 원본 제출 권고 | testspec.md §5.4, api.md §4.5 |
+| `OUTPUT_INTERVAL_CAPPED` | 해석 출력 스텝 수가 `alignment.output_max_steps`에 걸려 간격을 늘림. `test_key`, context `{steps_requested, steps_applied}` | testspec.md §5.3 |
+| `BUDGET_BELOW_RECOMMENDED` | `max_evaluations` < 권장 최소 N_rec(단계별 3반복). context `{max_evaluations, recommended, d_elastic, d_plastic, d_joint}` | testspec.md §8.2 |
+| `OPTIMIZER_STOP_DEGRADED` | 단계가 `converged`로 끝났지만 오염된 평가(벌점·폴백)로 열 고정·스칼라 전환·시험점 거절이 있었음. context `{stage, reason_detail, frozen_columns, scalar_fallbacks, rejected_trials}` | testspec.md §8.8 |
 
 ### 4.11 `traceability`
 
@@ -516,3 +545,4 @@ LS-DYNA 카드(.k)는 `card_blocks`에서 파생한 2차 산출물이다(artifac
 | 1.3 → 1.4 | 2026-11-30 | 경고 코드 9종(§4.10), `skip_reason: axisymmetric_model`(§4.12), compression ε̇_ref(§4.13), MatNexus v1.352 매핑(§7.1), μ의 ADR 대응(§7.3), S-6 |
 | 1.4 → 1.5 | 2026-11-30 | 배포 개정(deploy.md §1.9–§1.13: 릴리스 패키지 zip·`update.bat`·`rollback.bat`·`dev_update.bat`). 이 문서는 버전 값만 바뀜 |
 | 1.5 → 1.6 | 2026-11-30 | TestSummary `window.x_toe_window_m`(§4.1, `max_slope` 창 폭), `window.x_toe_fit_hi`의 run 평균 명시, 경고 `ALIGN_TOE_WINDOW_CAPPED`(§4.10). 필드 의미 불변. 정렬 1단계 순서·`max_slope` 창·s_ref 개정(testspec.md 1.6)으로 같은 요청의 결과 수치가 바뀔 수 있다(굽힘은 C가 있을 때와 `mat024_table` 정칙화) — 「같은 input_hash → 같은 결과」는 1.6의 `config_hash`가 1.5와 달라 유지된다 |
+| 1.6 → 1.7 | 2026-12-01 | TestSummary `window.x_toe_search_hi`·`toe_search_reductions`·`noise_ratio`, `runs[].curve_source`, `cases[].output_steps`(§4.1), `termination.per_stage.*`의 `reason_detail`·`optimizer_stats`·`evaluations_failed/penalized/fallback`·`best_objective_sq`, `per_stage.plastic.phases`, `per_stage.joint.reserved_evaluations`, `budget_recommended`(§4.8 — `reason` 값 집합 불변), 경고 `ALIGN_TOE_SEARCH_REDUCED`·`ALIGN_TOE_FIT_NONLINEAR`·`CURVE_NOISE_NOT_WHITE`·`CURVE_DOWNSAMPLED_INPUT`·`OUTPUT_INTERVAL_CAPPED`·`BUDGET_BELOW_RECOMMENDED`·`OPTIMIZER_STOP_DEGRADED`(§4.10), `traceability.plugins.optimizer.lsq` 값 `1.1.0`. 필드 의미 불변. 출력 간격·`lsq` 1.1.0·선택 목적 Φ(testspec.md·plugins.md 1.7)로 같은 요청의 결과 수치가 1.6과 달라진다 |

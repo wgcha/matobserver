@@ -1,4 +1,4 @@
-schema_version: 1.6 · 상태: 초안(MINOR 1.6 — 압축 정렬·정칙화 개정: `max_strain_auto` 식 정정, TestSpec `test_input`·`TestData.meta.x_limit_m` 명시, M10 s_ref) · 2026-11-30
+schema_version: 1.7 · 상태: 초안(MINOR 1.7 — `lsq` 1.1.0 강건화·`StopSignal.detail`·`Optimizer.diagnostics()`, `components.fallback_used`, `MaterialCapabilities.plastic_phase1_fixed`, 라이선스 대기 분류, `specimen_meta.curve_source`) · 2026-12-01
 
 # 플러그인 계약
 
@@ -200,6 +200,7 @@ class EvalOutcome:
 class StopSignal:
     stop: bool
     reason: Literal["converged", "exhausted", "none"]
+    detail: str = ""               # (1.7) 최적화기가 정하는 세부 사유(확장 가능 문자열). 엔진은 해석하지 않고 결과에 기록만 한다
 
 @runtime_checkable
 class Optimizer(Protocol):
@@ -215,6 +216,7 @@ class Optimizer(Protocol):
     def best(self) -> tuple[Theta, float] | None: ...
     def state(self) -> dict[str, Any]: ...           # JSON 직렬화 가능
     def restore(self, state: Mapping[str, Any]) -> None: ...
+    # (1.7, 선택) def diagnostics(self) -> Mapping[str, Any]: ...   # JSON 직렬화 가능한 단계 통계. 없으면 엔진은 {}로 본다
 ```
 
 - `space`의 이름은 전역(`slot.param`), 값은 SI 물리량. 정규화(log 포함)는 최적화기 내부 책임.
@@ -227,6 +229,21 @@ class Optimizer(Protocol):
 - (1.2) 정칙화: plastic·joint 단계에서 `EvalOutcome.J` = J(데이터) + J_reg, 잔차 벡터 뒤에 정칙화 잔차를 같은 `residual:` 키 체계로 이어 붙인다([testspec.md §8.3](testspec.md)). `components["J_data"]`, `components["J_reg"]`에 각각 기록.
 - (1.1) 잔차 전달 규약: 엔진은 `tell`의 `EvalOutcome.components`에 잔차 벡터 r을 `"residual:{i:07d}"` 키로 싣는다. r = [testspec.md §9.3](testspec.md)의 √(scale·w_k)·(F_sim − F_exp)/‖F_exp‖_{Ω_k}을 시험·run·응답·구간 순으로 연결한 것(scale = 그 run·응답의 결합 가중, 해석 범위 밖 격자점은 F_sim = 0, w_k = 0 구간은 제외해 단계 안에서 길이 고정). `lsq`는 이 벡터가 있으면 Gauss–Newton/LM, 없으면 J 스칼라 모드. 접두사는 옵션 `residual_prefix`(기본 `"residual:"`)로만 바꿀 수 있다.
 - (1.1) 단계별 기본 최적화기: `engine.stages.elastic.optimizer`(=`lsq`), `engine.stages.plastic.optimizer`(=`lsq`). BO는 옵션(요청 `optimizer: "bo"`). 근거: G2에서 Swift 계수 강상관으로 BO 테이블 오차 3–11%, lsq 1% 이내. 1.0 키 `engine.elastic_stage.optimizer`·`engine.plastic_stage.optimizer`는 호환 별칭으로 읽되 새 키가 우선.
+- (1.7) **`EvalOutcome.components["fallback_used"]`**: 그 평가의 케이스 중 하나라도 `RunStatus.fallback_used`(implicit 실패 뒤 explicit 폴백)이면 엔진이 1.0, 아니면 0.0을 싣는다(키는 항상 있음). 폴백 평가는 하중 속도·적분 방식이 달라 implicit 평가와 같은 야코비안에 섞으면 안 된다(설계 검토 H4 (c)). 최적화기는 무시해도 된다.
+- (1.7) **선택 목적**: 엔진의 단계 최적 선택·정체 판정·joint 채택은 Φ = ‖r‖²(넘긴 잔차 벡터의 제곱합)로 한다([testspec.md §8](testspec.md) 표, `engine.selection_objective`). `EvalOutcome.J`의 뜻(J + J_reg)과 `best()` 계약은 바뀌지 않는다.
+- (1.7) **`StopSignal.detail`·`diagnostics()`**: 엔진은 단계 종료 시 `suggest_stop().detail`과 `diagnostics()`(메서드가 있으면)를 결과 `termination.per_stage.<stage>.reason_detail`·`optimizer_stats`에 그대로 기록한다([testspec.md §8.8](testspec.md), result.md §4.8). `diagnostics()`에 `degraded: true`가 있으면 경고 `OPTIMIZER_STOP_DEGRADED`. 메서드가 없는 1.6 플러그인은 그대로 동작한다(`getattr`로 확인).
+- (1.7) **`lsq` 1.1.0 — 실제 솔버 응답 대비 강건화**(설계 검토 H4, 레지스트리 `version: "1.1.0"`). 매끄러운 대리모델에서는 1.0.0과 같은 경로이되 차분 간격 하한 때문에 수치는 달라진다(G2 재판정, module-boundaries.md O-47·O-48).
+
+| 항목 | 규칙 | 옵션(기본) |
+| --- | --- | --- |
+| 차분 간격 물리 하한 | 변수별 단위 좌표 간격 = max(`fd_step_rel`, 물리 상대 간격 `fd_step_min_phys_rel`에 해당하는 단위 간격), 상한 `fd_step_max_unit`. log 변수는 ln 스텝 = ln(1 + 하한), 선형 변수는 하한·|값|(값이 0이면 하한 없음 → `fd_step_rel`). 범위가 좁은 변수(joint 단계 E ±5% → `fd_step_rel` 1%만으로는 물리 0.1%)의 차분이 솔버 잡음에 묻히지 않게 한다. 0이면 하한 없음(1.0.0 동작) | `fd_step_min_phys_rel`(0.01), `fd_step_max_unit`(0.25) |
+| 오염 평가 | `penalized = True`이거나 `components[fallback_key] > 0`인 평가. 깨끗한 평가와 차분·비교하지 않는다 | `fallback_key`(`"fallback_used"`) |
+| 스텐실 격리(잔차 모드) | 오염된 스텐실 점은 야코비안 열에 쓰지 않는다. 그 변수는 반대 방향으로 1회 재평가하고(범위 밖이면 생략), 그래도 오염이면 그 반복에서 고정(열 0). 쓸 수 있는 열이 하나도 없거나 중심점이 오염이면 그 반복만 스칼라 모드(벌점 포함 J)로 전환 | — |
+| 시험점 | 중심이 깨끗하면 오염된 시험점은 중심을 대체하지 못한다(거절로 처리) | — |
+| `StopSignal.detail` | `small_steps`(상대 개선 < `ftol` 또는 스텝 < `xtol` 2회 연속) \| `radius_collapsed`(신뢰 반경 < `xtol` 또는 감쇠 상한 — 시험점 연속 거절) \| `zero_gradient` \| `all_at_bounds` \| `no_trial_point` \| `zero_objective` \| `no_variables` \| `max_iter`(reason `exhausted`) | — |
+| `diagnostics()` | `{iterations, retries, frozen_columns, scalar_fallbacks, rejected_trials, final_radius, degraded}`. `degraded = true`: 종료 사유가 `radius_collapsed`·`no_trial_point`이고 단계 중 `frozen_columns + scalar_fallbacks + rejected_trials > 0`, 또는 마지막 반복의 야코비안에 고정 열이 있었음 | — |
+| 재현성 | 재평가·전환은 평가 결과에만 의존하므로 같은 seed·같은 응답이면 같은 ask 수열(O4·O5 유지). 재평가도 예산 1회 | — |
+
 - `bo` 기본 옵션 키: `n_initial`(기본 `max(4, 2·d)`), `acquisition`(`ei`), `kernel`(`matern52`), `xi`(0.01). `lsq` 옵션: `fd_step_rel`(0.01), `max_iter`, `ftol`.
 
 ### 4.2 SolverAdapter
@@ -367,6 +384,7 @@ class SolverAdapter(Protocol):
 
 - `materials`는 슬롯 이름 → `NeutralMaterial`. 키워드 작성(*PART, *SECTION, *MAT, *DEFINE_CURVE)은 어댑터 책임. `NeutralMaterial.extensions`에 지원하지 않는 키가 있으면 `IncompatibleMaterial` 예외.
 - `run`: 사내 배치 실행을 `solver.lsdyna.batch_command`(설정, 인자 템플릿 리스트)로 감싸 호출. (1.4) `solver.lsdyna.batch_env`(맵, 기본 `{"MO_NCPU": "{ncpu}"}`): 배치 스크립트 자식 프로세스 환경변수에 더한다(부모 환경 상속 + 덮어쓰기). 값의 `{ncpu}`·`{main}`·`{script}`·`{workdir}`는 `batch_command`와 같은 규칙으로 치환 — 사내 MPP 배치가 코어 수 등을 환경변수로 받는 경우. Windows .bat 예: `batch_command: ["cmd", "/c", "{script}", "i={main}"]`(LS-DYNA 인자 문법 `i=`). 라이선스 오류는 `solver.license_retry.interval_s` 간격으로 `max_wait_s`까지 재시도. 시간 초과는 강제 종료 후 `TIMEOUT`. implicit 비정상 종료이고 `case.analysis_fallback == "explicit"`이면 같은 작업 폴더 하위 `explicit/`에서 자동 재실행하고 `fallback_used=True`.
+- (1.7) **라이선스 대기 분류**([testspec.md §8.8](testspec.md)): 실행 시간 초과로 강제 종료한 시도에서 (a) 로그(messag·d3hsp·표준 출력)에 `solver.lsdyna.license_wait_patterns`(정규식 목록) 중 하나가 있고 (b) 결과 출력(binout 시간 단계)이 한 건도 없으면 `TIMEOUT`으로 돌려주지 않는다. 그 시도의 경과 시간을 라이선스 대기 누적에 더하고 `license_waits`를 1 올린 뒤 `solver.license_retry` 규칙으로 재시도하며, 누적이 `max_wait_s`를 넘으면 `LICENSE_TIMEOUT`. 패턴 목록이 비면(기본) 분류하지 않는다(1.6 동작). LS-DYNA가 라이선스를 오류 없이 대기열에서 기다리는 설정인지와 그때의 문구는 G3-16에서 확인한다. `RunStatus.termination_message`에는 분류 근거 문구를 남긴다. 대리모델 솔버는 해당 없음.
 - `extract`는 `NORMAL`이 아니어도 부분 곡선을 돌려줄 수 있다(범위 부족 페널티 계산용). 곡선이 없으면 빈 배열.
 - `cleanup`: 작업 폴더 **내부에서만** 삭제. 엔진이 위 매핑표대로 keep을 고른다.
 - `CancelToken`: `is_set() -> bool` 하나. 어댑터는 `solver.poll_interval_s` 간격으로 확인해 프로세스를 종료하고 `CANCELLED`.
@@ -412,6 +430,8 @@ class MaterialCapabilities:
     produces_table: bool
     rate_dependent: bool                 # 1차 모두 False
     family: str = "j2_plasticity"        # (1.4) §4.3.1. 솔버 capabilities().material_families와 대조
+    plastic_phase1_fixed: tuple[str, ...] = ()   # (1.7) plastic 단계 1구간에서 초기값으로 고정할 지역 변수 이름(testspec.md §8.7).
+                                         #       빈 튜플이면 2구간을 쓰지 않는다. 옵션(경화식)에 따라 달라질 수 있다
 
 @runtime_checkable
 class MaterialModel(Protocol):
@@ -432,6 +452,8 @@ class MaterialModel(Protocol):
 (1.1) 엔진 호출 순서: `__init__(options)` → `bind(reference)` → `initial_guess(hints)` → `param_space()` → `to_neutral(θ)`… `param_space()`의 기본 범위·initial은 `bind`·`initial_guess`에서 받은 값으로 정해지므로 이 순서를 지킨다.
 
 `hints` 키(TestSpec이 채움, SI): `E0`(해석식 E), `sigma_y0`(항복 추정), `eps_p_max0`(최대 소성변형률 추정). 없는 키는 무시. (1.4) 선택 키 `flow_eps_{k:02d}`·`flow_sig_{k:02d}`(k = 0..K−1, 직접 환산 유동곡선 점, [testspec.md §13.10](testspec.md)): 있으면 `mat024_table`은 노드 응력 initial을 이 곡선의 선형 보간(범위 밖은 끝값)으로, `mat024_coeff`는 선택 경화식을 이 점들에 최소제곱으로 맞춘 계수를 initial로 쓴다(맞춤 실패 시 기존 규칙). 둘 다 경계 안으로 자른다. `mu0` 등 재료 외 키는 무시. 힌트가 없으면(STP 형상) 기본 범위는 설정 `material.default_E_range_pa`([1e6, 1e12], log)와 `material.default_sigma_y_range_pa`([1e5, 5e9], log)를 쓰고, initial은 기준 카드(`reference`) 값, 그것도 없으면 log 중앙값.
+
+(1.7) `plastic_phase1_fixed`: 모드 B에서 plastic 변수가 있는 identify 슬롯이 2개 이상이면 엔진이 plastic 단계를 「이 변수들 고정 → 전부 해제」 2구간으로 돈다([testspec.md §8.7](testspec.md)). 엔진은 이름의 뜻을 모른다 — 모델이 「곡선 모양을 정하는 변수 중 먼저 고정해 두면 나머지가 잘 풀리는 것」을 선언한다. 이름은 `param_space()`의 plastic 단계 지역 이름이어야 한다(계약 M13). 1.7 값: `mat024_coeff`(`swift`) `("eps0",)`, `mat024_coeff`(`voce`·`swift_voce`) `()`, `mat024_table` `()`, `mat001` `()`. 모드 A(소성 슬롯 1개)에서는 값과 무관하게 쓰이지 않는다.
 
 1차 구현 파라미터 이름(요청 `params`와 결과 `identified_params`에서 그대로 쓴다):
 
@@ -610,6 +632,8 @@ class RunRecord:                     # MatNexus run 또는 inline run을 Backend
     # (1.4) MatNexus 시편·곡선 메타(api.md §4.5.1): "cross_section"(str|None), "area_m2"(float|None),
     #       "standard"(str|None), "curve_origin"(str, 기본 "measured"), "dimension_sources"({key: source}).
     #       fetched_hash 계산에는 넣지 않는다(1.3 해시 불변)
+    # (1.7) "curve_source"("original"|"downsampled"|None): 곡선 표본의 원천(api.md §4.5·§4.5.1, testspec.md §5.4).
+    #       경고·결과 기록 전용이며 수치 규칙에 쓰이지 않는다. fetched_hash에 넣지 않는다
 
 @dataclass(frozen=True)
 class TestData:                      # TestSpec.map_run 결과
@@ -714,6 +738,10 @@ class RateInfo:
 | O7 | log 스케일 변수 경계 [1e6, 1e12]에서 정규화 동작 | 수렴(O6 기준) |
 | O8 | `max_batch` 초과 n 요청 시 `ValueError` | 발생 |
 | O9 | (1.1) `components`의 `residual:` 키가 있으면 사용, 없으면 스칼라 모드로 동작(`lsq`), 다른 최적화기는 무시해도 예외 없음 | 통과 |
+| O10 | (1.7) `components["fallback_used"]`·`penalized` 평가가 섞여도 예외 없음(전 최적화기). `suggest_stop().detail`은 문자열, `diagnostics()`가 있으면 JSON 직렬화 가능 | 통과 |
+| O11 | (1.7, `lsq`) 차분 간격: 범위 [E₁·0.95, E₁·1.05] log 변수의 첫 스텐실 물리 상대 간격 ≥ `fd_step_min_phys_rel`(0.01)·(1 − 1e-9), 범위가 넓은 변수는 `fd_step_rel` 그대로, `fd_step_min_phys_rel = 0`이면 1.0.0과 같은 ask 수열(비트 동일) | 통과 |
+| O12 | (1.7, `lsq`) 오염 격리: 인공 잔차 함수(2–4변수)에 간헐 실패(스텐실 점의 30%를 `penalized` + 0 잔차)와 폴백 표시를 주입 — 오염 점이 야코비안 열·중심에 쓰이지 않고(`diagnostics()`의 `retries`·`frozen_columns`·`scalar_fallbacks`·`rejected_trials`가 주입과 일치), 주입 없는 경우의 최적점에 도달(목적 ≤ 1e-6 × 초기값, 예산 4배 이내). 주입이 없으면 1.1.0 기본 옵션의 수열이 결정적 | 통과 |
+| O13 | (1.7, `lsq`) 종료 표기: 잡음(상대 1e-3) 섞인 목적에서 반경 붕괴로 끝나면 `detail = radius_collapsed`, 매끄러운 이차 함수는 `small_steps` 또는 `zero_objective`, `max_iter` 도달은 reason `exhausted`·detail `max_iter`. `degraded` 정의(§4.1 표)대로 | 일치 |
 
 ### 5.2 SolverAdapter
 
@@ -737,6 +765,7 @@ class RateInfo:
 | S16 | (1.4) `nodout_radial_max`: `evaluate_at = final_x` 응답은 `curves[response_key]`(x 단조, y > 0), 아니면 `scalars`. 직경 = 2·max r(현재 좌표) | `surrogate_compression`: 해석식과 ≤1e-9 / `lsdyna`: 기준 binout 픽스처 |
 | S17 | (1.4) `material_families`: `j2_plasticity` 외 family의 NeutralMaterial → `IncompatibleMaterial` | 통과 |
 | S18 | (1.4) 대칭 배율 출처: `specimen_mesh.symmetry = none`(stp)이면 매니페스트 quarter여도 배율 1, `field_percentile`(체적 가중 p90)이 기준 d3plot 픽스처 값과 일치(축대칭 요소 체적 2π·r_c·면적) | 통과 / ≤1e-9 |
+| S19 | (1.7, `lsdyna`) 라이선스 대기 분류: 가짜 배치 스크립트가 대기 문구만 쓰고 시간 초과까지 머무는 픽스처 — `license_wait_patterns`에 그 문구가 있으면 재시도 후 누적 초과 시 `LICENSE_TIMEOUT`·`license_waits ≥ 1`(`TIMEOUT` 아님), 패턴이 비었거나 binout 출력이 1건이라도 있으면 `TIMEOUT`(1.6 동작) | 통과 |
 
 ### 5.3 MaterialModel
 
@@ -754,6 +783,7 @@ class RateInfo:
 | M10 | (1.2) `resolved_options()`가 `max_strain`(auto 적용값)·`smoothing_weight`를 포함, `regularization_residuals`: 선형 테이블 → 0 벡터, weight=0 → 빈 배열, 길이 m−1. (1.6) 잔차 = √w·(s_{i+1} − s_i)/s_ref, **s_ref = σ_y/ε₁**(ε₁ = 첫 비영 노드 εp, testspec.md §8.3. 1.2–1.5의 σ_y/max_strain 대체): 임의 θ에서 이 식과 상대오차 ≤1e-12. `max_strain_auto` 적용값 = §4.3 표 식(table: max(eps_p_max0 + sigma_y0/E0, 2·first_node_strain), coeff: max(0.2, 1.2·(eps_p_max0 + sigma_y0/E0))) | 통과 |
 | M11 | (1.4) `capabilities().family == "j2_plasticity"`, `to_neutral` 결과 `family == "j2_plasticity"`·`blocks == {}`, `to_card_blocks()` 키 집합 M4와 같음 | 통과 |
 | M12 | (1.4) `flow_eps_*`·`flow_sig_*` 힌트: 있으면 initial이 그 곡선 기반(table: 노드 보간값과 ≤1e-9, coeff: 맞춤 곡선의 힌트 점 RMS 상대오차 ≤ 맞춤 전), 없으면 1.3과 같은 initial(비트 동일), 경계 안 | 통과 |
+| M13 | (1.7) `capabilities().plastic_phase1_fixed`의 이름이 모두 `param_space()`의 plastic 단계 지역 이름이고 plastic 변수 전부는 아님(1구간에 풀 변수가 남음). `mat024_coeff` swift = `("eps0",)`, 그 밖 1.7 구현 `()` | 통과 |
 
 ### 5.4 GeometryMesher
 
@@ -819,6 +849,8 @@ class RateInfo:
 | P-12 | (1.4) 축대칭은 별도 메셔가 아니라 `cylinder`·`frustum`의 토폴로지 `quad4_axisym`. 기본 ELFORM 15 — G3-1 | 가정 |
 | P-13 | (1.4) `surrogate_compression`은 Siebel형 평균 압력 보정 + 배럴링 근사의 검증용 대리모델이며 물리 보정 모델이 아니다 — G3-6 | 가정 |
 | P-14 | (1.4) 비-J2 재료군은 `family`·`blocks` 필드와 `capabilities().family`·`material_families`만 예약. 블록 키는 MatNexus 카드 블록 키(`hyperelastic`, `foam_curve`, `cohesive_zone`)를 따른다 | 가정 |
+| P-15 | (1.7) `plastic_phase1_fixed`는 Swift ε₀만 측정으로 정했다(O-28). Voce·Swift–Voce·테이블 모델의 선언은 모드 B G2 픽스처를 만든 뒤 정한다 | 가정 |
+| P-16 | (1.7) `lsq` 차분 물리 하한 1%는 implicit 수렴 허용오차·접촉 잡음보다 크다는 가정. 실제 솔버 잡음 크기는 G3-14(LS-DYNA 가상 시험 역식별)에서 확인하고 옵션으로 조정 | 가정 |
 
 ## 변경 이력
 
@@ -846,3 +878,5 @@ class RateInfo:
 | 1.4 → 1.5 | 2026-11-30 | 배포 개정(deploy.md §1.9–§1.13: 릴리스 패키지 zip·`update.bat`·`rollback.bat`·`dev_update.bat`). 이 문서는 버전 값만 바뀜 |
 | 1.5 → 1.6 | 2026-11-30 | §4.3 `max_strain_auto` 식을 구현과 일치(table: max(eps_p_max0 + sigma_y0/E0, 2·first_node_strain), 설정 0.2는 상한 아님 / coeff: 1.2배까지 늘림 / 굽힘 값 불변), 1.2 문서 min 식과 1.4 주의 모순 해소 |
 | 1.5 → 1.6 | 2026-11-30 | §4.5 TestSpec 생성 옵션 `test_input`(엔진 주입 키 표), `TestData.meta`의 `x_limit_m`·`sign_flipped` 명시(1.4 구현 동작을 계약에 올림), 계약 M10에 s_ref = σ_y/ε₁(testspec.md §8.3)·auto 식 |
+| 1.6 → 1.7 | 2026-12-01 | §4.1 `StopSignal.detail`(기본 ""), 선택 메서드 `Optimizer.diagnostics()`, `EvalOutcome.components["fallback_used"]`, 선택 목적 Φ 주, **`lsq` 1.1.0**(차분 간격 물리 하한 `fd_step_min_phys_rel` 0.01·`fd_step_max_unit` 0.25, 벌점·폴백 스텐실 격리·반대 방향 재평가·열 고정·스칼라 전환, `fallback_key`, 종료 세부 사유·`degraded`), 계약 O10–O13 |
+| 1.6 → 1.7 | 2026-12-01 | §4.2 라이선스 대기 분류(`solver.lsdyna.license_wait_patterns`, 계약 S19), §4.3 `MaterialCapabilities.plastic_phase1_fixed`(기본 `()`, 계약 M13), §4.5 `RunRecord.specimen_meta.curve_source`, P-15·P-16. 기존 필드 의미 불변, 새 필드는 기본값이 1.6 동작 |
