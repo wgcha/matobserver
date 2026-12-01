@@ -173,8 +173,8 @@ def _better(a: EvalRecord, b: EvalRecord | None) -> bool:
 
 
 def _opt_stop_detail(opt: Any) -> str:
-    """최적화기 내부 종료 사유(로그 전용, 계약 밖). `stop_detail()`이 없는 플러그인은 `suggest_stop().reason`. 실패해도 단계는
-    그대로 끝난다("-")."""
+    """최적화기가 스스로 멈춘 내부 사유(로그 전용, 계약 밖 — 1.7 `StopSignal.detail`의 묶음 값). `stop_detail()`이 없는
+    플러그인은 `suggest_stop().reason`. 실패해도 단계는 그대로 끝난다("-")."""
     try:
         f = getattr(opt, "stop_detail", None)
         v = f() if callable(f) else opt.suggest_stop().reason
@@ -246,10 +246,12 @@ def run_stage(stage: str, space: ParamSpace, opt_spec: tuple[str, Mapping[str, A
             if math.isfinite(old) and old > 0 and (old - hist[-1]) / old < rel_tol:
                 reason = "stagnation"
                 break
-    # reason = 엔진 사유(결과 JSON per_stage.reason, 계약 1.6 그대로). opt_stop = 최적화기 내부 사유(로그 전용 — lsq:
-    # converged·max_iter·frozen, 최적화기가 스스로 멈추기 전에 엔진이 멈췄으면 none)
-    log.info("%sstage %s end: reason=%s opt_stop=%s evals=%d failed=%d best_eval=%s best_J=%s best_valid=%s elapsed_s=%.1f",
-             tag, hstage, reason, _opt_stop_detail(opt), n, failed, f"{best.eval_index:05d}" if best is not None else "-",
+    # reason = 엔진 사유(결과 JSON per_stage.reason, 계약 1.6 그대로). stop_reason = 단계를 끝낸 실제 사유(로그 전용):
+    # 최적화기가 멈췄으면 그 내부 사유(lsq: converged·max_iter·frozen), 엔진이 멈췄으면 엔진 사유(budget·wall_time·stagnation)
+    stop_reason = _opt_stop_detail(opt) if reason == "converged" else reason
+    log.info("%sstage %s end: reason=%s stop_reason=%s evals=%d failed=%d best_eval=%s best_J=%s best_valid=%s "
+             "elapsed_s=%.1f", tag, hstage, reason, stop_reason, n, failed,
+             f"{best.eval_index:05d}" if best is not None else "-",
              f"{best.J:.6e}" if best is not None else "-", int(best.valid) if best is not None else "-",
              time.monotonic() - t_start)
     if first_stage and abort_cfg and 0 < n <= n_check and first_failed == n:
