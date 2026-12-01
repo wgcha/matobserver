@@ -20,7 +20,6 @@ import numpy as np
 from matobserver.core import errors as E
 from matobserver.core.errors import EngineFailure, MatObserverError
 from matobserver.core.types import (
-    FALLBACK_COMPONENT_KEY,
     EvalOutcome,
     Extracted,
     NeutralMaterial,
@@ -34,7 +33,6 @@ from . import objective as OBJ
 from .context import Prepared, SlotCtx, scalar_active
 
 RESIDUAL_PREFIX = "residual:"
-FALLBACK_KEY = FALLBACK_COMPONENT_KEY  # 정의는 core.types 한 곳(lsq 옵션 `fallback_key` 기본값과 공유)
 
 log = logging.getLogger("matobserver.engine")
 # 로깅 설정이 없는 실행(CLI·시험·직접 호출)에서 실패·폴백 평가 WARNING 이 logging.lastResort 로 stderr 에 찍히지 않게 한다.
@@ -42,7 +40,7 @@ log = logging.getLogger("matobserver.engine")
 if not any(isinstance(h, logging.NullHandler) for h in log.handlers):
     log.addHandler(logging.NullHandler())
 
-# 절대 경로(Windows 드라이브·UNC `\\host`·`//host`·POSIX 2단 이상) → `<path>`. 로그에 사내 경로를 남기지 않는다.
+# 절대 경로(Windows 드라이브·UNC `\\host`·`//host`·POSIX 2단 이상·`file:` URI) → `<path>`. 로그에 사내 경로를 남기지 않는다.
 # 공백(탭·U+3000 등 유니코드 공백은 먼저 한 칸으로 접는다) 든 경로도 전체를 가린다:
 #  (1) 따옴표로 싼 절대 경로는 닫는 따옴표까지 통째로(따옴표는 남긴다). 꺾쇠로 싼 경로(`</data/x.k>`)는 꺾쇠까지 `<path>`.
 #  (2) 따옴표가 없으면 경로 뒤 공백 토큰을 경로로 잇는다:
@@ -53,7 +51,10 @@ if not any(isinstance(h, logging.NullHandler) for h in log.handlers):
 #      일반 단어 = 구분자(`\ / : ; , =`)·따옴표 없는 토큰. 구분자·따옴표가 든 토큰을 만나면 더 잇지 않는다.
 #      새 절대 경로로 시작하는 토큰(`X:\`·`\\`·`/…`)은 잇지 않는다 — 두 경로 사이 문구는 남는다.
 #  (3) 경로의 마지막 요소에 확장자가 없으면(폴더·사용자 이름 "C:\Users\Wan Gi Cha") 뒤따르는 일반 단어(괄호·구분자 없는 단어)를
-#      경로의 일부로 보고 가린다 — 괄호·구분자 든 토큰("(code 2)", "N/mm", 다음 경로) 앞에서 멈춘다.
+#      경로의 일부로 보고 가린다. 그 단어들 뒤에 구분자(`/`·`\`) 든 토큰이 오면 그 토큰까지 경로로 잇고 (2)·(3)을 다시 적용한다
+#      — 공백이 2개 이상 든 중간 요소("/work/u/Kim Min Su/job/d3hsp", "C:/Users/Wan Gi Cha/AppData/x"). 괄호·`:;,=` 든 토큰
+#      ("(code 2)", 다음 경로) 앞에서 멈춘다. 확장자로 끝난 경로 뒤("a.k at 3.2 N/mm")에는 적용하지 않는다.
+#  `file:` URI(`file:///data/x.k`, `file://host/share/x.k`)는 스킴부터 통째로 가린다(Windows식 규칙으로 잇는다).
 #  드라이브 문자는 단어 중간에서 시작하지 않는다("err:/x"의 "r:/"는 경로가 아니다).
 #  가리는 쪽으로 넘치는 것은 허용(경로 뒤 단어가 같이 가려질 수 있다). 모든 반복이 한 방향으로만 진행해 선형 시간이다.
 _T = r"""[^\s'"<>|]"""  # 경로 토큰 글자
@@ -62,7 +63,8 @@ _P = r"""[^\s'"<>|\\/:;,=()\[\]{}]"""  # (3) 꼬리 단어 글자: 일반 단어
 _EXT = r"""\.[A-Za-z]\w{0,7}(?![\w.])"""
 _WIN_START = r"""(?:(?<!\w)[A-Za-z]:[\\/]|\\\\)"""
 _UNC_FWD = r"""(?<![\w./])//(?=[^\s/'"<>|\\])"""  # //host/share
-_NEW_ABS = r"""(?![A-Za-z]:[\\/]|\\\\|/)"""  # 공백 뒤 토큰이 새 절대 경로로 시작하면 잇지 않는다
+_FILE_URI = r"""(?<![\w.+-])[Ff][Ii][Ll][Ee]:/++(?=[^\s'"<>|])"""  # file:///x, file://host/x, file:/x
+_NEW_ABS = r"""(?![A-Za-z]:[\\/]|\\\\|/|[Ff][Ii][Ll][Ee]:/)"""  # 공백 뒤 토큰이 새 절대 경로로 시작하면 잇지 않는다
 _WORDS = rf"""(?:\ {_W}++)*?"""  # 공백 뒤 일반 단어 0개 이상(지연)
 _EXT_TOK = rf"""\ {_W}+{_EXT}"""  # 이름.확장자
 _FSEXT_TOK = rf"""\ {_W}++/{_T}*?{_EXT}"""  # 단어/…/이름.확장자
@@ -70,13 +72,15 @@ _FSEXT_TOK = rf"""\ {_W}++/{_T}*?{_EXT}"""  # 단어/…/이름.확장자
 # 단어 끝 뒤 `:`는 드라이브(`C:\`)가 아닐 때만 허용한다("Cha: denied"는 잇고 "at C:\x"의 "C"는 잇지 않는다).
 _NOEXT = "".join(r"(?<!\.[A-Za-z]" + r"\w" * k + ")" for k in range(8))
 _TAIL = "(?:" + _NOEXT + rf"""(?:\ {_P}++(?=\s|$|[;,=)\]}}'"<>|]|:(?![\\/])))*+)?"""
+# (3) 확장자 없는 마지막 요소 뒤 꼬리 단어 0개 이상(지연) + 구분자 든 토큰 → 경로를 잇는다(중간 요소에 공백 2개 이상)
+_BARE_SEP = _NOEXT + rf"""(?:\ {_P}++)*?\ {_NEW_ABS}[^\s'"<>|\\/]*+[\\/]{_T}*+"""
 _PATH_RE = re.compile(
-    rf"""(?P<q>['"])(?:{_WIN_START}|/)(?:(?!(?P=q)).)*(?P=q)"""
-    rf"""|<(?:{_WIN_START}|{_UNC_FWD}|/(?=[^\s/'"<>]+/))[^<>]*>"""
-    rf"""|(?:{_WIN_START}|{_UNC_FWD}){_T}*+(?:{_WORDS}(?:\ {_NEW_ABS}[^\s'"<>|\\]*\\{_T}*+|{_EXT_TOK}|{_FSEXT_TOK})"""
-    rf"""|\ {_NEW_ABS}[^\s'"<>|\\/]*/{_T}*+)*{_TAIL}"""
-    rf"""|(?<![\w./])/(?:[^\s/'"<>]+/)+[^\s'"<>]*+(?:\ {_NEW_ABS}[^\s'"<>|/]*/{_T}*+|{_WORDS}(?:{_EXT_TOK}|{_FSEXT_TOK}))*"""
-    rf"""{_TAIL}""",
+    rf"""(?P<q>['"])(?:{_WIN_START}|/|[Ff][Ii][Ll][Ee]:/)(?:(?!(?P=q)).)*(?P=q)"""
+    rf"""|<(?:{_WIN_START}|{_UNC_FWD}|{_FILE_URI}|/(?=[^\s/'"<>]+/))[^<>]*>"""
+    rf"""|(?:{_WIN_START}|{_UNC_FWD}|{_FILE_URI}){_T}*+(?:{_WORDS}(?:\ {_NEW_ABS}[^\s'"<>|\\]*\\{_T}*+|{_EXT_TOK}|{_FSEXT_TOK})"""
+    rf"""|\ {_NEW_ABS}[^\s'"<>|\\/]*/{_T}*+|{_BARE_SEP})*{_TAIL}"""
+    rf"""|(?<![\w./])/(?:[^\s/'"<>]+/)+[^\s'"<>]*+(?:\ {_NEW_ABS}[^\s'"<>|/]*/{_T}*+|{_WORDS}(?:{_EXT_TOK}|{_FSEXT_TOK})"""
+    rf"""|{_BARE_SEP})*{_TAIL}""",
     re.DOTALL)
 _LOG_TEXT_MAX = 240
 
@@ -148,22 +152,11 @@ class EvalRecord:
         """(1.2) 최적화 목적 = J(데이터) + J_reg (plastic·joint 단계). J 정의는 불변(testspec.md §8.3)."""
         return float(self.J) + self.J_reg
 
-    @property
-    def fallback_used(self) -> bool:
-        """어느 케이스든 implicit 실패 뒤 explicit 폴백으로 얻은 평가인가(솔버 `RunStatus.fallback_used`).
-
-        평가 단위 OR: 케이스(시험·런) 하나라도 폴백이면 그 평가 전체가 폴백이다 — 잔차 벡터는 케이스를 이어 붙인 한 벡터라
-        lsq 는 평가 단위로만 격리할 수 있다(폴백 케이스가 다른 평가와 섞인 차분은 그 케이스의 잔차 성분만 틀려도 열을 오염시킨다).
-        케이스 구성이 같은 두 평가라도 폴백 케이스가 다르면(예: 케이스 A만 폴백 vs 케이스 B만 폴백) 둘 다 1이라 lsq 는 같은
-        방식으로 본다 — 케이스별 구분은 하지 않는다."""
-        return any(c.status is not None and bool(c.status.fallback_used) for c in self.cases.values())
-
     def outcome(self) -> EvalOutcome:
-        """최적화기에 넘기는 결과. `components`는 최적화기 전용(결과 파일·이력에는 싣지 않는다):
-        `J_data`·`J_reg`·`residual:NNNNNNN`·`fallback_used`(0/1, 케이스별 폴백의 OR = `self.fallback_used` — lsq 가 중심점과
-        폴백 여부가 다른 평가를 야코비안에서 격리, `fallback_key`)."""
-        comp: dict[str, float] = {"J_data": float(self.J), "J_reg": self.J_reg,
-                                  FALLBACK_KEY: 1.0 if self.fallback_used else 0.0}
+        """최적화기에 넘기는 결과. `components`는 최적화기 전용(결과 파일·이력에는 싣지 않는다): `J_data`·`J_reg`·
+        `residual:NNNNNNN`. explicit 폴백 여부는 넘기지 않는다 — 폴백 평가도 다른 평가와 똑같이 쓰고(lsq 1.1.0, 1.0.0과 같음),
+        폴백 사실은 평가·케이스 로그 줄(`fallback=1`, `+fallback`)과 이력 `mode_used`에 남는다."""
+        comp: dict[str, float] = {"J_data": float(self.J), "J_reg": self.J_reg}
         for i, v in enumerate(np.concatenate([self.residual, self.reg_residual])):
             comp[f"{RESIDUAL_PREFIX}{i:07d}"] = float(v)
         return EvalOutcome(J=self.objective, penalized=bool(self.penalized), components=comp)

@@ -9,7 +9,7 @@
   한 반복 ≈ d+1 평가이므로 「연속 k회」를 반복 단위로 본다.
 * 초기 설계점 전부 실패 판정: 첫 단계의 처음 min(3, 예산) 평가가 모두 곡선 없이 실패.
 * 잔차 벡터를 `EvalOutcome.components["residual:NNNNNNN"]`로 최적화기에 넘긴다(lsq Gauss–Newton용, 다른 최적화기는 무시).
-  explicit 폴백 여부도 `components["fallback_used"]`(0/1)로 넘긴다(lsq 가 폴백 평가를 야코비안에서 격리). 결과·이력에는 싣지 않는다.
+  explicit 폴백 여부는 최적화기에 넘기지 않는다(폴백 평가도 다른 평가와 같이 쓴다) — 평가·케이스 로그 줄에만 남는다.
 
 로그(`matobserver.engine`, 표준 logging — 워커의 `<logging.dir>/worker.log`로 간다): 잡 시작·종료, 단계 시작·종료(종료 사유·평가 수·
 최적 J), 평가별 요약(evaluate.py), `EngineFailure` 코드. 같은 내용을 잡 작업 폴더 `engine.log`에도 쓴다(`worker_error.log`와 같은 폴더).
@@ -173,8 +173,8 @@ def _better(a: EvalRecord, b: EvalRecord | None) -> bool:
 
 
 def _opt_stop_detail(opt: Any) -> str:
-    """최적화기가 스스로 멈춘 내부 사유(로그 전용, 계약 밖 — 1.7 `StopSignal.detail`의 묶음 값). `stop_detail()`이 없는
-    플러그인은 `suggest_stop().reason`. 실패해도 단계는 그대로 끝난다("-")."""
+    """최적화기가 스스로 멈춘 내부 사유(로그 `opt_stop=` 전용, 계약 1.7 `StopSignal.detail`의 묶음 값 — lsq: converged·
+    max_iter·frozen). `stop_detail()`이 없는 플러그인은 `suggest_stop().reason`. 실패해도 단계는 그대로 끝난다("-")."""
     try:
         f = getattr(opt, "stop_detail", None)
         v = f() if callable(f) else opt.suggest_stop().reason
@@ -210,16 +210,22 @@ def run_stage(stage: str, space: ParamSpace, opt_spec: tuple[str, Mapping[str, A
     tag = ev.log_tag
     log.info("%sstage %s start: optimizer=%s/%s params=[%s] cap=%d used=%d/%d elastic_only=%d window=%d", tag, hstage,
              oname, oentry.version, ",".join(names), cap, total_offset, total_budget, int(bool(elastic_only)), window)
+    stagnated = False
     while True:
+        # 판정 순서: 최적화기 정지 → 정체 → 예산 → 시간. 최적화기가 마지막 평가(예산·정체와 같은 평가)에서 멈췄으면
+        # `converged`(계약 1.6 per_stage.reason: 최적화기가 stop 을 내면 converged). 그 밖의 상대 순서는 이전과 같다.
+        sig = opt.suggest_stop()
+        if sig.stop:
+            reason = "converged"
+            break
+        if stagnated:
+            reason = "stagnation"
+            break
         if n >= cap:
             reason = "budget"
             break
         if time.monotonic() - t_start >= wall:
             reason = "wall_time"
-            break
-        sig = opt.suggest_stop()
-        if sig.stop:
-            reason = "converged"
             break
         th = opt.ask(1)[0]
         rec = ev.evaluate({**base_theta, **th}, hstage, elastic_only=elastic_only)
@@ -244,13 +250,12 @@ def run_stage(stage: str, space: ParamSpace, opt_spec: tuple[str, Mapping[str, A
         if n > window:
             old = hist[-window - 1]
             if math.isfinite(old) and old > 0 and (old - hist[-1]) / old < rel_tol:
-                reason = "stagnation"
-                break
-    # reason = 엔진 사유(결과 JSON per_stage.reason, 계약 1.6 그대로). stop_reason = 단계를 끝낸 실제 사유(로그 전용):
-    # 최적화기가 멈췄으면 그 내부 사유(lsq: converged·max_iter·frozen), 엔진이 멈췄으면 엔진 사유(budget·wall_time·stagnation)
-    stop_reason = _opt_stop_detail(opt) if reason == "converged" else reason
-    log.info("%sstage %s end: reason=%s stop_reason=%s evals=%d failed=%d best_eval=%s best_J=%s best_valid=%s "
-             "elapsed_s=%.1f", tag, hstage, reason, stop_reason, n, failed,
+                stagnated = True  # 다음 판정에서 끝낸다(최적화기가 이 평가로 멈췄으면 converged가 먼저)
+    # reason = 엔진 사유(결과 JSON per_stage.reason, 계약 1.6 그대로). opt_stop = 최적화기 내부 종료 사유(로그 전용, 계약 1.7
+    # 로그 키): 최적화기가 스스로 멈췄으면 그 사유(lsq: converged·max_iter·frozen), 엔진이 단계를 끝냈으면 none
+    opt_stop = _opt_stop_detail(opt) if reason == "converged" else "none"
+    log.info("%sstage %s end: reason=%s opt_stop=%s evals=%d failed=%d best_eval=%s best_J=%s best_valid=%s "
+             "elapsed_s=%.1f", tag, hstage, reason, opt_stop, n, failed,
              f"{best.eval_index:05d}" if best is not None else "-",
              f"{best.J:.6e}" if best is not None else "-", int(best.valid) if best is not None else "-",
              time.monotonic() - t_start)

@@ -273,7 +273,7 @@ class BaseOptimizer:
 
     def stop_detail(self) -> str:
         """구현 고유의 종료 사유(로그 전용, plugins.md 1.6 계약 밖). 기본은 `suggest_stop().reason`. 엔진은 최적화기가 멈춘
-        단계의 `stage end` 로그 줄(`stop_reason=`)에만 남기고 결과 JSON(`per_stage.reason`)에는 쓰지 않는다."""
+        단계의 `stage end` 로그 줄(`opt_stop=`)에만 남기고 결과 JSON(`per_stage.reason`)에는 쓰지 않는다."""
         return str(self.suggest_stop().reason)
 
     def best(self) -> tuple[dict[str, float], float] | None:

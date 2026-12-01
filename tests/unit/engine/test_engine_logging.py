@@ -98,13 +98,13 @@ def test_stage_and_eval_log_content(tmp_path, caplog):
         assert sum(f"stage {st} end:" in m for m in msgs) == 1, st
     stage_evals = {}
     for m in msgs:
-        mt = re.search(r"stage (\w+) end: reason=(\w+) stop_reason=(\w+) evals=(\d+) failed=(\d+) best_eval=(\d+) "
+        mt = re.search(r"stage (\w+) end: reason=(\w+) opt_stop=(\w+) evals=(\d+) failed=(\d+) best_eval=(\d+) "
                        r"best_J=(\S+)", m)
         if mt:
             stage_evals[mt.group(1)] = int(mt.group(4))
-            # 최적화기가 멈췄으면(reason=converged) 그 내부 사유, 아니면 엔진 사유 그대로
+            # 최적화기가 멈췄으면(reason=converged) 그 내부 사유, 엔진이 끝냈으면 none
             assert (mt.group(3) in ("converged", "max_iter", "frozen") if mt.group(2) == "converged"
-                    else mt.group(3) == mt.group(2)), m
+                    else mt.group(3) == "none"), m
     hist_stages = [h["stage"] for h in svc.evals]
     for st, n in stage_evals.items():
         assert n == hist_stages.count(st)
@@ -128,26 +128,108 @@ def test_stage_and_eval_log_content(tmp_path, caplog):
     assert not _msgs(caplog, logging.ERROR)
 
 
+def _stage_ends(caplog) -> dict[str, tuple[str, str]]:
+    ends = {}
+    for m in _msgs(caplog):
+        mt = re.search(r"stage (\w+) end: reason=(\w+) opt_stop=(\w+) evals=", m)
+        if mt:
+            ends[mt.group(1)] = (mt.group(2), mt.group(3))
+    return ends
+
+
 def test_stage_end_logs_optimizer_stop_reason(tmp_path, caplog):
-    """`stage end` 줄의 stop_reason = 단계를 끝낸 실제 사유: 최적화기가 멈췄으면 그 내부 사유(lsq: converged·max_iter·frozen),
-    엔진이 멈췄으면 엔진 사유(budget·wall_time·stagnation). 결과 JSON per_stage.reason 은 엔진 사유(계약 1.6) 그대로다."""
+    """`stage end` 줄(계약 1.7 로그 키): `reason=` 엔진 사유(결과 JSON per_stage.reason 과 같은 값), `opt_stop=` 최적화기
+    내부 종료 사유 — 최적화기가 스스로 멈췄으면 그 사유(lsq: converged·max_iter·frozen), 엔진이 끝냈으면 none."""
     import dataclasses
 
     spec = dataclasses.replace(_spec(tmp_path, n_eval=60), elastic_optimizer=("lsq", {"max_iter": 2}))
     svc = _svc(tmp_path, "a")
     with caplog.at_level(logging.INFO, logger=LOGGER):
         res = run_calibration(spec, svc)
-    ends = {}
-    for m in _msgs(caplog):
-        mt = re.search(r"stage (\w+) end: reason=(\w+) stop_reason=(\w+) evals=", m)
-        if mt:
-            ends[mt.group(1)] = (mt.group(2), mt.group(3))
+    ends = _stage_ends(caplog)
     assert ends["elastic"] == ("converged", "max_iter"), ends  # max_iter 2 → lsq 스스로 끝냄, 엔진 사유는 converged
     for st, (reason, stop) in ends.items():
-        assert stop in ("converged", "max_iter", "frozen") if reason == "converged" else stop == reason, (st, ends)
+        assert stop in ("converged", "max_iter", "frozen") if reason == "converged" else stop == "none", (st, ends)
     assert any(reason != "converged" for reason, _ in ends.values()), ends  # 엔진이 끝낸 단계도 하나 이상 확인
     per = res["metadata"]["termination"]["per_stage"]
-    assert per["elastic"]["reason"] == "converged" and "stop_reason" not in per["elastic"]
+    assert per["elastic"]["reason"] == "converged" and "opt_stop" not in per["elastic"]
+    assert {st: per[st]["reason"] for st in ends} == {st: r for st, (r, _) in ends.items()}
+
+
+def test_optimizer_stop_on_last_budget_evaluation_is_converged(tmp_path, caplog):
+    """lsq 수렴과 단계 예산 소진이 같은 평가에서 겹치면 lsq 정지를 먼저 판정한다: `reason=converged opt_stop=converged`,
+    결과 per_stage.reason 도 converged(수정 전: 예산 검사가 먼저라 budget/none)."""
+    import dataclasses
+
+    spec = dataclasses.replace(_spec(tmp_path, n_eval=60), elastic_optimizer=("lsq", {}))
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        res = run_calibration(spec, _svc(tmp_path, "free"))
+    assert _stage_ends(caplog)["elastic"] == ("converged", "converged")
+    m = res["metadata"]["termination"]["per_stage"]["elastic"]["evaluations"]  # 예산이 넉넉할 때 lsq 가 쓰는 평가 수
+    n_eval = next(n for n in range(2, 1000) if math.ceil(0.3 * n) == m)  # elastic 상한 ceil(0.3·N) = m
+    caplog.clear()
+    spec = dataclasses.replace(_spec(tmp_path, n_eval=n_eval), elastic_optimizer=("lsq", {}))
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        res = run_calibration(spec, _svc(tmp_path, "tight"))
+    per = res["metadata"]["termination"]["per_stage"]["elastic"]
+    assert per["evaluations"] == m and per["reason"] == "converged"
+    assert _stage_ends(caplog)["elastic"] == ("converged", "converged")
+
+
+class _StubOpt:
+    """`stop_after`번째 tell 뒤 정지를 알리는 최적화기 대역(run_stage 판정 순서 시험용)."""
+
+    def __init__(self, stop_after: int) -> None:
+        self.k, self.n = stop_after, 0
+
+    def setup(self, space, seed, initial_points):
+        pass
+
+    def ask(self, n=1):
+        return [{"x": 0.5}]
+
+    def tell(self, thetas, outcomes):
+        self.n += 1
+
+    def suggest_stop(self):
+        from matobserver.core.types import StopSignal
+
+        return StopSignal(stop=self.n >= self.k, reason="converged" if self.n >= self.k else "none")
+
+    def stop_detail(self):
+        return "frozen" if self.n >= self.k else "none"
+
+
+@pytest.mark.parametrize("stop_after, cap, expect", [
+    (4, 4, ("converged", "frozen", 4)),  # 최적화기 정지 = 예산 소진 평가 → 최적화기 우선
+    (11, 100, ("converged", "frozen", 11)),  # 최적화기 정지 = 정체 판정 평가(창 5·(1+1) = 10, 11번째) → 최적화기 우선
+    (10, 4, ("budget", "none", 4)),
+    (100, 100, ("stagnation", "none", 11)),
+    (3, 100, ("converged", "frozen", 3)),
+])
+def test_run_stage_checks_optimizer_stop_before_engine_reasons(caplog, stop_after, cap, expect):
+    """run_stage 판정 순서: 최적화기 정지 → 정체 → 예산 → 시간. 엔진이 끝낸 단계의 opt_stop 은 none."""
+    import time
+    from types import SimpleNamespace
+
+    from matobserver.core.types import EvalOutcome, ParamSpace, ParamSpec
+
+    opt = _StubOpt(stop_after)
+    reg = SimpleNamespace(resolve_name=lambda t, n: n, enabled_entry=lambda t, n: SimpleNamespace(version="0"),
+                          create=lambda t, n, o: opt)
+    svc = SimpleNamespace(config=Config({}), registry=reg, progress=lambda *a, **k: None)
+    counter = iter(range(10_000))
+
+    def evaluate(theta, stage, elastic_only):  # J 일정 → 창 뒤 정체
+        return SimpleNamespace(eval_index=next(counter), J=1.0, objective=1.0, valid=True, failed=False,
+                               outcome=lambda: EvalOutcome(1.0, False, {}))
+
+    ev = SimpleNamespace(evaluate=evaluate, finish=lambda rec, is_best: None, log_tag="", prep=SimpleNamespace(has_plastic=False))
+    space = ParamSpace((ParamSpec("x", "1", 0.0, 1.0, 0.5, "linear", "elastic"),))
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        sr = RUN.run_stage("elastic", space, ("stub", {}), {"x": 0.5}, cap, ev, svc, SimpleNamespace(seed=0),
+                           time.monotonic(), 3600.0, False, 0, cap)
+    assert (sr.reason, _stage_ends(caplog)["elastic"][1], sr.evaluations) == expect
 
 
 def test_failed_evaluations_are_logged_with_state(tmp_path, caplog):
@@ -337,6 +419,40 @@ def test_log_text_angle_brackets_bare_last_element_and_word_boundaries(raw, expe
     assert log_text(raw) == expect
 
 
+# ---------------------------------------------------------------- (B2) 경로 가림: 공백 2개 이상 든 중간 요소·`/` 구분 Windows·file URI
+@pytest.mark.parametrize("raw, expect", [
+    # 확장자 없는 요소 뒤 일반 단어 + 구분자 든 토큰 → 경로로 잇는다(수정 전: 셋째 낱말부터 노출 "<path> Su/job/d3hsp …")
+    ("Error: /work/u/Kim Min Su/job/d3hsp not found", "Error: <path>"),  # 확장자 없는 끝 요소 뒤 단어는 (3)대로 가림
+    ("Error: /work/u/Kim Min Su/job/d3hsp (code 2)", "Error: <path> (code 2)"),
+    ("Error: /work/u/Kim Min Su/job/main.k not found", "Error: <path> not found"),
+    ("C:/Users/Wan Gi Cha/AppData/x", "<path>"),
+    ("//srv/share/Wan Gi Cha/run 3/out", "<path>"),
+    ("C:/Users/Wan Gi Cha/x y z/w.k", "<path>"),
+    ("open C:/Users/Wan Gi Cha/x y z/w.k failed", "open <path> failed"),
+    (r"open C:\Users\Wan Gi Cha\x y z/w.k failed", "open <path> failed"),
+    ("/a/b c d e/f g h/i", "<path>"),
+    ("home /home/Wan Gi Cha: denied", "home <path>: denied"),
+    # file URI: 스킴부터 통째로(수정 전: 전체 노출)
+    ("file:///data/x/y.k", "<path>"),
+    ("open file:///data/x/y.k failed", "open <path> failed"),
+    ("open file://host/share/x.k (code 2)", "open <path> (code 2)"),
+    ("see file:///C:/Users/a b/x.k done", "see <path> done"),
+    ("url=FILE:///x/y z/w.k ok", "url=<path> ok"),
+    ("open 'file:///data/my dir/x.k' failed", "open '<path>' failed"),
+    ("open <file:///data/x y/z.k> failed", "open <path> failed"),
+    # 확장자로 끝난 경로 뒤의 `/` 든 낱말은 남는다(단위·케이스 ID). URI 가 아닌 "file:"·단어 중간 file: 은 그대로
+    ("open /data/x/a.k at 3.2 N/mm for case t1/t1-c1", "open <path> at 3.2 N/mm for case t1/t1-c1"),
+    ("file: nothing", "file: nothing"),
+    ("profile:/x", "profile:/x"),
+])
+def test_log_text_hides_multi_space_elements_and_file_uris(raw, expect):
+    out = log_text(raw)
+    assert out == expect
+    for leak in ("Su", "Cha", "AppData", "srv", "data", "Users", "host"):
+        if leak in raw and leak not in expect:
+            assert leak not in out, (raw, out)
+
+
 _LONG = {
     "win_words": lambda n: "C:\\x" + " word" * n,
     "posix_words": lambda n: "/a/b" + " word" * n,
@@ -361,6 +477,19 @@ _LONG = {
     "posix_tail_paren": lambda n: "/x/y" + " a" * n + " (b",
     "tail_colon_words": lambda n: "C:\\x" + " a:" * n,
     "drive_letters_words": lambda n: "C:\\x" + " a C" * n + ":\\",
+    # (B2) 확장자 없는 요소 뒤 단어 + 구분자 토큰, file URI
+    "posix_bare_terminated_at_end": lambda n: "/x/y" + " a" * n + " b/c",
+    "win_fwd_bare_terminated_at_end": lambda n: "C:/x" + " a" * n + " b/c",
+    "unc_fwd_bare_terminated_at_end": lambda n: "//h/s" + " a" * n + " b/c",
+    "posix_bare_repeated": lambda n: "/x/y" + " a b/c" * n,
+    "bare_words_paren": lambda n: "/x/y" + " a" * n + " (b/c",
+    "ext_words_sep": lambda n: "/x/y.k" + " a" * n + " b/c",
+    "bare_sep_ext_alternating": lambda n: "/x/y" + " a b.k c d/e" * n,
+    "bare_words_colon": lambda n: "/x/y" + " a:" * n + " b/c",
+    "bare_seps_only": lambda n: "/x/y" + " /" * n,
+    "file_uri_slashes": lambda n: "file:" + "/" * n,
+    "file_uri_many": lambda n: "file:///a " * n,
+    "file_word_many": lambda n: "file: " * n + "/x/y",
 }
 
 
