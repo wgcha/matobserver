@@ -765,16 +765,10 @@ def test_o41f_metal_raw_full_identification_13_seeds_table():
     assert all("ALIGN_TOE_SEARCH_REDUCED" in r["codes"] for r in rows)
 
 
-XFAIL_O41F = ("1.7 기본 출력 간격 `region`(n_e 적용값 12)에서 시드 12 J/J(참값) 4.24·|E| 12.7%(다른 12시드 ≤1.04): 금속형 Ω1 ≈ "
-              "1%라 Ω1 출력 점이 12개뿐이고, elastic 단계 해석측 max_slope 탐색(x ≤ x_e, x_half ≈ x_e/2)에 남는 맞춤 원본 점이 "
-              "4개 < toe_fit_min_points 5 → 해석측 k₀ 없음·원점 오정렬 → 탄성 단계 E 편향. output_rule = grid_min이면 1.054, "
-              "n_e 20·30이면 1.060·1.058로 통과 — 계약 §5.3 n_e 하한 근거(2·toe_fit_min_points + 2) 재검토 필요(묶음 C 보고)")
-
-
 @pytest.mark.slow
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=XFAIL_O41F)
 def test_o41f_metal_raw_full_identification_13_seeds_j_ratio():
-    """O-41 (f): J/J(참값) ≤1.2 전 시드(기준 불변)."""
+    """O-41 (f): J/J(참값) ≤1.2 전 시드(기준 불변). 1.7 초안 n_e 12에서는 시드 12가 4.24(해석측 탄성 단계 맞춤 점 4개 <
+    toe_fit_min_points)였고, 12-03 메인 결정(n_e 하한 4·toe_fit_min_points, 기본 20)으로 1.06."""
     rows, E, tab, ratio = _o41f_rows()
     assert np.all(ratio <= 1.2), ratio
 

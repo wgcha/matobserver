@@ -333,6 +333,7 @@ API 토큰을 만든다. `--name <이름>`(기본 service, `--admin`이면 admin
 | `matnexus.source_fetch` | `auto` | MatNexus `/curve`가 축약(행 수 > 5000)인 run은 원본 파일 `/source`를 받아 쓴다(api.md §4.5.2). 같은 `matnexus.base_url`·`matnexus.token`을 쓰며 새 권한은 필요 없다. `off` = 1.6 동작 |
 | `matnexus.source_max_bytes` · `source_max_points` · `source_timeout_s` · `source_match_rel_tol` | 52428800 · 200000 · 120 · 1e-6 | 원본 파일 크기·행 수 상한, 받기 시간 상한, 열 대조 허용 |
 | `api.inline_max_points` | 200000 | inline run 채널당 점 수 상한(초과 400 — 1.6은 상한 없음) |
+| `alignment.output_elastic_min_steps` | 20 | 해석 출력 간격 `region` 규칙의 탄성 구간 최소 출력 스텝 n_e(testspec.md §5.3, 적용값 = max(설정값, 4·`alignment.toe_fit_min_points`) — 12-03 메인 결정, 1.7 초안 12). G3-15 실측(스텝 수·평가 시간) 뒤 조정 |
 | `solver.lsdyna.license_wait_patterns` · `license_acquired_patterns` | `[]` · `[]` | G3-16에서 사내 LS-DYNA 로그 문구를 확인한 뒤 **사내 PC 설정 파일에만** 채운다(문구 원문을 저장소에 올리지 않음) |
 
 **1.6 결과 재현**: 1.7 기본값은 1.6과 다른 수치·종료 규칙을 켠다. 1.6과 같은 결과가 필요하면 아래 8개를 **모두** 준다(하나라도 빠지면 그 규칙만큼 달라진다). `config_hash`·`input_hash`는 1.6과 다르다(키가 늘었으므로) — 수치와 성공·실패 여부만 같다.
@@ -384,3 +385,4 @@ API 토큰을 만든다. `--name <이름>`(기본 service, `--admin`이면 admin
 | 1.6 → 1.7 | 2026-12-01 | 계약 버전 값 1.7, 패키지 0.7.0(§3.1 규칙), doctor·스모크 스크립트의 기대값. 배포 절차 변경 없음. 업데이트 시 새 설정 키(module-boundaries.md §6 「(1.7)」)는 기본값으로 채워진다. **주의**: 1.7 기본값은 1.6과 다른 수치 규칙을 켠다 — 1.6 결과 재현은 §3.5의 값을 **모두** 준다(12-02 2차 검토로 8개)(7개는 설정 파일, `lsq` `fd_step_min_phys_rel`은 레지스트리 `config/plugins.d/optim.yaml` 또는 요청 `options`). `solver.lsdyna.license_wait_patterns`는 G3에서 문구를 확인한 뒤 사내 PC 설정 파일에 채운다 |
 | 1.6 → 1.7 | 2026-12-02 | (Verifier 검토 반영) §3.5 신설: DB 마이그레이션 불필요(history `item_json`·결과 `result_json`이 TEXT JSON — 열 추가 없음), 새 설정 키 안내(`matnexus.source_fetch` 기본 `auto` 등 MatNexus 원본 조회 키, `api.inline_max_points`, `solver.lsdyna.license_wait_patterns`·`license_acquired_patterns`), 1.6 결과 재현 7개 키 전부와 둘 곳. 12-01 행의 재현 안내(1.6 값 3개를 설정 파일에 명시)는 7개 중 3개뿐이고 `fd_step_min_phys_rel`을 설정 파일 키처럼 적었으므로 같은 행을 §3.5 참조로 정정 |
 | 1.6 → 1.7 | 2026-12-02 | (2차 Verifier 검토 반영) §3.5 1.6 재현 목록에 8번 `engine.abort_consecutive_failures: 0` 추가 — 곡선 없는 평가가 5회 이어진 뒤 회복해 1.6에서 성공하던 잡이 1.7 기본값에서 실패할 수 있으므로 「성공 잡의 수치와 무관」 문구 삭제. 끌 수 없는 `lsq` 규칙에 고정 열 처리 추가 |
+| 1.6 → 1.7 | 2026-12-03 | 12-03 메인 결정: n_e 하한 4·toe_fit_min_points, 기본 20 — §3.5 새 설정 키 표에 `alignment.output_elastic_min_steps`(20, 적용값 max(설정값, 4·`toe_fit_min_points`)) 행 추가(testspec.md §5.3). 1.6 재현 8개 키는 불변(`output_rule: grid_min`이면 n_e를 쓰지 않는다) |

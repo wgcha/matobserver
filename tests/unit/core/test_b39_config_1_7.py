@@ -27,7 +27,7 @@ DEFAULTS_1_7: dict[str, object] = {
     "alignment.noise_min_blocks": 32,
     "alignment.noise_ratio_max": 1.5,
     "alignment.output_rule": "region",
-    "alignment.output_elastic_min_steps": 12,
+    "alignment.output_elastic_min_steps": 20,  # (12-03 메인 결정) 1.7 초안 12
     "alignment.output_max_steps": None,
     # engine (testspec.md §8·§8.2·§8.7·§8.8)
     "engine.selection_objective": "residual_sq",
