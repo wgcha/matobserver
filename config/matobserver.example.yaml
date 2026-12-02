@@ -6,6 +6,9 @@
 # 단위: Python 객체·설정 수치는 SI(m, N, Pa, s, kg/m^3). 접미사 *_s 초, *_m 미터, *_pa 파스칼, *_kg_m3 kg/m^3.
 # 이 파일의 값은 코드 기본값(src/matobserver/core/config.py KEY_SPECS)과 같다 — 단위 테스트가 일치를 검사한다.
 # "미결"/"계약 값 없음" 표시 키는 계약에 확정값이 없어 자리표시/초기값을 둔 것이다.
+# (1.7) 새 키는 파일에 없으면 기본값으로 채워진다. 1.7 기본값은 1.6과 다른 수치·종료 규칙을 켠다 — 1.6 결과 재현 설정은
+# deploy.md §3.5(8개: alignment.output_rule·max_slope_search_max_iter·noise_ratio_max, engine.selection_objective·
+# stages.joint.min_iterations·stages.plastic.two_phase.enabled·abort_consecutive_failures, 레지스트리 lsq fd_step_min_phys_rel).
 
 
 paths:
@@ -35,6 +38,8 @@ api:
   max_runs_per_test: 20
   # api.md §4.3 slots 1..N
   max_slots: 8
+  # api.md §4.5(1.7): inline run 채널당 점 수 상한, 초과 400 CURVE_TOO_MANY_POINTS (1.6은 상한 없음)
+  inline_max_points: 200000
 
 auth:
   # api.md §2: [{name, sha256}] (평문 저장 금지)
@@ -61,6 +66,16 @@ matnexus:
   curve_max_points: 5000
   # deploy.md §2.2 D09(1.3): doctor 연결·토큰 확인용 GET 경로
   probe_path: /api/test-runs?limit=1
+  # api.md §4.2·§4.5.2(1.7): /curve 가 축약인 run 의 원본 /source 조회 (off = 1.6). 요청 tests[].source_fetch 가 우선  [auto | require | off]
+  source_fetch: auto
+  # api.md §4.5.2(1.7): 원본 파일 바이트 상한(50 MiB) -> SOURCE_TOO_LARGE
+  source_max_bytes: 52428800
+  # api.md §4.5.2(1.7): 원본 표 행 수 상한 -> SOURCE_TOO_LARGE
+  source_max_points: 200000
+  # api.md §4.5.2(1.7): /source 받기 시간 상한(s)
+  source_timeout_s: 120
+  # testspec.md §5.5(1.7): /source 열 대조 허용치 r (절대항 r*S_c 와 결합), 범위 (0, 1e-3]
+  source_match_rel_tol: 1.0e-06
 
 worker:
   # api.md §4.12: 워커 취소 폴링(s)
@@ -169,6 +184,10 @@ solver:
     license_error_patterns: [license, LICENSE, lmgrd, FlexNet, Unable to checkout]
     # d3hsp/messag에서 버전 문자열을 뽑는 정규식. 이름 그룹 ver/mode/prec ("mpp d R16.1.0" -> "R16.1.0 MPP d") (계약 값 없음 — 초기값, 환경/운영에서 조정)
     version_pattern: (?:(?P<mode>(?i:smp|mpp))\s+(?P<prec>[sd])\s+)?(?P<ver>R\d+(?:\.\d+)*[^\s|]*)
+    # plugins.md §4.2(1.7): 라이선스 대기 문구 정규식 목록. 비면 분류 없음(1.6). 문구는 G3-16 확인 뒤 사내 설정에만
+    license_wait_patterns: []
+    # plugins.md §4.2(1.7): 라이선스 획득 문구 정규식 목록. 로그에 있으면 대기로 분류하지 않음
+    license_acquired_patterns: []
 
 mesh:
   # plugins.md §4.4 MeshOptions.max_elements (계약 값 없음 — 초기값, 환경/운영에서 조정)
@@ -211,15 +230,24 @@ engine:
     plastic:
       # plugins.md §4.1(1.1): 탄소성 단계 기본 최적화기 (1.0 은 bo)
       optimizer: lsq
+      two_phase:
+        # testspec.md §8.7(1.7): 모드 B plastic 2구간 사용
+        enabled: true
+        # testspec.md §8.7(1.7): 2구간 적용 소성 슬롯 수 하한 k_p (정수 >= 2)
+        min_plastic_slots: 2
+        # testspec.md §8.7(1.7): 1구간 예산 비율 r, 범위 0.1-0.9
+        first_fraction: 0.4
     joint:
       # plugins.md §4.1(1.2): 공동 재정밀화 단계 사용
       enabled: true
       # plugins.md §4.1(1.2): joint 단계 최적화기
       optimizer: lsq
-      # plugins.md §4.1(1.2): joint 상한 (null -> ceil(0.2*N))
+      # plugins.md §4.1(1.2): joint 상한 (null -> (1.7) max(ceil(0.2*N), min_iterations*(d_j+1)), 1.6은 ceil(0.2*N); 명시값은 하한 없이 그대로, testspec.md §8.2)
       max_evaluations: null
       # plugins.md §4.1(1.2): joint 단계 E 범위 ±상대폭
       e_bound_rel: 0.05
+      # testspec.md §8.2(1.7): joint 예약 하한 반복 수 n_it (정수 >= 0, 0 = 1.6). max_evaluations 명시값이 있으면 미적용
+      min_iterations: 3
     friction_check:
       # testspec.md §13(1.4): 탄성 직후 마찰 민감도 체크
       enabled: true
@@ -243,6 +271,10 @@ engine:
     temperature_tol_k: 5.0
     # testspec.md §8.5(1.4): 미보정 압축 탄성 구간 가중 0
     zero_uncalibrated_compression_elastic: true
+  # testspec.md §8(1.7): 단계 최적·정체·joint 채택 기준 (residual_sq = Φ, j_plus_reg = 1.2-1.6 규칙)  [residual_sq | j_plus_reg]
+  selection_objective: residual_sq
+  # testspec.md §8.8(1.7): 곡선 없는 평가 연속 n_f 회면 잡 실패 CONSECUTIVE_RUNS_FAILED (정수 >= 0, 0 = 끔)
+  abort_consecutive_failures: 5
 
 budget:
   # api.md §4.6. 미결(U-2): 자리표시값, plan 해석 예산 결정 대기
@@ -306,6 +338,24 @@ alignment:
   max_slope_band: 0.7
   # testspec.md §5.2(1.6): 창 기울기 잡음 허용 tau (> 0, 창 폭 w_n) (G3-8)
   max_slope_slope_tol: 0.03
+  # testspec.md §5.2(1.7): 맞춤 구간 꺾임 허용 knee_tol, 범위 0.1-0.5
+  max_slope_knee_tol: 0.25
+  # testspec.md §5.2(1.7): 탐색 영역 축소 비 eta, 범위 0 < eta < 1
+  max_slope_search_shrink: 0.5
+  # testspec.md §5.2(1.7): 탐색 영역 축소 최대 횟수 (정수 >= 0, 0 = 직선성 검사 끔 = 1.6)
+  max_slope_search_max_iter: 8
+  # testspec.md §5.4(1.7): 블록 평균 점 수 m (정수 >= 2)
+  noise_block_points: 8
+  # testspec.md §5.4(1.7): R 계산 최소 블록 수 (정수 >= 2)
+  noise_min_blocks: 32
+  # testspec.md §5.4(1.7): 잡음 백색성 비 R 임계 (>= 1, 넘으면 CURVE_NOISE_NOT_WHITE·σ̂ 보정. 1.6 동작은 1e9)
+  noise_ratio_max: 1.5
+  # testspec.md §5.3(1.7): 해석 출력 간격 규칙 (grid_min = 1.0-1.6)  [region | grid_min]
+  output_rule: region
+  # testspec.md §5.3(1.7): 탄성 구간 출력 스텝 n_e, 범위 정수 1-1000 (적용값 = max(설정값, 2*toe_fit_min_points+2))
+  output_elastic_min_steps: 12
+  # testspec.md §5.3(1.7): 출력 스텝 수 상한 (null = 상한 없음, > 0; 넘으면 OUTPUT_INTERVAL_CAPPED) (G3-15)
+  output_max_steps: null
 
 objective:
   # testspec.md §8: 구간 가중 w_k
