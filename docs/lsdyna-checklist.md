@@ -41,7 +41,8 @@ MPP 결과는 분할 수에 따라 미세하게 달라지므로 한 잡 안에�
 | 3 | `scripts\windows\g3_collect.bat` | G3 수집: 오류 덱 1회 + 굽힘·압축 최소 케이스 실행 → `data\g3\g3_report_<UTC>.json` | 케이스당 상한 30분(기본) |
 | 4 | `scripts\windows\g3_pytest.bat` | `pytest -m lsdyna -v -rA` 실행 → `data\g3\pytest_lsdyna.txt`(마스킹본). 이전 마스킹본은 먼저 지운다 | 수십 분 이상 |
 
-- 3번은 `python scripts\g3_collect.py`, 4번은 `pytest -m lsdyna -v`와 같다. bat은 clone의 `.venv`를 쓰고, 4번은 출력에 섞이는 경로·이름을 가린 사본까지 만든다. `pytest`를 직접 돌렸다면 출력을 파일로 저장한 뒤 `.venv\Scripts\python.exe scripts\g3_collect.py --mask-file <파일> --out data\g3\<이름>.txt`로 가린다. 저장은 UTF-8로 하거나(PowerShell: `... | Out-File -Encoding utf8 <파일>`) `g3_pytest.bat`을 쓴다. Windows PowerShell 5.1의 `>`·`Out-File` 기본값은 UTF-16이다 — 도구가 BOM(UTF-8·UTF-16·UTF-32)과 BOM 없는 UTF-16을 알아보지만, UTF-8·UTF-16·UTF-32·cp949 어느 것으로도 읽히지 않는 파일은 깨진 글자로 읽지 않고 거부한다(종료 코드 2, §5).
+- 3번은 `python scripts\g3_collect.py`, 4번은 `pytest -m lsdyna -v`와 같다. bat은 clone의 `.venv`를 쓰고, 4번은 출력에 섞이는 경로·이름을 가린 사본까지 만든다. `pytest`를 직접 돌렸다면 출력을 파일로 저장한 뒤 `.venv\Scripts\python.exe scripts\g3_collect.py --mask-file <파일> --out data\g3\<이름>.txt`로 가린다. 저장은 UTF-8로 하거나(PowerShell: `... | Out-File -Encoding utf8 <파일>`) `g3_pytest.bat`을 쓴다. Windows PowerShell 5.1의 `>`·`Out-File` 기본값은 UTF-16이다 — 도구가 BOM(UTF-8·UTF-16·UTF-32)과 BOM 없는 UTF-16을 알아보지만, UTF-8·UTF-16·UTF-32·cp949 어느 것으로도 읽히지 않는 파일과 알려진 인코딩 섞임 꼴은 깨진 글자로 읽지 않고 거부한다(종료 코드 2, §5). 출력은 한 번에 저장하고 `>>`로 덧붙이지 않는다 — PowerShell 5.1의 `>>`는 기존 파일의 인코딩과 무관하게 UTF-16으로 덧붙여, 한쪽이 깨진 글자로 읽히면 이름·경로를 가리지 못한다(깨진 글자를 되돌리면 복원된다). 섞임 감지는 휴리스틱이라 모든 섞임을 잡는다고 보장하지 않는다(그래서 `>>`를 쓰지 않는 것이 먼저다). 알려진 꼴: UTF-8·cp949로 읽은 파일의 널 바이트, UTF-16으로 읽은 파일의 4KB 블록별 널 바이트 자리 어긋남·ASCII 두 글자를 한 글자로 읽은 꼴의 연속·1바이트 인코딩의 줄바꿈(`0D 0A`, 상위 바이트가 0x0A·0x0D인 글자 U+0A00–0AFF·U+0D00–0DFF)이 든 것, 어느 인코딩이든 한 줄에 CJK 한자·사용자 정의 영역(Private Use)·대체 문자·미할당 글자가 비정상 비율로 나오는 것.
+- 섞이지 않은 파일도 거부될 수 있는 경우(감지 규칙의 오탐, 종료 코드 2): ① 한자 3자 이상이 그 줄의 비ASCII 글자의 절반 이상인 줄 — 예: clone 위치가 `C:\Users\王小明\…`이거나 `データ\試験結果` 같은 폴더라 pytest 출력의 `rootdir:` 줄에 한자가 나오는 경우. 이 판정은 인코딩과 무관하므로 UTF-8로 다시 저장해도 풀리지 않는다 — clone을 ASCII·한글 경로로 옮겨 다시 실행한다. ② UTF-16 출력에 `─`(U+2500)처럼 하위 바이트가 0인 글자가 ASCII보다 많은 4KB 구간이 있는 경우 — UTF-8로 저장(`Out-File -Encoding utf8`)하거나 `g3_pytest.bat`을 쓴다.
 - 3번이 끝나면 화면에 항목별 `[PASS]`/`[FAIL]`/`[INFO]`가 나온다. `FAIL`이 있어도 4번까지 진행한 뒤 함께 게시한다. 단, 3번에서 `LS-DYNA not available (LS-DYNA 없음)`이 나오면 §1 설정을 먼저 고친다.
 - 4번의 `test_g3_collect_item[...]` 시험은 같은 커밋에서 3번이 만든 보고서를 판정한다(해석을 다시 돌리지 않는다).
 
@@ -139,8 +140,11 @@ URL, `@` 토큰, 긴 토큰, 라이선스·호스트 정보 키 뒤의 값, 그�
   시작하는 것. 이 PC 환경변수도 같다)의 값에서는 고정 목록의 튜닝 키워드(`close`, `spread`, `compact`, `scatter`, `balanced`,
   `core`, `cores`, `socket`, `numa`, `service`, `passive`, `fine`, `shm`, `ofi`, `ssh`, `sequential`, `avx2` 등)와 숫자 꼴
   (`0xff`, `KMP_HW_SUBSET`의 `1s`·`4c`)도 뺀다 — `OMP_PROC_BIND: close`가 `closed`를, `I_MPI_PIN_DOMAIN: core`가
-  `tests/unit/core`를 가리지 않게. 목록 밖 낱말(`zbox9`)은 그대로 넣고, 이름의 마디가 `LIC`로 시작하거나 서버·호스트·노드
-  낱말을 담은 변수(`I_MPI_HYDRA_HOST_FILE`, `OMPI_MCA_orte_default_hostfile`)는 튜닝 변수로 보지 않는다.
+  `tests/unit/core`를 가리지 않게. 목록 밖 낱말(`zbox9`)은 그대로 넣고, 이름의 마디가 `LIC`로 시작하거나 서버·호스트·노드·
+  사용자·키·비밀번호·토큰·비밀·인증 낱말(`SERVER`·`HOST`·`NODE`·`SCHEDULER`·`CLUSTER`·`USER`·`KEY`·`PASS`·`TOKEN`·`SECRET`·
+  `AUTH`)을 담은 변수(`I_MPI_HYDRA_HOST_FILE`, `OMPI_MCA_orte_default_hostfile`, `MKL_USER`, `I_MPI_AUTH_KEY`)는 튜닝 변수로
+  보지 않는다(값을 그대로 넣는다). 배치 명령 인자의 `-genv 이름 값`·`-env 이름 값`(앞 글자 `/`도)과 `이름=값` 꼴 인자
+  (`-x KMP_AFFINITY=compact`)도 그 이름이 튜닝 변수면 값에 같은 규칙을 적용한다(`-genv I_MPI_PIN_DOMAIN core`의 `core`).
 - 조각(3자 이상): 이름에 서버·라이선스·호스트·노드·토큰·키·비밀번호·사용자·도메인·프록시 등이 든 환경변수 값, 홈 경로·현재
   폴더·저장소 경로, `CLIENTNAME`·`OneDrive*` 값, 설정의 배치 스크립트 경로와 경로 꼴 배치 명령 인자·배치 환경 값을
   `; , 공백 @ = | : \ /`로 나눈 조각과, 점 표기 조각의 3자 이상 마디(위와 같은 일반 마디 제외). 숫자·버전 꼴(`R16.1.0`,
@@ -164,10 +168,12 @@ U+3164·크메르 U+17B4·이체 선택자·제어 문자)를 지운다(낱말 �
 `Open-MPI`, `LS-PrePost` 등)의 일부이면(2자 도메인 마디 `LS`·`MS`, `dyna`) 그 낱말 안은 치환·검사하지 않는다(`LS-DYNA`가
 `<domain>-DYNA`가 되지 않는다. 낱말 밖의 `LS`는 가린다). pytest 노드 ID(`tests/…py::Test…::test_…[매개변수]`)의 시험 이름·
 매개변수는 대소문자·숫자가 섞인 긴 꼴이어도 긴 토큰으로 보지 않는다(줄째 가리지 않는다). 노드 ID 의 파일 경로·시험 이름
-(공백·줄 처음에서 시작하고 뒤가 공백·줄 끝인 것, 매개변수 `[…]` 제외)에는 키 이름 규칙(`auth`·`token`·`secret` 등이 든 이름
-뒤의 `:`·`=` 값)과 라이선스·호스트 정보 줄 규칙(`license`·`hostname`·`customer` 등)을 적용하지 않는다 — `test_b3_auth.py::
-test_token_never_echoed`, `test_s7_license_retry…`가 그대로 남는다. 노드 ID 밖(뒤에 이어진 `token=…`, 매개변수, 실패 메시지)은
-그대로 가린다. 치환과 잔류
+(공백·줄 처음에서 시작하고 뒤가 공백·줄 끝인 것, 매개변수 `[…]` 제외)은 두 규칙의 치환에서 보호한다 — `test_b3_auth.py::
+test_token_never_echoed`, `test_s7_license_retry…`가 그대로 남는다. 키 이름 규칙(`auth`·`token`·`secret` 등이 든 이름 뒤의
+`:`·`=` 값)은 키가 노드 ID 안에서 시작할 때만 건너뛴다 — 노드 ID 밖의 키는 값이 노드 ID 꼴이어도 가린다(`token: hunter2.py::x`
+→ `token: <redacted>`). 라이선스·호스트 정보 줄(`license`·`hostname`·`customer` 등)인지는 노드 ID 를 포함한 줄 전체로 판정하고,
+거를 때 노드 ID 의 파일 경로·시험 이름만 남긴다 — 매개변수(대괄호 안)와 노드 ID 밖(실패 메시지)은 고정 어휘로 거른다
+(`test_license_server[zbox99] PASSED` → `test_license_server[<redacted>] PASSED`). 치환과 잔류
 검사는 이 도구의 자리표시(`<redacted>`, `<line redacted>`, `<domain>`, `<token>`, `<path>.k` 등) 안을 보지 않는다 — 이름이
 `ted`·`ken`·`main`·`path`처럼 자리표시의 일부여도 자리표시가 깨지거나 검사에 걸리지 않는다. 라이선스·호스트 정보 줄은 고정
 어휘 낱말만 남긴다. 치환 뒤 잔류 검사에 걸린 줄은 줄 전체를 `<line redacted>`로 바꾼다. 입력 파일과 같은 파일로는 쓰지 않는다.
@@ -200,10 +206,10 @@ test_token_never_echoed`, `test_s7_license_retry…`가 그대로 남는다. 노
   뒤에 붙은 조사는 상관없다), 3–4자 ASCII 조각·서버 이름은 밑줄·하이픈까지 낱말로 본다(`r750_x`·`xr750`의 `r750`은 남는다.
   한글 조사가 붙은 `r750에`는 가린다). 잔류 검사도 같은 경계로 보므로 이런 줄은 줄째 가려지지도 않는다.
   ⑦ 고정 어휘 하이픈 낱말(`LS-DYNA`, `MS-MPI` 등) 안의 짧은 이름과, pytest 노드 ID 의 시험 이름·매개변수(`[…]`) 속 긴 토큰
-  꼴, 노드 ID 의 파일 경로·시험 이름 속 키 낱말(`auth`·`token`·`license`)은 남긴다(이 PC 의 민감 값과 같은 이름과 경로는 노드
-  ID 안에서도 가린다).
-  ⑧ 튜닝 변수(`OMP_*`, `KMP_*`, `I_MPI_*`, `MKL_*` 등)의 값이 고정 튜닝 키워드와 같은 이름(`service`, `core`)이면 그 변수에서는
-  넣지 않는다(다른 변수·배치 인자에서는 넣는다).
+  꼴, 노드 ID 의 파일 경로·시험 이름 자체(그 속 키 낱말 `auth`·`token`·`license` 포함)는 남긴다(이 PC 의 민감 값과 같은 이름과
+  경로는 노드 ID 안에서도 가린다. 같은 줄의 매개변수·노드 ID 밖은 위 규칙대로 거른다).
+  ⑧ 튜닝 변수(`OMP_*`, `KMP_*`, `I_MPI_*`, `MKL_*` 등)의 값과 배치 인자 `-genv`·`-env`·`이름=값`으로 넘긴 튜닝 변수의 값이 고정
+  튜닝 키워드와 같은 이름(`service`, `core`)이면 그 자리에서는 넣지 않는다(다른 변수·배치 인자에서는 넣는다).
   그런 단어는 `--mask 단어`(또는 `MATOBSERVER_G3_MASK`)로 지정한다. `--mask` 단어와 3자 이상 사용자명·호스트·도메인은 부분
   문자열로 치환하므로 다른 낱말 일부가 가려질 수 있다.
 
@@ -231,6 +237,7 @@ GitHub 이슈 댓글에 아래를 붙인다. 게시 전에 두 파일을 직접 
 | 종료 코드 1 (`FAILED: unexpected <예외 종류> during stage '<단계>'`) | 처리되지 않은 예외(폴더 권한 오류 등). 트레이스백·예외 메시지는 경로가 들 수 있어 화면에 내지 않고 예외 종류와 단계 이름(`setup`·`mask`·`config`·`collect`·`check`·`write`·`summary`)만 나온다. 쓰다 만 출력 파일은 지운다 | 그 한 줄을 게시. `collect` 단계의 `PermissionError`면 `data\g3\work`(또는 `--workdir`)를 다른 프로그램이 열고 있지 않은지·쓸 수 있는지 확인 후 재실행 |
 | 종료 코드 2 | 설정 파일 없음·YAML 오류·인자 오류 | 메시지대로 수정 |
 | `--mask-file`이 `FAILED: the input file is not text in UTF-8, UTF-16, UTF-32 or cp949` (코드 2) | 입력 파일을 어느 인코딩으로도 깨짐 없이 읽지 못함(깨진 글자로 읽으면 이름이 남을 수 있어 거부). 마스킹본은 없다(이전 파일도 지워짐) | pytest 출력을 UTF-8로 다시 저장(`Out-File -Encoding utf8`)하거나 `scripts\windows\g3_pytest.bat`으로 다시 실행 |
+| `--mask-file`이 `FAILED: the input file mixes text encodings` (코드 2) | 알려진 인코딩 섞임 꼴을 찾음(대개 PowerShell 5.1의 `>>`가 UTF-8·cp949 파일에 UTF-16을 덧붙였거나 그 반대). 깨진 글자로 읽으면 이름이 남아 거부. 마스킹본은 없다(이전 파일도 지워짐). 감지는 휴리스틱이라 섞이지 않은 파일이 걸리기도 한다: 한자가 많은 줄(clone 위치 `C:\Users\王小明\…`, `データ\試験結果`), UTF-16 출력의 `─`가 많은 구간(§2) | pytest 출력 전체를 한 번에 UTF-8로 저장(`>>` 쓰지 않음, `Out-File -Encoding utf8`)하거나 `scripts\windows\g3_pytest.bat`으로 다시 실행. 한자 줄 때문이면 UTF-8 재저장으로는 풀리지 않으니 clone을 ASCII·한글 경로로 옮겨 다시 실행 |
 | `--mask-file`(또는 `g3_pytest.bat`)이 `WARNING: could not read the matobserver config (...)` | 설정을 읽지 못해(파일 없음·YAML 오류) 배치 설정 값(`batch_command`·`batch_env`)의 서버·노드 이름이 가리기 대상에서 빠졌다. 마스킹본은 만들어진다 | `--config`·`MATOBSERVER_CONFIG`·YAML을 고친 뒤 다시 실행. 그럴 수 없으면 게시 전에 마스킹본에서 배치 설정의 서버·노드 이름을 찾아 `--mask 단어`로 다시 실행 |
 | 종료 코드 3 (쓰기 전 검사에 걸림) | 보고서를 쓰지 않음. 화면에 걸린 필드 경로와 종류만 나온다(`format`·`unlisted_field`·`key`, `known_value (equals this PC's user name)`처럼 이름의 종류, `hostname`·`ip_address` 등). 값은 화면에도 나오지 않는다 | `format`·`unlisted_field`·`key`는 도구 문제 — 화면의 `field ...` 줄을 그대로 게시. `known_value`가 숫자 필드면 우연 일치이므로 재실행. 그 밖은 `--log-excerpts`를 썼다면 빼고 재실행, 그래도 같으면 화면 줄을 게시 |
 | `g3_pytest.bat`이 `FAILED: masking did not succeed` (코드 3) | 마스킹본이 없다(이전 파일도 지워짐) | `pytest_lsdyna_raw.txt`는 게시하지 않는다. 통과·실패 테스트 이름만 손으로 적어 게시 |
