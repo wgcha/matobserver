@@ -456,13 +456,13 @@ def _check_counters(opt, ev, d):
     st = opt.state()["impl"]
     assert dg["iterations"] == st["iter"] and dg["final_radius"] == st["radius"]
     assert {k: dg[k] for k in _COUNTERS} == {k: st["robust"][k] for k in _COUNTERS}
-    # degraded 정의(§4.1 표): (i) frozen, (ii) 반경 붕괴·시험점 없음 + 벌점 카운터, (iii) 마지막 야코비안에 고정 열
+    # degraded 정의(§4.1 표, 종료 시점 상태): (i) frozen, (ii) 마지막 반복이 스칼라 전환이거나 마지막 야코비안에 고정 열,
+    # 단 zero_objective는 거짓. 누적 카운터는 판정에 쓰지 않는다
     sig = opt.suggest_stop()
     detail = sig.detail if sig.stop else ""
-    tainted = exp["frozen_columns"] + exp["scalar_fallbacks"] + exp["rejected_trials"]
     last_frozen = bool(st["model"] and st["model"]["kind"] == "gn" and st["model"]["frozen"])
-    assert dg["degraded"] == (detail == "frozen" or (detail in ("radius_collapsed", "no_trial_point") and tainted > 0)
-                              or last_frozen)
+    last_scalar = st["mode"] == "scalar" and not st["gn_off"]
+    assert dg["degraded"] == (detail != "zero_objective" and (detail == "frozen" or last_scalar or last_frozen))
     return dg
 
 
@@ -472,7 +472,8 @@ _O12_QUADS = [(2, 10, 1), (3, 12, 2), (4, 12, 3)]
 @pytest.mark.parametrize("quad", _O12_QUADS, ids=lambda q: "Q{}-{}-{}".format(*q))
 def test_o12_penalty_isolation_counters_and_convergence(make_lsq, quad):
     """스텐실 점의 30%를 벌점(+ 0 잔차)으로 주입(주입 난수 12가지): 벌점 점은 야코비안 열에 쓰이지 않고 `diagnostics()`
-    카운터가 주입 기록과 일치, 주입 없는 경우의 최적점에 도달(‖r‖² ≤ 1e-6 × 초기값, 주입 없는 평가 수의 4배 이내).
+    카운터가 주입 기록과 일치, 주입 없는 경우의 최적점에 도달(‖r‖² ≤ 1e-6 × 초기값, 주입 없는 평가 수의 4배 이내)하고
+    회복해 수렴했으므로 `degraded = false`(종료 시점 판정 — 누적 카운터는 판정에 쓰지 않는다, 12-03).
     주입이 없으면 같은 seed·같은 응답 → 같은 수열."""
     d = quad[0]
     sp, resid, _ = _quad_problem(*quad)
@@ -490,8 +491,9 @@ def test_o12_penalty_isolation_counters_and_convergence(make_lsq, quad):
         o = make_lsq({})
         o.setup(sp, 0, [])
         ev = _run_events(o, resid, lambda e, rng=rng: e["kind"] == "stencil" and rng.random() < 0.3)
-        assert o.suggest_stop().stop
+        assert o.suggest_stop().stop and o.suggest_stop().reason == "converged"
         dg = _check_counters(o, ev, d)
+        assert not dg["degraded"], (iseed, dg)
         for k in _COUNTERS:
             seen[k] += dg[k]
         hit = next((k + 1 for k, e in enumerate(ev) if not e["pen"] and float(e["r"] @ e["r"]) <= 1e-6 * f0), None)
@@ -502,7 +504,8 @@ def test_o12_penalty_isolation_counters_and_convergence(make_lsq, quad):
 
 
 def test_o12_rejected_trials_counted_per_batch(make_lsq):
-    """시험점도 30% 벌점: 깨끗한 중심에서 한 번에 낸 시험점 묶음이 모두 벌점이면 묶음마다 `rejected_trials` + 1."""
+    """시험점도 30% 벌점: 깨끗한 중심에서 한 번에 낸 시험점 묶음이 모두 벌점이면 묶음마다 `rejected_trials` + 1. 끝날 때
+    깨끗한 야코비안이면 거절 이력이 있어도 `degraded = false`."""
     seen = 0
     for quad in _O12_QUADS:
         sp, resid, _ = _quad_problem(*quad)
@@ -511,12 +514,15 @@ def test_o12_rejected_trials_counted_per_batch(make_lsq):
             o = make_lsq({})
             o.setup(sp, 0, [])
             ev = _run_events(o, resid, lambda e, rng=rng: e["kind"] in ("stencil", "trial") and rng.random() < 0.3)
-            seen += _check_counters(o, ev, quad[0])["rejected_trials"]
+            dg = _check_counters(o, ev, quad[0])
+            assert not dg["degraded"], (quad, iseed, dg)
+            seen += dg["rejected_trials"]
     assert seen > 0
 
 
 def test_o12_no_usable_column_switches_to_scalar(make_lsq):
-    """첫 중심 주변의 차분점(재평가 포함)이 모두 벌점 → 그 반복만 스칼라 모드(`scalar_fallbacks` 1), 열은 만들지 않는다."""
+    """첫 중심 주변의 차분점(재평가 포함)이 모두 벌점 → 그 반복만 스칼라 모드(`scalar_fallbacks` 1), 열은 만들지 않는다.
+    그 스칼라 반복에서 끝나면(마지막 반복이 스칼라 전환) `degraded = true`."""
     for quad in _O12_QUADS:
         sp, resid, _ = _quad_problem(*quad)
         o = make_lsq({})
@@ -525,11 +531,13 @@ def test_o12_no_usable_column_switches_to_scalar(make_lsq):
         ev = _run_events(o, resid, lambda e, c0=c0: e["kind"] == "stencil" and e["center"]["u"] == c0)
         dg = _check_counters(o, ev, quad[0])
         assert dg["scalar_fallbacks"] == 1 and dg["retries"] == quad[0] and dg["frozen_columns"] == 0
+        assert o.suggest_stop().stop and o.state()["impl"]["mode"] == "scalar" and dg["degraded"]
 
 
 def test_o12_penalized_center_accepts_penalized_trial(make_lsq):
     """벌점 중심: 출발점이 벌점 영역(x₀ < x*₀ − 0.15, 벌점 J는 경계 쪽으로 줄어든다)이면 스칼라 모드로 돌고, 벌점 시험점도
-    J 비교로 채택될 수 있으며 그때 `rejected_trials`는 늘지 않는다. 깨끗한 영역에 닿으면 최적점에 도달."""
+    J 비교로 채택될 수 있으며 그때 `rejected_trials`는 늘지 않는다. 깨끗한 영역에 닿으면 최적점에 도달(`degraded = false`).
+    벌점 중심의 스칼라 반복 중에 단계가 끝나면(엔진 예산) `degraded = true`."""
     for quad in _O12_QUADS:
         _, m = quad[0], quad[1]
         sp, resid, xs = _quad_problem(*quad, initial=lambda xs: [max(0.0, xs[0] - 0.5)] + [None] * (len(xs) - 1))
@@ -552,7 +560,9 @@ def test_o12_penalized_center_accepts_penalized_trial(make_lsq):
                 if after["center"]["u"] != g["center"]["u"] and after["center"]["bad"]:
                     accepted_pen += 1
         assert accepted_pen >= 1
-        assert o.best()[1] < 1e-12 and not o.state()["impl"]["center"]["bad"]
+        assert o.best()[1] < 1e-12 and not o.state()["impl"]["center"]["bad"] and not o.diagnostics()["degraded"]
+        mid = next(e for e in ev if e["kind"] == "stencil" and e["mode"] == "scalar")  # 벌점 중심 스칼라 반복 진행 중
+        assert mid["center"]["bad"] and mid["diag"]["degraded"]
 
 
 _FB_PATTERNS = {  # 엔진이 explicit 폴백으로 얻은 평가: 공간 구간·시간 구간·간헐
@@ -710,7 +720,7 @@ def test_o13_frozen_column_stalls_then_stops(make_lsq, quad, max_stalls):
                          ids=lambda v: "Q{}-{}-{}".format(*v) if isinstance(v, tuple) else str(v))
 def test_o13_transient_frozen_column_recovers(make_lsq, quad, k_max):
     """(e) 벌점이 처음 k_max 평가 동안만이면, 같은 중심의 재측정에서 고정이 풀린 뒤 신뢰 반경이 `initial_radius` 이상으로
-    돌아가고 주입 없는 경우의 최적점에 도달한다."""
+    돌아가고 주입 없는 경우의 최적점에 도달한다. 회복해 수렴했으므로 `degraded = false`(고정 이력은 카운터에만)."""
     sp, resid, fn, j = _frozen_problem(quad, k_max)
     o = make_lsq({})
     o.setup(sp, 0, [])
@@ -734,11 +744,13 @@ def test_o13_transient_frozen_column_recovers(make_lsq, quad, k_max):
     (t, J), (t0, J0) = o.best(), ref.best()
     assert o.suggest_stop().stop and o.suggest_stop().reason == "converged"
     assert J <= max(1e-12, 10 * J0) and max(abs(t[n] - t0[n]) for n in t) < 1e-5, (J, J0)
+    dg = o.diagnostics()
+    assert dg["frozen_columns"] >= 1 and dg["frozen_stalls"] >= 1 and not dg["degraded"]
 
 
 def test_o13_zero_objective_while_frozen(make_lsq):
-    """목적 0(≤ 1e-28) 도달은 고정 중에도 reason `converged`·detail `zero_objective`. `degraded`는 정의(§4.1 표 (iii) 마지막
-    야코비안에 고정 열)대로 참."""
+    """목적 0(≤ 1e-28) 도달은 고정 중에도 reason `converged`·detail `zero_objective`이고, 마지막 야코비안에 고정 열이
+    있어도 `degraded = false`(§4.1 표 — zero_objective 예외)."""
     sp = ParamSpace(tuple(ParamSpec(f"x{i}", "1", 0.0, 1.0, None, "linear", "elastic") for i in range(3)))
     B = np.random.default_rng(4).normal(size=(8, 2))
     xs = np.array([0.3, 0.65])
@@ -755,7 +767,7 @@ def test_o13_zero_objective_while_frozen(make_lsq):
     _drive(o, fn)
     sig, dg = o.suggest_stop(), o.diagnostics()
     assert (sig.stop, sig.reason, sig.detail) == (True, "converged", "zero_objective")
-    assert o.state()["impl"]["model"]["frozen"] == [2] and dg["frozen_columns"] >= 1 and dg["degraded"]
+    assert o.state()["impl"]["model"]["frozen"] == [2] and dg["frozen_columns"] >= 1 and not dg["degraded"]
     assert o.best()[1] == 0.0
 
 

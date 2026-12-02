@@ -42,9 +42,10 @@
   `stop_detail()`(엔진 로그 `opt_stop=`)은 같은 판정의 묶음 값(`converged`·`max_iter`·`frozen`, 멈추지 않았으면 `none`).
 * `diagnostics()`: `{iterations, retries, frozen_columns, frozen_stalls, scalar_fallbacks, rejected_trials, final_radius,
   degraded}` — `iterations` = `state()["impl"]["iter"]`, `final_radius` = `state()["impl"]["radius"]`, 나머지 카운터 =
-  `state()["impl"]["robust"]`. `degraded`: (i) detail `frozen`, (ii) detail ∈ {`radius_collapsed`, `no_trial_point`}이고
-  `frozen_columns + scalar_fallbacks + rejected_trials > 0`, (iii) 마지막 야코비안(`state()["impl"]["model"]`, 잔차 모형)에
-  고정 열이 있음 — 하나라도 참이면 참.
+  `state()["impl"]["robust"]`. `degraded`는 종료 시점 상태로 판정한다(메인 결정 2026-12-03): (i) detail `frozen`, 또는
+  (ii) 마지막 반복이 스칼라 전환(중심 벌점 또는 쓸 열 없음 — 잔차가 없어 처음부터 스칼라 모드인 것은 제외)이었거나 마지막
+  야코비안(`state()["impl"]["model"]`, 잔차 모형)에 고정 열이 있음. 단 detail `zero_objective`면 거짓. 누적 카운터는 기록만
+  하고 판정에 쓰지 않는다(벌점 평가가 중간에 있었어도 회복해 수렴하면 거짓).
 
 버전: 1.1.0 — 위 항목(차분 간격 하한·벌점 평가 야코비안 격리·고정 열 처리)으로 같은 입력의 제안점이 1.0.0과 달라질 수 있다
 (벌점·고정이 없는 응답에서는 차분 간격 하한만 차이 — 하한이 `fd_step_rel` 이하인 공간에서는 1.0.0과 같은 수열; 상태 형식은
@@ -521,10 +522,9 @@ class LeastSquares(BaseOptimizer):
         detail = self._stop_detail if self._phase == "done" else ""
         m = self._model
         last_jac_frozen = bool(m and m.get("kind") == "gn" and m.get("frozen"))
-        tainted = int(rb["frozen_columns"]) + int(rb["scalar_fallbacks"]) + int(rb["rejected_trials"])
-        degraded = (detail == "frozen"
-                    or (detail in ("radius_collapsed", "no_trial_point") and tainted > 0)
-                    or last_jac_frozen)
+        # 마지막 반복의 스칼라 전환(벌점 중심·쓸 열 없음). 잔차가 없어 영구 스칼라 모드(_gn_off)인 것은 정상 동작
+        last_scalar_fallback = self._mode == "scalar" and not self._gn_off
+        degraded = detail != "zero_objective" and (detail == "frozen" or last_scalar_fallback or last_jac_frozen)
         return {
             "iterations": int(self._iter),
             "retries": int(rb["retries"]),

@@ -153,15 +153,15 @@ def test_detail_and_diagnostics_are_observation_only():
     assert [t for t, _ in log_a] == [t for t, _ in log_b] and a.state() == b.state()
 
 
-# ---------------------------------------------------------------- 3. degraded 조건
+# ---------------------------------------------------------------- 3. degraded 조건(종료 시점 상태, 메인 결정 2026-12-03)
 def test_degraded_i_frozen_stop():
     o, _ = _run(lambda t, k: _res(np.zeros_like(G), pen=True) if t["c"] != 5.0 else _offset_resid(0.1)(t))
     dg = o.diagnostics()
     assert o.suggest_stop().detail == "frozen" and dg["degraded"] and dg["frozen_stalls"] == 9
 
 
-def test_degraded_ii_rejected_trial_then_no_trial_point():
-    """(ii) 시험점 거절(벌점) 1회 뒤 깨끗한 야코비안으로 no_trial_point → 마지막 야코비안은 깨끗해도 degraded."""
+def test_counters_are_recorded_but_not_used_for_degraded():
+    """누적 카운터는 기록만: 시험점 거절(벌점) 1회 뒤 깨끗한 야코비안으로 no_trial_point → degraded 아님."""
     def fn(t, k):
         if k == 3:  # 중심 + 스텐실 2점 뒤 첫 시험점
             return _res(np.zeros_like(G), pen=True)
@@ -171,13 +171,14 @@ def test_degraded_ii_rejected_trial_then_no_trial_point():
     assert log[3][1].penalized and o.state()["impl"]["phase"] == "done"
     dg = o.diagnostics()
     assert o.suggest_stop().detail == "no_trial_point" and o.state()["impl"]["model"]["frozen"] == []
-    assert (dg["rejected_trials"], dg["frozen_columns"], dg["scalar_fallbacks"]) == (1, 0, 0) and dg["degraded"]
+    assert (dg["rejected_trials"], dg["frozen_columns"], dg["scalar_fallbacks"]) == (1, 0, 0) and not dg["degraded"]
 
 
-def test_degraded_ii_not_for_clean_radius_collapse_or_small_steps():
-    """(ii)는 반경 붕괴·시험점 없음에만: 벌점 없는 반경 붕괴는 아니고, 벌점 카운터가 있어도 small_steps 는 아니다."""
+def test_recovered_runs_are_not_degraded():
+    """벌점 없는 반경 붕괴(잔차 없는 스칼라 모드는 전환이 아니다)와, 고정 1회 뒤 회복해 small_steps 로 끝난 단계는 아니다."""
     o, _ = _run(lambda t, k: EvalOutcome((_q2(t) + 0.01) * (1 + 1e-3 * math.sin(1e5 * t["a"] + 3e4 * t["c"])), False))
-    assert o.suggest_stop().detail == "radius_collapsed" and not o.diagnostics()["degraded"]
+    assert o.suggest_stop().detail == "radius_collapsed" and o.state()["impl"]["mode"] == "scalar"
+    assert not o.diagnostics()["degraded"]
 
     def fn(t, k):  # 첫 스텐실의 c 점·반대 방향 재평가가 벌점(고정 1회), 이후 깨끗
         return _res(np.zeros_like(G), pen=True) if k in (2, 3) else _offset_resid(0.1)(t)
@@ -189,8 +190,8 @@ def test_degraded_ii_not_for_clean_radius_collapse_or_small_steps():
     assert o.state()["impl"]["model"]["frozen"] == [] and not dg["degraded"]
 
 
-def test_degraded_iii_engine_stop_with_frozen_last_jacobian():
-    """(iii) 엔진이 단계를 끝낸 시점(최적화기는 아직 진행 중)에 마지막 야코비안에 고정 열 → degraded. 풀린 뒤에는 아니다."""
+def test_degraded_ii_engine_stop_with_frozen_last_jacobian():
+    """(ii) 엔진이 단계를 끝낸 시점(최적화기는 아직 진행 중)에 마지막 야코비안에 고정 열 → degraded. 풀린 뒤에는 아니다."""
     o = LeastSquares({})
     o.setup(SP2, 0, [INIT])
     _drive(o, lambda t, k: _res(np.zeros_like(G), pen=True) if t["c"] != 5.0 else _offset_resid(0.1)(t), n_max=6)
@@ -204,6 +205,46 @@ def test_degraded_iii_engine_stop_with_frozen_last_jacobian():
     st = o.state()["impl"]
     assert not o.suggest_stop().stop and st["model"]["frozen"] == [] and o.diagnostics()["frozen_columns"] >= 1
     assert not o.diagnostics()["degraded"]
+
+
+def test_degraded_ii_last_iteration_scalar_fallback():
+    """(ii) 마지막 반복이 스칼라 전환: 쓸 열이 없어 전환한 반복에서 끝남(no_trial_point) → degraded. 벌점 중심의 스칼라
+    반복 중에 엔진이 끝냄 → degraded, 깨끗한 영역으로 나와 잔차 모드로 수렴하면 아니다."""
+    def no_column(t, k):  # 출발 중심만 깨끗, 그 주변 차분점(재평가 포함)은 모두 벌점
+        return _offset_resid(0.1)(t) if (t["a"], t["c"]) == (INIT["a"], INIT["c"]) else _res(np.zeros_like(G), pen=True)
+
+    o, _ = _run(no_column)
+    dg, st = o.diagnostics(), o.state()["impl"]
+    assert o.suggest_stop().detail == "no_trial_point" and st["mode"] == "scalar" and not st["gn_off"]
+    assert dg["scalar_fallbacks"] == 1 and dg["degraded"]
+
+    def bad_start(t, k):  # a < 0.3 은 벌점 영역(벌점 J 는 경계 쪽으로 줄어든다)
+        if t["a"] < 0.3:
+            return EvalOutcome(PEN_J + 10.0 * (0.3 - t["a"]), True, {f"residual:{i:07d}": 0.0 for i in range(len(G))})
+        return _offset_resid(0.1)(t)
+
+    o = LeastSquares({})
+    o.setup(SP2, 0, [INIT])
+    _drive(o, bad_start, n_max=3)
+    st = o.state()["impl"]
+    assert not o.suggest_stop().stop and st["center"]["bad"] and st["mode"] == "scalar" and o.diagnostics()["degraded"]
+    _drive(o, bad_start)
+    st = o.state()["impl"]
+    assert o.suggest_stop().reason == "converged" and st["mode"] == "gn" and not st["center"]["bad"]
+    assert o.diagnostics()["scalar_fallbacks"] >= 1 and not o.diagnostics()["degraded"]
+
+
+def test_zero_objective_is_never_degraded():
+    """목적 0 도달은 마지막 야코비안에 고정 열이 있어도 degraded 아님."""
+    def fn(t, k):
+        if t["c"] != 5.0:
+            return _res(np.zeros_like(G), pen=True)
+        return _res(np.zeros_like(G) if abs(t["a"] - 0.7) < 0.02 else (t["a"] - 0.7) * G)
+
+    o, _ = _run(fn)
+    dg = o.diagnostics()
+    assert o.suggest_stop().detail == "zero_objective" and o.state()["impl"]["model"]["frozen"] == [1]
+    assert dg["frozen_columns"] >= 1 and not dg["degraded"]
 
 
 # ---------------------------------------------------------------- 4. 상태
