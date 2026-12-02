@@ -33,7 +33,7 @@ def test_engine_failure_traceback_goes_to_job_log(active_env, caplog):
     st = e.get(f"/v1/calibrations/{jid}").json()
     # API 응답은 불변: 코드 + 경로를 가린 문구만
     assert st["status"] == "failed" and set(st["error"]) == {"code", "message"}
-    assert st["error"]["code"] == "MESH_FAILED" and st["error"]["message"].startswith("시편 메시 실패: <path>/")
+    assert st["error"]["code"] == "MESH_FAILED" and st["error"]["message"].startswith(("시편 메시 실패: <path>/", "시편 메시 실패: <path>\\"))
     assert str(e.root) not in str(st)
     # 트레이스백(예외 종류·호출 위치)은 작업 폴더 파일에만
     text = (Path(e.config.get("paths.work_dir")) / jid / "worker_error.log").read_text(encoding="utf-8")
