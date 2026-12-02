@@ -1,4 +1,4 @@
-schema_version: 1.7 · 상태: 초안(MINOR 1.7 — dry-run `max_slope` 기울기에 직선성 검사·탐색 영역 축소, 출력 스텝 상한 참조. 매니페스트·덱 규약 변경 없음) · 2026-12-01
+schema_version: 1.8 · 상태: 초안(MINOR 1.8 — 이 문서는 버전 값만 바뀜: 탄성 직접 산정(testspec.md §8.9)은 레시피·매니페스트·덱 규약을 바꾸지 않는다. 1.7: dry-run `max_slope` 기울기에 직선성 검사·탐색 영역 축소, 출력 스텝 상한 참조) · 2026-12-02
 
 # 레시피 계약 (지그·경계조건)
 
@@ -495,3 +495,4 @@ verification:
 | 1.4 → 1.5 | 2026-11-30 | 배포 개정(deploy.md §1.9–§1.13: 릴리스 패키지 zip·`update.bat`·`rollback.bat`·`dev_update.bat`). 이 문서는 버전 값만 바뀜 |
 | 1.5 → 1.6 | 2026-11-30 | §7.2 `VERIFY_PENETRATION` 압축 예외(`max_slope` 응답은 첫 출력 하중의 탄성 직선 예측 초과분만 판정 — 1.4 구현의 계약 해석을 계약에 올림), `max_slope` 기울기 검사가 testspec.md §5.2 1.6 창 규칙을 따름 |
 | 1.6 → 1.7 | 2026-12-01 | §7.2 dry-run `max_slope` 기울기 검사(verify `max_slope_fit`)가 testspec.md §5.2 1.7 규칙(맞춤 구간 직선성 지표 ρ·탐색 영역 축소)을 그 곡선 자신에 적용, 미해소면 check `detail`에 기록(경고 코드 없음). dry-run 출력 간격에 `alignment.output_max_steps` 적용(testspec.md §5.3). 예약 파라미터 `mo_dtout`·`mo_dtmax`의 이름·단위·덱 규약(§3.2 `*CONTROL_IMPLICIT_AUTO` DTMAX = `&mo_dtmax`)은 그대로 — 값만 새 규칙으로 계산된다. 등록된 레시피는 재검증 없이 그대로 쓴다 |
+| 1.7 → 1.8 | 2026-12-02 | 버전 값만(탄성 직접 산정 testspec.md §8.9 — 레시피·매니페스트·덱 규약·dry-run 검사 변경 없음. 직접 산정은 시험측 곡선에만 적용되고 레시피 기대 곡선 검사 `VERIFY_REFERENCE_CURVE`에는 쓰지 않는다). 등록된 레시피는 재검증 없이 그대로 쓴다 |
