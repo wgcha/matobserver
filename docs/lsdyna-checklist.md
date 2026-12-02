@@ -38,7 +38,7 @@ MPP 결과는 분할 수에 따라 미세하게 달라지므로 한 잡 안에�
 | --- | --- | --- | --- |
 | 1 | `git pull` | 최신 코드 | — |
 | 2 | `scripts\windows\dev_update.bat` | `.venv` 갱신, 토큰 준비, `matobserver doctor` | 수 분 |
-| 3 | `scripts\windows\g3_collect.bat` | G3 수집: 오류 덱 1회 + 굽힘·압축 최소 케이스 실행 → `data\g3\g3_report_<UTC>.json` | 케이스당 상한 30분(기본) |
+| 3 | `scripts\windows\g3_collect.bat` | G3 수집: 오류 덱 1회 + 굽힘·압축 최소 케이스 + (1.7) 압축 출력 간격 규칙 비교(grid_min·region) 실행 → `data\g3\g3_report_<UTC>.json` | 케이스당 상한 30분(기본) |
 | 4 | `scripts\windows\g3_pytest.bat` | `pytest -m lsdyna -v -rA` 실행 → `data\g3\pytest_lsdyna.txt`(마스킹본). 이전 마스킹본은 먼저 지운다 | 수십 분 이상 |
 
 - 3번은 `python scripts\g3_collect.py`, 4번은 `pytest -m lsdyna -v`와 같다. bat은 clone의 `.venv`를 쓰고, 4번은 출력에 섞이는 경로·이름을 가린 사본까지 만든다. `pytest`를 직접 돌렸다면 출력을 파일로 저장한 뒤 `.venv\Scripts\python.exe scripts\g3_collect.py --mask-file <파일> --out data\g3\<이름>.txt`로 가린다. 저장은 UTF-8로 하거나(PowerShell: `... | Out-File -Encoding utf8 <파일>`) `g3_pytest.bat`을 쓴다. Windows PowerShell 5.1의 `>`·`Out-File` 기본값은 UTF-16이다 — 도구가 BOM(UTF-8·UTF-16·UTF-32)과 BOM 없는 UTF-16을 알아보지만, UTF-8·UTF-16·UTF-32·cp949 어느 것으로도 읽히지 않는 파일과 알려진 인코딩 섞임 꼴은 깨진 글자로 읽지 않고 거부한다(종료 코드 2, §5). 출력은 한 번에 저장하고 `>>`로 덧붙이지 않는다 — PowerShell 5.1의 `>>`는 기존 파일의 인코딩과 무관하게 UTF-16으로 덧붙여, 한쪽이 깨진 글자로 읽히면 이름·경로를 가리지 못한다(깨진 글자를 되돌리면 복원된다). 섞임 감지는 휴리스틱이라 모든 섞임을 잡는다고 보장하지 않는다(그래서 `>>`를 쓰지 않는 것이 먼저다). 알려진 꼴: UTF-8·cp949로 읽은 파일의 널 바이트, UTF-16으로 읽은 파일의 4KB 블록별 널 바이트 자리 어긋남·ASCII 두 글자를 한 글자로 읽은 꼴의 연속·1바이트 인코딩의 줄바꿈(`0D 0A`, 상위 바이트가 0x0A·0x0D인 글자 U+0A00–0AFF·U+0D00–0DFF)이 든 것, 어느 인코딩이든 한 줄에 CJK 한자·사용자 정의 영역(Private Use)·대체 문자·미할당 글자가 비정상 비율로 나오는 것.
@@ -50,8 +50,8 @@ MPP 결과는 분할 수에 따라 미세하게 달라지므로 한 잡 안에�
 
 | 옵션 | 용도 |
 | --- | --- |
-| `--skip-dense` | 조밀 간격 압축 케이스(가장 오래 걸림)를 뺀다 |
-| `--only bending` / `compression` / `compression_dense` / `error` | 일부 케이스만 (쉼표로 여러 개) |
+| `--skip-dense` | 조밀 간격 압축 케이스(1.6 규칙 grid_min, 가장 오래 걸림)를 뺀다. region 케이스는 남지만 두 규칙 비교(G3-R)는 `info`가 된다 |
+| `--only bending` / `compression` / `compression_dense` / `compression_region` / `error` | 일부 케이스만 (쉼표로 여러 개). `compression`은 압축 세 케이스 모두 |
 | `--timeout 600` | 케이스당 시간 상한(초). 기본 = min(`solver.run_timeout_s`, 1800), 오류 덱은 300 |
 | `--ncpu 2` | 코어 수(기본 `solver.lsdyna.ncpu`) |
 | `--label 태그` | 보고서에 남길 태그. 고정 선택지 `no-license`·`with-license`·`rerun`·`smp`·`mpp`·`dense`·`other` 중 하나 |
@@ -61,7 +61,7 @@ MPP 결과는 분할 수에 따라 미세하게 달라지므로 한 잡 안에�
 | `--keep-workdir` | 실행 폴더 `data\g3\work`를 지우지 않는다(기본: 전 항목 통과 시 삭제, 실패 시 보존) |
 | `--workdir 폴더` | 실행 폴더 변경. 시작할 때 비우므로 이 도구가 만든 폴더나 빈 폴더만 받고, 출력 폴더(`data\g3`) 자체나 그 상위·보고서가 든 폴더는 거부한다 |
 
-선택 — 라이선스가 없는 상태 관찰(§5 G3-L): 라이선스를 쓸 수 없는 상태에서 아래를 한 번 실행한다. 오류 덱 1회만 돌려 설정한 라이선스 문구의 일치 횟수와 대기 시간을 남긴다(로그 원문은 보고서에 싣지 않는다).
+선택 — 라이선스가 없는 상태 관찰(§5 G3-L, §8 G3-16): 라이선스를 쓸 수 없는 상태에서 아래를 한 번 실행한다. 오류 덱 1회만 돌려 설정한 라이선스 오류 문구의 일치 횟수, (1.7) 대기·획득 문구 설정의 패턴별 일치 여부(불리언)와 대기 시간을 남긴다(로그 원문은 보고서에 싣지 않는다).
 
 ```
 scripts\windows\g3_collect.bat --only error --timeout 300 --label no-license
@@ -78,8 +78,9 @@ scripts\windows\g3_collect.bat --only error --timeout 300 --label no-license
 | G3-T2 | 오류 종료 문구(일부러 틀린 덱) | `cases.error_deck.judge`, `log_probes.error_termination` | `termination_patterns.error`, 배치 종료 코드 |
 | G3-B | binout에 추출기가 읽는 키가 있는가(rcforc·nodout·glstat) | `cases.*.binout.blocks`(블록 → 변수·모양, `ids`·`side` 값) | `rcforc_side_codes`, 변수명 |
 | G3-I | implicit이 explicit 폴백 없이 수렴했는가 | `cases.*.state`·`mode_used`·`fallback_used`·`log_probes` | 레시피 implicit 제어 카드 |
-| G3-S | 평가 1회 스텝 수·소요 시간 | `cases.*.steps`(`n_steps`, `min_steps_from_dtmax`, `seconds_per_step`), `elapsed_s` | 설계 검토 H3, `alignment.output_oversample`·`elastic_min_points` |
-| G3-L | 라이선스 대기가 없었는가 | `cases.*.started_utc`·`ended_utc`·`first_file_s`(시작 후 첫 로그·binout이 생긴 시각)·`license_waits`·`judge.license_pattern_hits`(설정 문구별 일치 횟수) | 설계 검토 H5, `license_error_patterns` |
+| G3-S | 평가 1회 스텝 수·소요 시간 | `cases.*.steps`(`n_steps`, `min_steps_from_dtmax` = 엔진 결과 `cases[].output_steps`와 같은 식, `seconds_per_step`), `elapsed_s`, `cases.*.output_rule` | 설계 검토 H3, `alignment.output_oversample`·`elastic_min_points` |
+| G3-R | (1.7) 압축 출력 간격 규칙 region 대 grid_min: 엔진 격자 위 하중–변위 최대 차 ≤ 최대 하중의 0.5%(G3-15) | `output_rule_check`(`steps_*`·`output_steps_*`·`elapsed_s_*`·`force_max_rel_error`·`initial_stiffness_rel_error`·`bending_same_interval`) | `alignment.output_rule`·`output_elastic_min_steps`·`output_max_steps` |
+| G3-L | 라이선스 대기가 없었는가 | `cases.*.started_utc`·`ended_utc`·`first_file_s`(시작 후 첫 로그·binout이 생긴 시각)·`license_waits`·`judge.license_pattern_hits`(설정 문구별 일치 횟수), (1.7) `judge.license_wait_pattern_matched`·`license_acquired_pattern_matched`(패턴별 불리언)·`judge.license_wait_check`(실행기 대기 분류 조건 대조) | 설계 검토 H5, `license_error_patterns`, (1.7) `license_wait_patterns`·`license_acquired_patterns` |
 | G3-D | 잡 1건(기본 평가 횟수)의 디스크 여유 | `cases.*.disk`(종류별 바이트), `disk.work.free_bytes` | `solver.keep_all_files`·`keep_d3plot` |
 | G3-M | 보고서에 민감 문자열이 남지 않았는가 | `masking.leak_check` | — |
 
@@ -90,7 +91,8 @@ scripts\windows\g3_collect.bat --only error --timeout 300 --label no-license
 | `error_deck` | 알 수 없는 키워드가 든 덱 | 오류 종료 문구, 배치 기동·라이선스 확인(가장 먼저) |
 | `bending` | 3점굽힘 64×10×4 mm, hex8 40×5×4, 탄소성, 처짐 4 mm | 굽힘 평가 1회 비용 |
 | `compression` | 축대칭 원기둥 D10·h10 mm, ELFORM 15 12×24, 폴리머형 테이블, μ 0.1, 공칭 변형률 0.3, 균일 출력 간격 | 압축 평가 1회 비용(기준) |
-| `compression_dense` | 위와 같고 출력 간격·implicit `DTMAX`만 엔진 규칙(탄성 구간이 비교 구간의 3%)으로 축소 → 최소 약 4,000스텝 | 설계 검토 H3의 실제 비용 |
+| `compression_dense` | 위와 같고 출력 간격·implicit `DTMAX`만 엔진 1.6 규칙 `grid_min`(탄성 구간이 비교 구간의 3%)으로 축소 → 최소 약 4,000스텝 | 설계 검토 H3의 실제 비용 |
+| `compression_region` | (1.7) 위와 같고 출력 간격만 엔진 1.7 기본 규칙 `region`(같은 3%, n_e 적용값 = max(`output_elastic_min_steps`, 4·`toe_fit_min_points`)) → 최소 약 740스텝. `--skip-dense`여도 돈다 | G3-15: 1.7 규칙의 실제 비용과 `compression_dense`와의 하중–변위 차 |
 
 보고서에 싣는 것과 싣지 않는 것(공개 게시 전제). 보고서의 모든 문자열 필드는 스크립트의 필드별 규칙표(`FIELD_RULES`)에서
 「닫힌 어휘(스크립트에 적힌 고정 목록) / 닫힌 형식(버전·시각처럼 이름이 들어갈 자리가 없는 정규식 전체 일치)」 중
@@ -98,13 +100,13 @@ scripts\windows\g3_collect.bat --only error --timeout 300 --label no-license
 
 | 구분 | 내용 |
 | --- | --- |
-| 싣는다 | 숫자·불리언·열거 값(상태, 판정, 스텝 수, 시간, 바이트), 고정 어휘로 된 binout 블록·변수 이름(그 밖의 이름은 개수만), `R16.1.0 MPP d` 꼴 버전(점 0–2개. 점 없는 `R740`은 `SMP`/`MPP`가 붙었을 때만, 아니면 `other`), 고정 목록의 파일명, 문구별 일치 횟수 |
+| 싣는다 | 숫자·불리언·열거 값(상태, 판정, 스텝 수, 시간, 바이트, 출력 규칙 `uniform`·`grid_min`·`region`), 고정 어휘로 된 binout 블록·변수 이름(그 밖의 이름은 개수만), `R16.1.0 MPP d` 꼴 버전(점 0–2개. 점 없는 `R740`은 `SMP`/`MPP`가 붙었을 때만, 아니면 `other`), 고정 목록의 파일명, 문구별 일치 횟수, (1.7) 대기·획득 문구 설정의 패턴별 일치 여부(불리언, 설정 순서)와 대기 분류 조건 대조(불리언·출력 단계 수), 출력 규칙 비교 수치(하중–변위 곡선 자체는 싣지 않는다) |
 | 파일명 | LS-DYNA 표준 출력 이름(`d3hsp`, `messag`, `binout`·`binout0000`, `d3plot`·`d3plot01`, `d3dump`, `glstat`, `mes0000` 등)과 이 도구가 만드는 정확한 이름(`main.k`, `mo_*.k`, `mo_run.log` 등)만 그대로 싣는다. 모르는 파일명은 이름을 싣지 않고 `<other>`(+ 아는 확장자 `.k`·`.log` 등)로만 적는다 |
 | 로그 버전 줄 | 원문 줄을 싣지 않고 닫힌 형식 캡처만: 버전(`R16.1.0`), 리비전(`R16.1-117-g…`), `smp`/`mpp`, 정밀도(`log_probes.version_line.captures`). 버전은 점이 1–2개인 꼴(`R16.1`, `R16.1.0`)이거나 바로 앞에 `Version :`·`Revision`·`smp`/`mpp`가 있을 때만 받는다 — `Hostname R740 version`의 `R740`, IPv4 꼴 `R10.20.30.40`은 싣지 않는다 |
 | 종료 문구 | 일치한 글자·공백 꼴만(`log_probes.*_termination.forms`) |
 | 걸러서 싣는다 | 그 밖의 로그 예시 줄(`log_probes.*.examples`)과 `--log-excerpts`의 앞·끝 줄: 고정 어휘의 낱말·숫자(8자리까지)·날짜·시각(`2026-12-02`, `2026.12.02`, `12/02/26`, `10:00:00.12`, ISO `2026-12-02T10:00:00+09:00`, 요일·월 약자 `Wed`·`Dec`·`(수)`, `오전`·`오후` — 한국어 Windows `%DATE%`·`%TIME%` 꼴 포함)·점이 든 버전 토큰만 남기고 나머지 토큰은 `<redacted>`. 낱말과 숫자를 붙인 이름 꼴(`cpu-12`, `node-07`, `host-1`, `linux-x64-01`)은 낱말이 어휘에 있어도 `<redacted>`. 라이선스·호스트 정보 키가 든 줄은 예시에서 빼거나 줄째 `<redacted>`. 이 PC의 사용자·호스트·도메인·`--mask` 단어와 같은 낱말도 `<redacted>` |
-| 싣지 않는다 | 경로, 명령줄 인자, 환경변수 값, 정규식 본문, 종료 메시지 원문, 예외 메시지(예외는 고정 목록의 이름만), 라이선스·대기 관련 줄(횟수만), 모르는 파일명 |
-| 설정 요약 | `batch_command`는 실행기 종류(`cmd`·`python` 등 아는 이름, 아니면 `other`)·인자 수·치환 키(고정 목록)만. `batch_env`는 고정 목록(`MO_NCPU` 같은 이 도구의 변수, `LSTC_LICENSE`·`LSTC_LICENSE_SERVER`·`LSTC_FILE`·`LSTC_MEMORY`·`OMP_NUM_THREADS` 같은 LS-DYNA·라이선스·OpenMP·MPI 표준 변수)에 있는 이름만 설정 여부와 함께 싣고, 나머지는 이름 없이 개수(`other_count`)만. 문구 정규식은 기본값 여부만 |
+| 싣지 않는다 | 경로, 명령줄 인자, 환경변수 값, 정규식 본문, 종료 메시지 원문, 예외 메시지(예외는 고정 목록의 이름만), 라이선스·대기·획득 관련 줄(횟수·불리언만), 모르는 파일명 |
+| 설정 요약 | `batch_command`는 실행기 종류(`cmd`·`python` 등 아는 이름, 아니면 `other`)·인자 수·치환 키(고정 목록)만. `batch_env`는 고정 목록(`MO_NCPU` 같은 이 도구의 변수, `LSTC_LICENSE`·`LSTC_LICENSE_SERVER`·`LSTC_FILE`·`LSTC_MEMORY`·`OMP_NUM_THREADS` 같은 LS-DYNA·라이선스·OpenMP·MPI 표준 변수)에 있는 이름만 설정 여부와 함께 싣고, 나머지는 이름 없이 개수(`other_count`)만. 문구 정규식(종료·라이선스 오류·버전, (1.7) 대기·획득)은 기본값 여부와 개수만 |
 
 쓰기 전 검사: ① 규칙표 검사(위) ② 마스킹과 별도 방식의 잔류 검사 — IP(v4·v6), 호스트 이름 꼴, 드라이브/UNC/역슬래시 경로,
 URL, `@` 토큰, 긴 토큰, 라이선스·호스트 정보 키 뒤의 값, 그리고 이 PC의 민감 값(아래 「민감 값」)과 같은 토큰. 이름과 같은지 볼 때
@@ -251,8 +253,10 @@ GitHub 이슈 댓글에 아래를 붙인다. 게시 전에 두 파일을 직접 
 | G3-B FAIL | binout 변수명·블록 구조가 추정과 다름 | 게시 → 추출기 코드 수정(개발 측). `binout.blocks` 전체가 근거 |
 | G3-I FAIL | implicit 발산 또는 explicit 폴백 사용 | 게시(`implicit_judge`·`implicit_log_probes` 포함) → 레시피 implicit 제어 카드 조정(개발 측) |
 | G3-S FAIL (`n_steps` 없음) | glstat `cycle`·로그 `Problem cycle`을 찾지 못함 | 게시 → 로그 발췌로 스텝 수 문구 확인(개발 측) |
+| G3-R FAIL | (1.7) region 출력이 grid_min보다 성겨 하중–변위 차가 최대 하중의 0.5%를 넘음 | 게시(`output_rule_check` 전체) → `alignment.output_elastic_min_steps`·`output_oversample` 조정 또는 `output_rule: grid_min` 회신(설정만, 개발 측 판단) |
+| G3-R `info` | `compression_dense`·`compression_region` 중 하나가 없거나 정상 종료하지 못함(`--skip-dense`·`--only` 포함) | 두 케이스를 함께 돌려 다시 게시(`--only compression_dense,compression_region`) |
 | G3-S 통과지만 평가 1회가 수 분 이상 | 잡 1건이 하루 단위가 될 수 있음(H3) | 게시 → 임시 완화값(`alignment.output_oversample` 4 → 1–2, `alignment.elastic_min_points` 축소) 회신 후 적용 |
-| G3-L FAIL | 라이선스 재시도가 있었거나 첫 로그가 120초 넘게 늦음(대기열 의심) | 게시 → 대기열 설정이면 `license_error_patterns`로는 잡히지 않으므로 아래 「잡 실행 중 수동 중단」 절차 적용 |
+| G3-L FAIL | 라이선스 재시도가 있었거나 첫 로그가 120초 넘게 늦음(대기열 의심) | 게시 → 대기열 설정이면 `license_error_patterns`로는 잡히지 않으므로 §8 G3-16 절차(대기·획득 문구를 사내 설정에만 등록)와 §7 「잡 실행 중 수동 중단」 적용 |
 | G3-D FAIL | 평가 폴더 크기 × 기본 평가 횟수 > 여유 공간 | 디스크 확보 또는 `solver.keep_all_files: false`·`keep_d3plot` 확인. binout 크기를 게시 |
 
 `pytest -m lsdyna`:
@@ -279,6 +283,8 @@ GitHub 이슈 댓글에 아래를 붙인다. 게시 전에 두 파일을 직접 
 | binout 변수명 | elout/solid `sig_xx`, nodout `x_displacement` | `cases.*.binout.blocks` |
 | `solver.lsdyna.termination_patterns` | Normal/Error termination(공백 포함 2종) | G3-T1·T2, `log_probes.normal_termination`·`error_termination`의 `forms`(일치한 글자·공백 꼴) |
 | `solver.lsdyna.license_error_patterns` | license, lmgrd, FlexNet, Unable to checkout | 라이선스 없는 상태 보고서(§2 선택 항목)의 `judge.license_pattern_hits`·`log_probes.license.count`. 문구 원문은 보고서에 없으므로, 일치 횟수가 0이면 `data\g3\work`의 로그를 직접 열어 문구만 옮겨 적는다(서버 이름 제외) |
+| (1.7) `solver.lsdyna.license_wait_patterns`·`license_acquired_patterns` | `[]`(분류 없음 = 1.6) | §8 G3-16 — 로컬 로그로 확인해 **사내 PC 설정에만** 등록, 등록 뒤 보고서의 `judge.license_wait_pattern_matched`·`license_wait_check` |
+| (1.7) `alignment.output_elastic_min_steps`·`output_max_steps` | 20 · null | §8 G3-15 — G3-R·G3-S(`compression_region`)와 실제 잡 비교 |
 | `solver.lsdyna.version_pattern` | `R\d+…(SMP|MPP)` | G3-V, `log_probes.version_line.captures` |
 | 초기 관통·수렴 실패 문구 | 정규식 기본값 | `log_probes.penetration`·`convergence` 예시 줄 |
 | `solver.yaml` → `long_format` | `auto` | S-9 |
@@ -292,5 +298,15 @@ GitHub 이슈 댓글에 아래를 붙인다. 게시 전에 두 파일을 직접 
 | --- | --- | --- |
 | 1 | 결과 반영 | 설정만 고치면 되는 항목은 `config\matobserver.yaml` 수정 후 3·4번 재실행. 코드 수정이 필요하면 개발 측 수정 → `git pull`부터 다시 |
 | 2 | 가상 시험 역식별 | 참값 카드로 LS-DYNA를 1회 돌려 만든 곡선(메시 크기를 달리하고 잡음을 더함)을 시험 곡선으로 넣어 식별한다. 참값을 아는 상태에서 솔버 루프·정렬·추출 전체를 확인하는 단계(설계 검토 M9). 절차·도구는 G3 수집 결과를 본 뒤 정한다 |
-| 3 | 잡 실행 중 수동 중단 | 연속 실패 차단기가 들어가기 전(계약 1.7 예정)에는 요청 `budget.run_timeout_s`를 평가 1회 실측 시간의 2–3배로 짧게 주고, `GET /v1/calibrations/{job_id}`의 진행을 지켜본다. 평가가 연달아 시간 초과로 끝나면 `POST /v1/calibrations/{job_id}/cancel`로 끊는다([api.md §4.6·§4.12](contracts/api.md)) |
+| 3 | 잡 실행 중 수동 중단 | (1.7) 연속 실패 차단(`engine.abort_consecutive_failures`, 기본 5 — 곡선 없는 평가가 연달아 5회면 잡 실패 `CONSECUTIVE_RUNS_FAILED`, [testspec.md §8.8](contracts/testspec.md))이 최후 방어다. 그래도 요청 `budget.run_timeout_s`는 평가 1회 실측 시간의 2–3배로 짧게 주고 `GET /v1/calibrations/{job_id}`의 진행을 지켜본다. 차단 전에 끊으려면 `POST /v1/calibrations/{job_id}/cancel`([api.md §4.6·§4.12](contracts/api.md)) |
 | 4 | 기록 | 설정 변경으로 해결한 항목은 [decisions.md](decisions.md)에 1줄. 계약 변경이 필요하면 MINOR 개정 |
+
+## 8. (1.7) G3-15·G3-16 — 수집 도구 범위와 로컬 확인
+
+계약 [module-boundaries.md §8.1](contracts/module-boundaries.md) G3-15·G3-16. ①은 수집 도구가 보고서에 싣는 것(공개 게시 가능), ②는 수집 도구 밖에서 사내 PC에서만 하는 확인이다. ②의 원문(로그 문구·경로·서버 이름)은 공개 저장소·이슈에 올리지 않는다.
+
+| ID | ① 수집 도구(`g3_collect.bat`, 보고서) | ② 로컬 확인(사내 PC) | 결과 반영 |
+| --- | --- | --- | --- |
+| G3-15 출력 간격·스텝 수 | `compression_dense`(1.6 규칙 `grid_min`)·`compression_region`(1.7 기본 `region`) 두 케이스를 같은 모델(축대칭 원기둥, Ω1 = 창의 3%)로 돌린다. 출력 간격은 엔진 공개 함수(`engine.alignment.output_dx`)로 계산한다. 보고서 `output_rule_check`: 두 케이스의 실제 implicit 스텝 수(`steps_*`, glstat `cycle`·`Problem cycle`)와 DTMAX가 강제하는 최소 스텝 수(`output_steps_*` — 엔진 결과 `cases[].output_steps`와 같은 식), 경과 시간(`elapsed_s_*`), 엔진 5단계 격자 위 하중–변위 최대 차 / 최대 하중(`force_max_rel_error`, **G3-R 판정 ≤0.5%**), Ω1 직선 맞춤 기울기 차(`initial_stiffness_rel_error`, 기록), 굽힘 G2 비율(Ω1 20%)에서 두 규칙이 같은 간격인지(`bending_same_interval`, 계산만 — 굽힘은 실행하지 않는다) | 실제 시험 곡선(정렬이 정한 x_e)으로 같은 요청을 `alignment.output_rule: region`·`grid_min` 두 설정으로 `lsdyna` 잡 실행 → 결과 `metadata.tests[].cases[].output_steps`, 평가 1회 시간(history `wall_time_s`), 식별 결과(E·테이블 노드) 차를 기록. 굽힘은 Ω1 점 수가 하한(30)보다 적은 곡선일 때만 두 규칙이 다르다(testspec.md §5.3 조건) | `alignment.output_elastic_min_steps`(20)·`output_max_steps`(null)·`budget.*` 자리표시값 — 결과를 게시한 뒤 회신으로 조정, decisions.md에 1줄 |
+| G3-16 라이선스 대기 | 라이선스 관련 줄 원문은 싣지 않는다. 종료 판정, 첫 로그까지의 지연(`first_file_s`, 120 s 초과면 대기열 의심), 재시도 횟수(`license_waits`), `license_error_patterns` 문구별 일치 횟수(`judge.license_pattern_hits`), 대기·획득 문구 설정의 패턴별 일치 여부(`judge.license_wait_pattern_matched`·`license_acquired_pattern_matched`, 설정 순서의 불리언 — 설정이 비면 빈 목록), 실행기 대기 분류 조건 대조(`judge.license_wait_check`: `wait_phrase`·`output_steps`(binout 시간 단계 수)·`acquired_phrase`·`license_wait` — 분류는 시간 초과로 끝난 시도에만 적용된다), 설정 요약의 패턴 개수(`config.solver.lsdyna.license_wait_patterns.n`) | 라이선스 없는 상태로 `--only error --label no-license`를 한 번 돌린 뒤 `data\g3\work`(`--keep-workdir`)의 로그(`d3hsp`·`messag`·`mes####`·표준 출력 `mo_run.log`)를 직접 열어 오류로 끝나는지 대기열에서 기다리는지 본다. 대기형이면 대기 문구와 획득 문구(서버 이름·사용자명을 뺀 고정 부분)를 정규식으로 **사내 PC 설정 파일(`config\matobserver.yaml`)에만** `solver.lsdyna.license_wait_patterns`·`license_acquired_patterns`에 등록하고, 같은 명령을 다시 돌려 보고서의 `license_wait_pattern_matched`가 참이고 `license_wait_check.license_wait`가 참인지(라이선스가 있는 상태에서는 거짓인지) 확인한다. `license_wait_check`는 실행기와 같은 판정 함수(`license_wait_evidence` + binout 시간 단계 수)로 S-22 분류 조건을 대조한 값이다 | 보고서(불리언·횟수)만 게시. 문구 원문은 게시하지 않는다 |
+

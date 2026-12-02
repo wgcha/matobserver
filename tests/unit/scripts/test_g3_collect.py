@@ -2218,14 +2218,15 @@ def test_license_pattern_booleans_and_wait_check(tmp_path):
 
 
 def test_collect_license_wait_report_carries_booleans_not_phrases(tmp_path, monkeypatch):
-    """라이선스 대기열 모사(오류 덱): 보고서에는 패턴 일치 불리언·분류 결과·횟수만, 대기·획득 문구 원문과 정규식은 없다."""
+    """라이선스 대기열 모사(굽힘 케이스, 시도 상한 1 s): 보고서에는 패턴 일치 불리언·분류 결과·횟수만, 대기·획득 문구
+    원문과 정규식은 없다."""
     ss = g.load_support()
     ss.set_behavior(monkeypatch, tmp_path, {"implicit": "license_wait", "wait_logs": ["stdout", "d3hsp"]})
     cfg = ss.fake_config(**{"solver.lsdyna.license_wait_patterns": [ss.LICENSE_WAIT_PATTERN],
                             "solver.lsdyna.license_acquired_patterns": [ss.LICENSE_ACQUIRED_PATTERN]})
     work = tmp_path / "work"
-    raw = g.collect(cfg, work, only=["error"], timeout_s=1.0, label="no-license")
-    err = raw["cases"]["error_deck"]
+    raw = g.collect(cfg, work, only=["bending"], error_deck=False, timeout_s=1.0, label="no-license")
+    err = raw["cases"]["bending"]
     assert err["state"] == "license_timeout" and err["license_waits"] >= 1, err.get("state")
     assert err["judge"]["license_wait_pattern_matched"] == [True]
     assert err["judge"]["license_acquired_pattern_matched"] == [False]

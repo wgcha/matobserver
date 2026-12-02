@@ -21,7 +21,7 @@ import pytest
 pytestmark = pytest.mark.lsdyna
 
 REPO = Path(__file__).resolve().parents[3]
-ITEMS = ("G3-V", "G3-T1", "G3-T2", "G3-B", "G3-I", "G3-S", "G3-L", "G3-D", "G3-M")
+ITEMS = ("G3-V", "G3-T1", "G3-T2", "G3-B", "G3-I", "G3-S", "G3-R", "G3-L", "G3-D", "G3-M")
 
 
 def _load():
@@ -73,7 +73,8 @@ def g3_report(tmp_path_factory):
 
 @pytest.mark.parametrize("item_id", ITEMS)
 def test_g3_collect_item(g3_report, item_id):
-    """G3-V 버전, T1·T2 종료 문구, B binout 키, I implicit 수렴, S 스텝 수·시간, L 라이선스 대기, D 디스크, M 마스킹."""
+    """G3-V 버전, T1·T2 종료 문구, B binout 키, I implicit 수렴, S 스텝 수·시간, (1.7) R 출력 간격 규칙 region 대 grid_min,
+    L 라이선스 대기, D 디스크, M 마스킹."""
     items = {i["id"]: i for i in g3_report["judgement"]}
     assert item_id in items, f"{item_id} was not judged: {sorted(items)}"
     it = items[item_id]
