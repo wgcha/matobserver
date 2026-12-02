@@ -8,6 +8,14 @@
   `preflight` 는 ①–⑨ 가 모두 통과한 뒤에만 호출한다 (불완전한 입력으로 엔진을 부르지 않는다).
 * MatNexus 에 닿지 못하면(`UpstreamUnavailable`) 검증을 중단하고 502 로 보고한다.
 * 플러그인이 낸 `Issue` 는 error -> `details[]`, warning -> `warnings[]` 로 옮긴다 (코드·field·context 유지).
+  (1.7) 1.7 코드(400 `CURVE_TOO_MANY_POINTS`·`SOURCE_*`, 경고 `WARNING_CODES_1_7` — 예: 엔진 preflight 의 `BUDGET_BELOW_RECOMMENDED`)는
+  `context`(라우팅 키 test_key·run_id·slot·param 을 뺀 나머지)를 함께 싣는다. 1.6 이하 코드는 context 가 없다(api.md §7.1, result.md §4.10).
+* (1.7) ⑤ MatNexus run 은 `tests[].source_fetch`(생략 = 설정 `matnexus.source_fetch`)로 `/curve` 가 축약이면 원본 `/source` 를 받는다
+  (api.md §4.5.2). 필수 x 채널은 TestSpec 의 변위 채널 선택 함수(`testspecs.<종류>.select_displacement_channel`)로 정한다.
+  `require` 의 원본 내용 실패는 400 `SOURCE_*`(context 포함), 전송 실패는 502. `auto` 대체는 E3 경고 `SOURCE_FETCH_FALLBACK`
+  (최상위 run_id, context = `specimen_meta.source_fallback`) + `CURVE_DOWNSAMPLED_INPUT`. 적용 모드는 해석된 요청(`request_hash`)에 넣는다.
+* (1.7) inline run 은 채널당 점 수 > `api.inline_max_points` 이면 400 `CURVE_TOO_MANY_POINTS`(context `{run_key, points, limit}`),
+  `curve_source = downsampled` 면 경고 `CURVE_DOWNSAMPLED_INPUT`.
 """
 
 from __future__ import annotations
@@ -47,10 +55,13 @@ from ..core.types import (
 from ..jobs.files import FileService
 from ..matnexus.client import MatNexusClient, RunNotFound, RunUnreadable, UpstreamUnavailable
 from ..matnexus.normalize import SCALAR_KEYS, InlineRunError, normalize_inline_run
+from ..matnexus.source import CURVE_DOWNSAMPLED, SourceContentError
+from ..testspecs import bending as _bending_spec
+from ..testspecs import compression as _compression_spec
 from ..recipes.cards import CardBlocksError, neutral_from_card_blocks
 from ..recipes.repository import ACTIVE, RETIRED, RecipeRepository
 from ..recipes.static_check import ELFORMS
-from .errors import ValidationFailed, make_detail, sort_details
+from .errors import CONTEXT_CODES, ROUTING_KEYS, ValidationFailed, make_detail, sort_details
 from .hooks import EngineHooks
 from .spec import build_spec, geometry_spec_from_dict, run_to_json
 
@@ -151,11 +162,20 @@ def _loc(loc: Sequence[Any]) -> str:
     return out
 
 
+#: (1.7) context 를 싣는 경고 코드 (result.md §4.10 — 1.6 이하 코드는 context 없음)
+_WARNING_CONTEXT_CODES = E.WARNING_CODES_1_7
+
+
+def _extra_context(ctx: Mapping[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in ctx.items() if k not in ROUTING_KEYS}
+
+
 def _issue_detail(issue: Issue, default_test_key: str | None = None) -> dict[str, Any]:
     ctx = dict(issue.context or {})
     return make_detail(issue.code, issue.message, field=issue.field,
                        test_key=ctx.get("test_key", default_test_key), run_id=ctx.get("run_id"),
-                       slot=ctx.get("slot"), param=ctx.get("param"))
+                       slot=ctx.get("slot"), param=ctx.get("param"),
+                       context=_extra_context(ctx) if issue.code in CONTEXT_CODES else None)
 
 
 def _issue_warning(issue: Issue, default_test_key: str | None = None) -> dict[str, Any]:
@@ -167,6 +187,8 @@ def _issue_warning(issue: Issue, default_test_key: str | None = None) -> dict[st
     for k in ("slot", "run_id", "param"):
         if ctx.get(k) is not None:
             w[k] = ctx[k]
+    if issue.code in _WARNING_CONTEXT_CODES:
+        w["context"] = _extra_context(ctx)
     return w
 
 
@@ -198,6 +220,9 @@ class _Validator:
         self.names: dict[str, tuple[str, dict[str, Any]]] = {}
         self.geometry: dict[str, dict[str, Any]] = {}  # test_key -> 스냅샷 geometry dict
         self.run_cache: dict[str, RunRecord] = {}
+        #: (1.7) MatNexus run 은 조회 설정(원본 모드·필수 x 채널 규칙 입력)까지 같아야 재사용한다
+        self.mn_cache: dict[tuple[Any, ...], RunRecord] = {}
+        self.source_modes: dict[str, str] = {}  # test_key -> 적용 source_fetch (MatNexus run 시험만)
         self.explicit: dict[str, Any] = {"enabled": False}
 
     # ---------------------------------------------------------------- 도우미
@@ -289,6 +314,9 @@ class _Validator:
             for j, rid in enumerate(t.test_run_ids or []):
                 if not _UUID_RE.match(rid):
                     self.err(E.SCHEMA_INVALID, f"MatNexus TestRun ID(UUID) 형식이 아닙니다: {rid!r}", f"{base}test_run_ids[{j}]")
+            if has_inline and t.source_fetch is not None:
+                self.err(E.SCHEMA_INVALID, "source_fetch 는 MatNexus run(test_run_ids)에만 쓸 수 있습니다 (inline_runs 와 함께 쓸 수 없음).",
+                         f"{base}source_fetch", test_key=key)
             keys = [r.run_key for r in (t.inline_runs or [])]
             if len(set(keys)) != len(keys):
                 self.err(E.SCHEMA_INVALID, "inline_runs 의 run_key 가 중복됩니다.", f"{base}inline_runs", test_key=key)
@@ -553,6 +581,27 @@ class _Validator:
                 out.append(e.name)
         return out
 
+    def source_mode(self, t: Mapping[str, Any]) -> str:
+        """(1.7) 적용 `source_fetch`: 요청 값 > 설정 `matnexus.source_fetch` (api.md §4.2)."""
+        return str(t.get("source_fetch") or self.cfg.get("matnexus.source_fetch"))
+
+    def _x_selector(self, t: Mapping[str, Any]) -> tuple[Any, tuple[Any, ...]]:
+        """(1.7) 필수 x 채널을 정하는 함수(채널 목록 -> 채널)와 그 입력 서명. 규칙은 TestSpec 의 공개 함수(복제 금지, api.md §4.5.2 6).
+
+        굽힘 = testspec.md §6(`displacement_channel`, 설정 `prefer_deflection`), 압축 = §13.3(+ `prefer_strain`, `extensometer`).
+        선택 함수가 없는 시험 종류는 None(필수 채널 = force 만)."""
+        tt = t["test_type"]
+        dc = t.get("displacement_channel", "auto")
+        if tt == "bending":
+            pd = bool(self.cfg.get("testspec.bending.prefer_deflection"))
+            return (lambda chans: _bending_spec.select_displacement_channel(chans, dc, prefer_deflection=pd)), (tt, dc, pd)
+        if tt == "compression":
+            ps = bool(self.cfg.get("testspec.compression.prefer_strain"))
+            ext = t.get("extensometer") is not None
+            return ((lambda chans: _compression_spec.select_displacement_channel(chans, dc, prefer_strain=ps, extensometer=ext)),
+                    (tt, dc, ps, ext))
+        return None, (tt,)
+
     def _load_runs(self, i: int, t: Mapping[str, Any]) -> list[RunRecord] | None:
         tk = t["test_key"]
         pre = self.field_prefix(i)
@@ -560,15 +609,19 @@ class _Validator:
         ok = True
         if t.get("test_run_ids") is not None:
             client = self.ctx.matnexus
+            mode = self.source_mode(t)
+            self.source_modes[tk] = mode
+            select_x, sig = self._x_selector(t)
             for j, rid in enumerate(t["test_run_ids"]):
                 f = f"{pre}test_run_ids[{j}]"
-                if rid in self.run_cache:
-                    runs.append(self.run_cache[rid])
+                key = (rid, mode) if mode == "off" else (rid, mode, sig)
+                if key in self.mn_cache:
+                    runs.append(self.mn_cache[key])
                     continue
                 if client is None:
                     raise UpstreamUnavailable("MatNexus 클라이언트가 설정되지 않았습니다.")
                 try:
-                    rec = client.fetch_run_record(rid)
+                    rec = client.fetch_run_record(rid, source_fetch=mode, select_x=select_x)
                 except RunNotFound:
                     self.err(E.RUN_NOT_FOUND, f"MatNexus 에서 시험 run 을 찾을 수 없습니다: {rid}", f, test_key=tk, run_id=rid)
                     ok = False
@@ -577,11 +630,26 @@ class _Validator:
                     self.err(E.RUN_UNREADABLE, f"MatNexus run 을 읽을 수 없습니다: {e}", f, test_key=tk, run_id=rid)
                     ok = False
                     continue
-                self.run_cache[rid] = rec
+                except SourceContentError as e:  # (1.7) source_fetch = require 의 원본 내용 실패
+                    self.err(e.code or E.SOURCE_NOT_AVAILABLE, f"MatNexus 원본 곡선을 쓸 수 없습니다: {e.message}", f,
+                             test_key=tk, run_id=rid, context=e.context)
+                    ok = False
+                    continue
+                self.mn_cache[key] = rec
                 runs.append(rec)
         else:
+            limit = int(self.cfg.get("api.inline_max_points"))
             for j, ir in enumerate(t["inline_runs"]):
                 f = f"{pre}inline_runs[{j}]"
+                points = max((len(ch.get("values") or []) for ch in (ir.get("channels") or {}).values()), default=0)
+                if points > limit:  # (1.7) 서버가 대신 줄이지 않는다 (api.md §4.5)
+                    self.err(E.CURVE_TOO_MANY_POINTS,
+                             f"inline run {ir['run_key']!r} 의 채널 점 수 {points} 가 상한 api.inline_max_points={limit} 를 넘습니다 "
+                             "(원본을 줄이지 말고 설정 상한을 올리세요).",
+                             f + ".channels", test_key=tk, run_id=f"inline:{ir['run_key']}",
+                             context={"run_key": ir["run_key"], "points": points, "limit": limit})
+                    ok = False
+                    continue
                 try:
                     rec = normalize_inline_run(ir)
                 except InlineRunError as e:
@@ -610,6 +678,7 @@ class _Validator:
             runs = self._load_runs(i, t)
             if runs is None:
                 continue
+            self._curve_source_warnings(tk, runs)
             rs = t.get("run_scalars") or {}
             if rs:  # (1.4) MatNexus run 스칼라 측정값을 RunRecord.scalars 로 (이 시험 안에서만)
                 runs = [_with_scalars(r, rs.get(r.run_id)) for r in runs]
@@ -694,10 +763,29 @@ class _Validator:
             for r in rs_:
                 prev = by_id.get(r.run_id)
                 if prev is not None and prev[1].fetched_hash != r.fetched_hash:
-                    self.err(E.SCALAR_INPUT_INVALID, f"run {r.run_id} 가 시험 {prev[0]!r}·{tk!r} 에서 서로 다른 스칼라와 함께 쓰였습니다.",
-                             None, test_key=tk, run_id=r.run_id)
+                    if dict(prev[1].scalars) != dict(r.scalars):
+                        self.err(E.SCALAR_INPUT_INVALID, f"run {r.run_id} 가 시험 {prev[0]!r}·{tk!r} 에서 서로 다른 스칼라와 함께 쓰였습니다.",
+                                 None, test_key=tk, run_id=r.run_id)
+                    else:  # (1.7) 원본 조회 설정(source_fetch·변위 채널)이 달라 같은 run 의 곡선이 시험마다 다르게 조회됨
+                        self.err(E.SCHEMA_INVALID,
+                                 f"run {r.run_id} 가 시험 {prev[0]!r}·{tk!r} 에서 서로 다른 곡선으로 조회되었습니다 "
+                                 "(source_fetch·displacement_channel 을 맞추세요).", None, test_key=tk, run_id=r.run_id)
                 by_id.setdefault(r.run_id, (tk, r))
         self._dedupe_details()
+
+    def _curve_source_warnings(self, tk: str, runs: Sequence[RunRecord]) -> None:
+        """(1.7) 곡선 원천 경고 (api.md §4.5·§4.5.2, result.md §4.10): 원본 대체 `SOURCE_FETCH_FALLBACK`, 축약 입력 `CURVE_DOWNSAMPLED_INPUT`."""
+        for r in runs:
+            meta = r.specimen_meta or {}
+            fb = meta.get("source_fallback")
+            if fb:
+                self.warn(E.SOURCE_FETCH_FALLBACK,
+                          f"MatNexus 원본 곡선을 쓰지 못해 /curve 축약 곡선으로 대체했습니다 (사유 {fb.get('reason')}, {fb.get('cause')}).",
+                          test_key=tk, run_id=r.run_id, context=dict(fb))
+            if meta.get("curve_source") == CURVE_DOWNSAMPLED:
+                self.warn(E.CURVE_DOWNSAMPLED_INPUT,
+                          "입력 곡선이 축약·재표본된 곡선입니다 (curve_source=downsampled). 장비 원본 곡선 제출을 권장합니다.",
+                          test_key=tk, run_id=r.run_id)
 
     def _dedupe_details(self) -> None:
         seen: set[tuple[Any, ...]] = set()
@@ -1277,6 +1365,8 @@ def validate_request(body: Any, ctx: ValidationContext, job_id: str) -> Validate
         raise ValidationFailed(sort_details(v.details))
     snapshot = v.build_snapshot()
     request = dict(v.req)
+    request["tests"] = [dict(t, source_fetch=v.source_modes[t["test_key"]]) if t["test_key"] in v.source_modes else t
+                        for t in request["tests"]]  # (1.7) 적용 source_fetch 는 해석된 요청에 (api.md §4.2)
     request.update({
         "plasticity_mode": v.plasticity_mode, "optimizer": snapshot["optimizer"], "elastic_optimizer": snapshot["elastic_optimizer"],
         "solver": snapshot["solver"], "budget": snapshot["budget"], "seed": snapshot["seed"], "friction": snapshot["friction"],

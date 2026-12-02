@@ -353,9 +353,8 @@ EXTRA = [
 #: 1.4 에서 발생하지 않게 된 코드(계약 호환 목록에만 남김): 모드 B 소성 변수 식별 해제
 NOT_PRODUCED_1_4 = frozenset({"MODE_B_PLASTIC_UNSUPPORTED"})
 #: (1.7 P0) 계약 1.7 §7.4 신규 코드 중 요청 시험이 아직 없는 것 — P0는 상수만 추가했다(core/errors.py). E 묶음이 B-36
-#: (`CURVE_TOO_MANY_POINTS`)·B-40(`SOURCE_*`) 시험을 CASES 에 넣으면서 여기서 뺀다(넣고도 남겨 두면 아래 시험이 실패한다).
-PENDING_1_7 = frozenset({"CURVE_TOO_MANY_POINTS", "SOURCE_NOT_AVAILABLE", "SOURCE_FORMAT_UNSUPPORTED",
-                         "SOURCE_FORMAT_MISMATCH", "SOURCE_TOO_LARGE"})
+#: (`CURVE_TOO_MANY_POINTS`)·B-40(`SOURCE_*`) 시험을 CASES_1_7 에 넣으면서 모두 뺐다(넣고도 남겨 두면 아래 시험이 실패한다).
+PENDING_1_7: frozenset[str] = frozenset()
 
 def c_scalar_input_invalid(e):
     return cmp_post(e, inline_runs=[compression_inline_run(scalars={"barrel_diameter": 0.011})])  # 초기 지름 0.012 이하
@@ -418,6 +417,74 @@ CASES_1_4 = {
     "MODE_B_PLASTIC_SLOTS_EXCEEDED": c_mode_b_plastic_slots_exceeded,
     "GEOMETRY_SYMMETRY_INCOMPATIBLE": c_geometry_symmetry_incompatible,
 }
+
+
+# ---------------------------------------------------------------- (1.7) B-36·B-40: inline 점 수 상한, MatNexus 원본 /source
+import mn_source as ms  # noqa: E402
+
+
+def _src_post(e, run: "ms.SourceRun", mode: str = "require"):
+    e.mn.add(run)
+    return e.post_job(mn_body(test_run_ids=[run.run_id], source_fetch=mode))
+
+
+def c17_curve_too_many_points(e):
+    e.ctx.validation.config = e.config.with_overrides({"api.inline_max_points": 79})  # 픽스처 run 은 채널당 80점
+    return post(e)
+
+
+def c17_source_not_available(e):
+    e.mn.source_mode = "404"
+    return _src_post(e, ms.build_run(ms.SRC_RUN_ID, ms.flexural_table(6000, 1)))
+
+
+def c17_source_format_unsupported(e):
+    return _src_post(e, ms.build_run(ms.SRC_RUN_ID, ms.flexural_table(6000, 1), data=ms.xlsx_bytes()))
+
+
+def c17_source_format_mismatch(e):
+    return _src_post(e, ms.build_run(ms.SRC_RUN_ID, ms.flexural_table(6000, 1), mn_row_count=6001))
+
+
+def c17_source_too_large(e):
+    return _src_post(e, ms.build_run(ms.SRC_RUN_ID, ms.flexural_table(6000, 1), source_bytes=10**9))
+
+
+CASES_1_7 = {
+    "CURVE_TOO_MANY_POINTS": c17_curve_too_many_points,
+    "SOURCE_NOT_AVAILABLE": c17_source_not_available,
+    "SOURCE_FORMAT_UNSUPPORTED": c17_source_format_unsupported,
+    "SOURCE_FORMAT_MISMATCH": c17_source_format_mismatch,
+    "SOURCE_TOO_LARGE": c17_source_too_large,
+}
+
+
+@pytest.fixture
+def e17(tmp_path):
+    e = build_env(tmp_path, mn=ms.FakeSourceMatNexus())
+    e.activate_recipe()
+    yield e
+    e.client.close()
+    from matobserver.recipes.repository import unlock_tree
+
+    if (tmp_path / "data" / "recipes").exists():
+        unlock_tree(tmp_path / "data" / "recipes")
+
+
+@pytest.mark.parametrize("code", sorted(CASES_1_7))
+def test_validation_code_1_7(code, e17):
+    r = CASES_1_7[code](e17)
+    assert r.status_code == 400, f"{code}: {r.status_code} {r.text}"
+    assert r.json()["error"]["code"] == "VALIDATION_FAILED" and error_codes(r) == [code], r.text
+    d = r.json()["error"]["details"][0]
+    assert d["message"] and isinstance(d["context"], dict) and "run_id" not in d["context"] and "test_key" not in d["context"]
+
+
+def test_1_7_codes_are_defined():
+    from matobserver.core import errors as E
+
+    assert set(CASES_1_7) <= E.VALIDATION_CODES
+    assert not (set(CASES_1_7) & (set(CASES) | set(CASES_1_4)))
 
 
 def test_1_4_codes_are_defined():
@@ -497,10 +564,11 @@ def test_all_codes_from_api_md_are_covered():
     codes -= {"VALIDATION_FAILED", "MAJOR", "MINOR"}
     codes -= {"SOURCE_FETCH_FALLBACK"}  # (1.7) 경고 코드(result.md §4.10) — §7.4 본문이 `auto` 대체 설명에서 인용할 뿐 400 코드가 아님
     assert PENDING_1_7 <= codes, "PENDING_1_7 은 api.md §7.4 코드여야 한다"
-    assert not (PENDING_1_7 & (set(CASES) | set(CASES_1_4))), "시험이 생긴 1.7 코드는 PENDING_1_7 에서 뺀다"
-    missing = sorted(codes - set(CASES) - set(CASES_1_4) - NOT_PRODUCED_1_4 - PENDING_1_7)
+    covered = set(CASES) | set(CASES_1_4) | set(CASES_1_7)
+    assert not (PENDING_1_7 & covered), "시험이 생긴 1.7 코드는 PENDING_1_7 에서 뺀다"
+    missing = sorted(codes - covered - NOT_PRODUCED_1_4 - PENDING_1_7)
     assert not missing, f"api.md §7.4 의 코드 중 시험이 없는 것: {missing}"
-    assert not ((set(CASES) | set(CASES_1_4)) - codes), f"표에 없는 코드: {sorted((set(CASES) | set(CASES_1_4)) - codes)}"
+    assert not (covered - codes), f"표에 없는 코드: {sorted(covered - codes)}"
 
 
 def test_details_are_collected_together(e2):

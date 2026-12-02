@@ -67,7 +67,8 @@ def test_compression_inline_run_maps_strain_and_meta():
     r = normalize_inline_run(compression_inline_run())
     assert r.test_type_key == "compression" and {"force", "displacement", "strain", "time"} <= set(r.channels)
     assert r.specimen_meta == {"cross_section": "circle", "area_m2": None, "standard": None, "curve_origin": "measured",
-                               "dimension_sources": {"height": "request", "diameter": "request"}}
+                               "dimension_sources": {"height": "request", "diameter": "request"},
+                               "curve_source": None}  # (1.7) 표기 생략 = 모름(B-36), inline 은 curve_fetch 키 없음
     assert r.scalars == {}
 
 
