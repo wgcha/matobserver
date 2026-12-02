@@ -49,6 +49,10 @@ SPAN, WIDTH, THICK, LENGTH = 0.064, 0.010, 0.004, 0.080
 CYL_D, CYL_H = 0.010, 0.010
 BOX_W, BOX_T, BOX_H = 0.010, 0.010, 0.010
 OUTER_SET_ID = 4_900_001  # 참조 노드 세트 ID 는 4,900,001부터 (module-boundaries.md §2)
+# (1.7) 가짜 배치 스크립트의 라이선스 대기·획득 문구(fake_lsdyna.WAIT_MESSAGE·ACQUIRED_MESSAGE)에 맞는 정규식 — 실제 LS-DYNA
+# 문구가 아니다(G3-16: 실제 문구는 사내 설정에만)
+LICENSE_WAIT_PATTERN = r"license tokens in use, request queued"
+LICENSE_ACQUIRED_PATTERN = r"license token granted"
 
 
 # ======================================================================================

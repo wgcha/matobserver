@@ -12,6 +12,11 @@ engine_params window 에 `disp_scale`(매니페스트 symmetry.disp_scale)·`len
 `params_si.section_elform` = 매니페스트 `jig.section_elform` 또는 시편 슬롯 ELFORM(module-boundaries.md §4.3).
 OutputRequest.field_percentile = `testspec.compression.valid_range_volume_percentile`. 초기 기울기 = 응답
 `window.toe_method`(압축 기본 max_slope), `VERIFY_UNITS` k_th = 압축식(recipe_checks.compression_stiffness).
+
+(1.7) 출력 간격(testspec.md §5.3 「적용 범위」, recipe.md §7.2): `output_rule`(`region`·`grid_min`)과 무관하게 X_u·
+grid_points 근사 간격을 그대로 쓰고 `alignment.output_max_steps`만 적용한다. 상한에 걸리면 `VERIFY_RESPONSE` check
+`detail`에 `OUTPUT_INTERVAL_CAPPED` 문구(요청·적용 스텝 수)를 덧붙인다(판정 기준 불변 — VerificationReport에는 경고 목록이
+없다). `max_slope` 직선성 검사·축소는 recipe_checks.
 """
 
 from __future__ import annotations
@@ -167,16 +172,22 @@ def jig_spec(manifest: Mapping[str, Any], params_si: Mapping[str, float], mesh: 
 
 
 def output_request(engine_params_si: Mapping[str, float], x_u: float, cfg: Config,
-                   history_nodes: Sequence[int] = (), *, disp_scale: float = 1.0) -> dict[str, float]:
+                   history_nodes: Sequence[int] = (), *, disp_scale: float = 1.0,
+                   info: dict[str, Any] | None = None) -> dict[str, float]:
     """정렬 7단계(testspec.md §5): dt_out = Δx/(v·k), Δx = X_u / grid_points(격자 간격 근사), dt_plot = tend/frames,
     dt_max = dt_out. 반환은 mo_dtout·mo_dtplt·mo_dtmax (SI). (1.4) X_u 는 전체 변형량 기준이고 mo_dend 는 모델 변위
-    (= 전체 / `symmetry.disp_scale`)이므로 기준축 속도 v = mo_dend·disp_scale / mo_tend."""
+    (= 전체 / `symmetry.disp_scale`)이므로 기준축 속도 v = mo_dend·disp_scale / mo_tend.
+
+    (1.7) testspec.md §5.3 「적용 범위」: 시험 곡선이 없으므로 `alignment.output_rule`과 무관하게 Δx 는 위 X_u·grid_points
+    근사 그대로(`region`의 x_e 대신)이고 스텝 수 상한 `alignment.output_max_steps`만 적용한다 — mo_tend/dt_out > 상한이면
+    dt_out = mo_tend/상한. 계산은 엔진 공개 함수 `engine.alignment.output_intervals`(상한 규칙 한 곳). 상한이 null이면 1.6과
+    같은 값. `info`(선택)에 `steps_requested`·`steps_applied`·`capped`를 적는다(OUTPUT_INTERVAL_CAPPED 판단용)."""
+    from ..engine.alignment import output_intervals  # verify → engine.alignment 순수 함수(B-7)
+
     tend = float(engine_params_si["mo_tend"])
     dend = float(engine_params_si["mo_dend"])
-    v = dend * float(disp_scale) / tend
     dx = x_u / max(int(cfg.get("alignment.grid_points")) - 1, 1)
-    dt_out = dx / (v * int(cfg.get("alignment.output_oversample")))
-    return {"mo_dtout": dt_out, "mo_dtplt": tend / int(cfg.get("solver.d3plot_frames")), "mo_dtmax": dt_out}
+    return output_intervals(dx, dend * float(disp_scale), tend, cfg, info=info)
 
 
 def _output_request(prim: Mapping[str, float], field_percentile: float | None) -> OutputRequest:
@@ -216,6 +227,17 @@ class _DryRun:
         self.solver = reg.create("solver", sname, {"config": self.cfg})
         self.testspec = reg.create("test_spec", self.manifest["test_type"], {})
         self.reg = reg
+        #: (1.7) 모드 → output_request info (steps_requested·steps_applied·capped) — 마지막 build_case 값
+        self.output_info: dict[str, dict[str, Any]] = {}
+
+    def output_capped_note(self) -> str | None:
+        """(1.7) dry-run 출력 스텝 수가 `alignment.output_max_steps`에 걸렸으면 check `detail`에 붙일 문구(primary 모드)."""
+        a = self.manifest["solver"]["analysis"]
+        info = self.output_info.get(a["primary"]) or {}
+        if not info.get("capped"):
+            return None
+        return (f"{E.OUTPUT_INTERVAL_CAPPED}: output steps {info.get('steps_requested')} -> {info.get('steps_applied')} "
+                f"(alignment.output_max_steps)")
 
     def build_case(self, size_factor: float) -> SimulationCase:
         m = self.manifest
@@ -239,8 +261,10 @@ class _DryRun:
         engine_params: dict[str, dict[str, float]] = {}
         for mode in modes:
             ep = dict(self.testspec.engine_params(window, mode, mesh))
-            ep.update(output_request(ep, x_u, self.cfg, disp_scale=disp_scale if is_compression(m) else 1.0))
+            info: dict[str, Any] = {}
+            ep.update(output_request(ep, x_u, self.cfg, disp_scale=disp_scale if is_compression(m) else 1.0, info=info))
             engine_params[mode] = ep
+            self.output_info[mode] = info
         prim = engine_params[a["primary"]]
         fp = None
         if is_compression(m):
@@ -316,7 +340,11 @@ def verify_recipe(recipe: ResolvedRecipe, services: EngineServices, strict: bool
         report["solver"]["version"] = status.solver_version or dr.solver.solver_version()
 
         checks += rc.check_termination(status)
-        checks.append(rc.check_response(extracted, case.responses, dr.cfg))
+        resp = rc.check_response(extracted, case.responses, dr.cfg)
+        capped = dr.output_capped_note()
+        if capped:  # (1.7) 출력 간격을 늘린 dry-run — 응답 점 수에 영향(판정 기준은 그대로)
+            resp["detail"] = f"{resp['detail']}; {capped}" if resp.get("detail") else capped
+        checks.append(resp)
         main_resp = next((r for r in case.responses if r.kind == "curve"), None)
         curve = extracted.curves.get(main_resp.response_key) if main_resp else None
         method = slope_method(m, main_resp, dr.cfg)

@@ -90,6 +90,29 @@ def open_binout(rundir: Path) -> ResultSource | None:
         return None
 
 
+def output_time_steps(rundir: Path) -> int | None:
+    """(1.7) binout 결과 출력 시간 단계 수(블록별 `time` 길이의 최대, 하위 블록 포함) — 라이선스 대기 분류 조건 (b)
+    (plugins.md §4.2). binout 파일이 없거나 모두 0바이트면 0. 파일이 있는데 읽지 못하면 None(알 수 없음 — 호출자는
+    출력이 있는 쪽으로 본다)."""
+    files = [p for p in binout_files(rundir) if p.stat().st_size > 0]
+    if not files:
+        return 0
+    try:
+        src = LassoBinout(files)
+        blocks = src.blocks()
+    except Exception:
+        return None
+    n = 0
+    for b in blocks:
+        names = [b] + [f"{b}/{v}" for v in src.variables(b) if v not in ("time", "metadata")]
+        for name in names:
+            try:
+                n = max(n, int(np.asarray(src.read(name, "time")).size))
+            except Exception:
+                continue
+    return n
+
+
 def series(src: ResultSource, block: str, var: str, ncol: int) -> np.ndarray:
     """시계열 변수를 (n_time, ncol)로. lasso는 열이 1개면 1차원으로 준다."""
     a = np.asarray(src.read(block, var), dtype=float)
