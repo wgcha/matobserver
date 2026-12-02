@@ -1,4 +1,4 @@
-schema_version: 1.8 · 상태: 초안(MINOR 1.8 — `metadata.elastic`(탄성 E의 방법·출처·창·보정·품질·MatNexus 대조), `termination.per_stage.elastic_direct`, 경고 5종. 1.7 항목은 그대로) · 2026-12-02
+schema_version: 1.8 · 상태: 초안(MINOR 1.8 — 슬롯 `cards[]`(모듈러스 종류별 카드, `card_blocks` = 주 카드), `metadata.elastic`(모듈러스 종류·출처별 값·창·보정·품질), `termination.per_stage.elastic_direct`, 경고 4종. 1.7 항목은 그대로) · 2026-12-02
 
 # 결과 스키마 계약
 
@@ -8,7 +8,7 @@ schema_version: 1.8 · 상태: 초안(MINOR 1.8 — `metadata.elastic`(탄성 E�
 
 (1.6) 추가분: 시험별 `window.x_toe_window_m`(§4.1), 경고 `ALIGN_TOE_WINDOW_CAPPED`(§4.10). 기존 필드 의미는 바꾸지 않는다.
 
-(1.8) 추가분(탄성 직접 산정, [testspec.md §8.9](testspec.md)): `metadata.elastic`(§4.14), `termination.per_stage.elastic_direct`·direct 모드 단계 키 규칙(§4.8), 경고 `ELASTIC_DIRECT_IMPRECISE`·`ELASTIC_WINDOW_NONLINEAR`·`ELASTIC_DIRECT_FALLBACK`·`ELASTIC_MATNEXUS_MISMATCH`·`ELASTIC_FRICTION_CORRECTED`(§4.10), `traceability.matnexus.elastic_results`(§4.11). 기존 필드 의미는 바꾸지 않는다. direct 모드 결과에는 `per_stage.elastic`·`J_stage.elastic` 키가 없다(단계가 돌지 않았으므로 — 1.4 `friction_check` 키와 같은 규칙, api.md §9 (1.8) 호환 주의).
+(1.8) 추가분(탄성 직접 산정, [testspec.md §8.9](testspec.md)): 슬롯 `cards[]` — 모듈러스 종류별 카드(사용자 결정 F3, §2), `metadata.elastic`(모듈러스 종류·출처별, §4.14), `termination.per_stage.elastic_direct`·direct 모드 단계 키 규칙·`e_by_stage[].kind`(§4.8), 경고 `ELASTIC_DIRECT_IMPRECISE`·`ELASTIC_WINDOW_NONLINEAR`·`ELASTIC_DIRECT_FALLBACK`·`ELASTIC_FRICTION_CORRECTED`(§4.10), artifact `modulus_kind`(§6), `traceability.matnexus.elastic_results`(§4.11). 기존 필드 의미는 바꾸지 않는다. direct 모드 결과에는 `per_stage.elastic`·`J_stage.elastic` 키가 없다(단계가 돌지 않았으므로 — 1.4 `friction_check` 키와 같은 규칙, api.md §9 (1.8) 호환 주의).
 
 `GET /v1/calibrations/{job_id}/result`(api.md E6)의 본문이다. 결과는 `succeeded` 시점에 JobStore에 확정 저장되고 이후 바뀌지 않는다. 수치는 모두 SI.
 
@@ -79,12 +79,31 @@ schema_version: 1.8 · 상태: 초안(MINOR 1.8 — `metadata.elastic`(탄성 E�
 | `hardening` | `{law, coefficients}` | SI | 계수 모드면 `law`(`swift`\|`voce`\|`swift_voce`)와 계수, 테이블 모드면 null. (1.1) 계수는 강상관으로 비유일할 수 있어 참고값이며, **판정·불확도·MatNexus 반입은 `card_blocks.table` 기준** |
 | `derived.lsdyna_keyword` | string | — | 2차 산출물 카드 키워드(`MAT_001`\|`MAT_024`) |
 | `material_family` | string | — | (1.4) MaterialModel 재료군([plugins.md §4.3.1](plugins.md)). 1.4는 항상 `j2_plasticity`. 비-J2 family가 열리면 `card_blocks`에 그 family의 MatNexus 블록 키가 추가된다(j2 키 집합 불변) |
+| `cards` | `CardResult[]` | SI | (1.8) **모듈러스 종류별 카드**(아래). 모든 슬롯에 있다 — fixed 슬롯과 카드가 하나인 잡은 원소 1개(= `card_blocks`) |
+
+(1.8) **`CardResult` — 모듈러스 종류별 카드**(사용자 결정 2026-12-02 F3, [testspec.md §8.9.10](testspec.md)):
+
+```json
+{"kind": "flexural", "kinds": ["flexural"], "test_keys": ["t1"], "primary": true, "e_source": "direct",
+ "card_blocks": {"elastic": {"youngs_modulus": 2.31e9, "poisson_ratio": 0.38, "density": 1200.0}, "table": [...], "rate_table": null}}
+```
+
+| 필드 | 규칙 |
+| --- | --- |
+| 개수·순서 | direct 모드에서 잡의 모듈러스 종류가 둘 이상이면 종류마다 1개(요청 `tests[]`에서 그 종류가 처음 나오는 순서). 종류가 하나(단일 시험 포함)이거나 모든 종류가 같은 E를 쓰는 잡(`femu`, 모드 B, `params.E.fixed_value`)은 **1개**(1.7과 같은 카드) |
+| `kind` / `kinds` | 이 카드의 모듈러스 종류(`flexural` \| `compressive` \| 예약 `tensile`) / 이 카드를 쓰는 종류 전부(카드 1개로 모든 종류를 덮으면 여러 개) |
+| `test_keys` | 이 카드 E를 정한 시험(그 종류의 시험) |
+| `primary` | 주 카드 = 요청의 **첫 시험** 종류의 카드. 정확히 1개 true |
+| `e_source` | `metadata.elastic.moduli.<kind>.used_source`와 같음 |
+| `card_blocks` | §3 형식. **소성 테이블(`table`)·계수(`hardening`)·ν·ρ는 모든 카드가 같고**(비트 동일) `elastic.youngs_modulus`만 그 종류의 최종 E |
+| 1.7 호환 | 1.7 필드 `card_blocks`·`derived`·`hardening`·`identified_params.E`는 **주 카드** 값이다. 1.7 소비자는 단일 카드로 읽으면 된다 — 단일 시험 잡은 1.7과 같은 값, 다중 종류 잡은 첫 시험 종류의 카드 |
+| 산출물 | 카드마다 artifact `card_lsdyna`·`card_blocks_json`(§6 `modulus_kind`), 주 카드 artifact가 목록에서 먼저. 왕복 검사(§4.9)는 소성 테이블이 같으므로 주 카드로 1회 |
 
 `ParamResult`: `{value, unit, stage, lower, upper, initial, at_bound}`. `at_bound` = 값이 경계에서 정규화 거리 `result.at_bound_tol`(0.01) 이내 → 경고 `PARAM_AT_BOUND`.
 
 ## 3. `card_blocks` — MatNexus 카드 블록 어휘
 
-`NeutralMaterial.to_card_blocks()`([plugins.md §1](plugins.md)) 출력과 동일.
+`NeutralMaterial.to_card_blocks()`([plugins.md §1](plugins.md)) 출력과 동일. (1.8) 종류별 카드(§2 `cards[]`)도 원소마다 같은 형식이다 — 엔진이 결과 NeutralMaterial의 `elastic.youngs_modulus`만 종류별 E로 바꿔 `to_card_blocks()`를 부른다(키 집합 불변, MatNexus 카드 블록 어휘 그대로).
 
 | 블록 | 키 | 단위 | 1차 | MatNexus 대응 |
 | --- | --- | --- | --- | --- |
@@ -133,7 +152,7 @@ MatNexus `elastic` 블록은 온도별 행을 가질 수 있으나 이 SW는 온
 | `traceability` | object | §4.11 (`input_hash`는 슬롯 해석된 옵션을 포함, 1.2) |
 | `explicit_check` | object | §4.12 (옵션 검사, 꺼져 있으면 `{"enabled": false}`) |
 | `rate` | object | §4.13 기준 변형률속도·속도 의존 여부 |
-| `elastic` | object | (1.8) §4.14 탄성 E의 방법·출처·창·보정·품질·MatNexus 대조 |
+| `elastic` | object | (1.8) §4.14 탄성 E의 방법, 모듈러스 종류·출처별 값(직접 산정·MatNexus 채택·사용자 지정·FE), 창·보정·품질 |
 
 ### 4.1 `TestSummary`
 
@@ -229,7 +248,7 @@ MatNexus `elastic` 블록은 온도별 행을 가질 수 있으나 이 SW는 온
 | --- | --- |
 | (1.1) 기준 | 탄소성 불확도·비교는 테이블 응력(εp 노드별) 기준. 계수 모드의 계수별 통계는 내지 않는다 |
 | `method` | `per_specimen_scaling`(기본) \| `per_specimen_refit`(설정 `uncertainty.per_specimen_refit=true`, run별 재식별 — 예산 `uncertainty.refit_max_evaluations` 별도) \| `none`(run 1개) |
-| `E_scaled` | 모드 A: E* · k₀,exp,r / k₀,sim* (run r 시험 기울기 / 최적 해석 기울기, 정렬 3단계 기울기 정의). 모드 B: null + `notes`에 `MODE_B_SCALING_NA` |
+| `E_scaled` | 모드 A: E* · k₀,exp,r / k₀,sim* (run r 시험 기울기 / 최적 해석 기울기, 정렬 3단계 기울기 정의). (1.8) direct 다중 종류 잡은 E* = run r 시험 종류의 최종 E, `statistics` 키는 `"{slot}.E.{k}"`. 모드 B: null + `notes`에 `MODE_B_SCALING_NA` |
 | `statistics` | run이 2개 이상일 때 `E_scaled` 표본 평균·표준편차(n−1)·변동계수. 키는 전역 θ 이름 |
 | ADR 0026 대응 | `EstimatedProperty.uncertainty = {kind: "stdev", value: stdev, n, method}` (§7) |
 
@@ -289,7 +308,7 @@ MatNexus `elastic` 블록은 온도별 행을 가질 수 있으나 이 SW는 온
 
 `{reason, evaluations, evaluations_failed, wall_time_s, per_stage: {elastic: {reason, evaluations, best_eval_index}, plastic: {...}, joint: {..., accepted: bool}}, final_stage, e_by_stage}`. (1.4) `per_stage.friction_check: {evaluations, tests: [test_key...]}`(체크가 없으면 키 없음). (1.2) `final_stage`: `elastic`\|`plastic`\|`joint`. `e_by_stage`: `[{slot, elastic: E₁, plastic: E(=E₁), joint: E₃\|null, rel_change_joint: (E₃−E₁)/E₁}]` (Pa, 1). `reason`: `budget` | `stagnation` | `converged` | `wall_time` (wall_time이면 경고 `WALL_TIME_REACHED`).
 
-(1.8) direct 모드([testspec.md §8.9](testspec.md)): `per_stage.elastic` 키가 없고 `per_stage.elastic_direct = {evaluations, record_eval_index, method: "direct", tests: [test_key...]}`(`evaluations`는 예산에 드는 평가 수로 항상 0, `record_eval_index`는 탄성 전용 잡의 기록 평가 history 번호 — 그 밖에는 null). `e_by_stage[].elastic` = E_d(직접 산정 값), `plastic` = E_d, `joint`·`rel_change_joint`는 joint가 돌았을 때만 값. `final_stage`는 enum을 늘리지 않는다 — 탄성 전용 direct 잡은 `elastic`(「elastic 단계 또는 탄성 직접 산정」). joint 예약이 없으면 `per_stage.joint` 키도 없고(1.7과 같이 joint를 돌지 않은 잡), `budget_recommended`는 d_e 항 없이 계산한다(testspec.md §8.9.2). `femu` 모드는 1.7 그대로.
+(1.8) direct 모드([testspec.md §8.9](testspec.md)): `per_stage.elastic` 키가 없고 `per_stage.elastic_direct = {evaluations, record_eval_index, method: "direct", tests: [test_key...]}`(`evaluations`는 예산에 드는 평가 수로 항상 0, `record_eval_index`는 탄성 전용 잡의 기록 평가 history 번호 — 그 밖에는 null). `e_by_stage[]`는 모듈러스 종류마다 원소 1개(새 필드 `kind`, 1.7·`femu`는 null)이고 `elastic` = E_d,k(직접 산정 값), `plastic` = E_d,k, `joint`·`rel_change_joint`는 그 종류 E가 joint에서 풀렸을 때만 값. `final_stage`는 enum을 늘리지 않는다 — 탄성 전용 direct 잡은 `elastic`(「elastic 단계 또는 탄성 직접 산정」). joint 예약이 없으면 `per_stage.joint` 키도 없고(1.7과 같이 joint를 돌지 않은 잡), `budget_recommended`는 d_e 항 없이 계산한다(testspec.md §8.9.2). `femu` 모드는 1.7 그대로.
 
 (1.7) 단계 항목 추가 필드([testspec.md §8.8](testspec.md)) — `reason` 값 집합은 그대로다:
 
@@ -353,14 +372,13 @@ Verifier 기능을 결과 확정 단계에서 자동 실행: 슬롯별 `card_blo
 | `BUDGET_BELOW_RECOMMENDED` | ① `max_evaluations` < 권장 최소 N_rec(단계별 n_it = 3반복), 또는 ② (2026-12-02) `engine.stages.joint.max_evaluations` 명시값 < n_it·(d_j + 1)(명시값이 하한보다 우선해 joint가 n_it 반복을 못 돎). 두 조건이 함께면 경고 1건. context `{max_evaluations, recommended, d_elastic, d_plastic, d_joint}` + ②일 때 `joint_reserved`(그 명시값, ①만이면 키 없음) | testspec.md §8.2 |
 | `OPTIMIZER_STOP_DEGRADED` | 최적화기 정지로 단계가 끝났고(`reason = converged`, 또는 예산 소진과 겹친 최적화기 정지) `optimizer_stats.degraded = true`: 벌점 평가 때문에 고정 열 정체로 끝났거나(`reason_detail = frozen`), 열 고정·스칼라 전환·시험점 거절 뒤 반경 붕괴·시험점 없음으로 끝났거나, 끝날 때 고정 열이 남아 있었음(plugins.md §4.1 (i)–(iii)). context `{stage, reason_detail, frozen_columns, frozen_stalls, scalar_fallbacks, rejected_trials}` | testspec.md §8.8 |
 
-(1.8) 추가 경고 코드(탄성 직접 산정, [testspec.md §8.9](testspec.md)). direct 모드에서만 낸다 — `femu` 모드·E 외부 값의 대조 계산은 기록만 하고 경고하지 않는다(femu 결과의 경고 집합은 1.7과 같음). 단 `ELASTIC_DIRECT_FALLBACK`의 `kinematics_undeclared`·잡 실패 전환은 direct가 기본·요청 방법이었다는 표시라 낸다:
+(1.8) 추가 경고 코드 4종(탄성 직접 산정, [testspec.md §8.9](testspec.md)). direct 모드에서만 낸다 — `femu` 모드·E 외부 값의 직접 산정은 기록만 하고 경고하지 않는다(femu 결과의 경고 집합은 1.7과 같음). 모듈러스 종류·출처가 다른 값의 차이(MatNexus 채택 값 포함)는 경고하지 않는다(사용자 결정 F2 — 초안의 `ELASTIC_MATNEXUS_MISMATCH` 삭제). 단 `ELASTIC_DIRECT_FALLBACK`의 `kinematics_undeclared`·잡 실패 전환은 direct가 기본·요청 방법이었다는 표시라 낸다:
 
 | 코드 | 조건 | 정의 |
 | --- | --- | --- |
 | `ELASTIC_DIRECT_IMPRECISE` | run의 직접 산정 기울기 상대 표준오차 se_rel > `engine.elastic_direct.se_rel_warn`(0.0125). 최상위 `test_key`·`run_id`, context `{se_rel, points, window_rule}` | testspec.md §8.9.8 |
 | `ELASTIC_WINDOW_NONLINEAR` | 창의 반쪽 기울기 비 \|ρ_E − 1\| > max(`halves_tol`(0.15), 3·se_rel) — 창에 꺾임·토우가 섞였을 수 있음(창은 줄이지 않음). `test_key`·`run_id`, context `{halves_ratio, se_rel, window_rule}` | 같음 |
 | `ELASTIC_DIRECT_FALLBACK` | 직접 산정 일부·전체를 쓰지 못함. context `{scope, reason, ...}`: `scope = run`(`reason` ∈ `too_few_points` \| `nonpositive_slope` \| `empty_window` \| `no_poisson_ratio` \| `conversion_failed`, `run_id` 최상위) — 그 run 제외 / `test`(`all_runs_failed`) — 그 시험을 결합에서 제외 / `job`(`no_test` \| `out_of_bounds` \| `kinematics_undeclared`) — 잡 전체를 `femu`(1.7 단계)로 돌림(`on_failure = femu`) | testspec.md §8.9.1·§8.9.8 |
-| `ELASTIC_MATNEXUS_MISMATCH` | MatNexus 채택 탄성률과 직접 산정 E의 시험별 상대차 \|d_t\| > `engine.elastic_direct.matnexus_mismatch_rel`(0.03). `test_key`, context `{matnexus_value, direct_value, rel_diff, runs, methods, stale_runs, comparable}` — `comparable = false`면 정의 차(MatNexus 압축 공칭·무보정·할선, 굽힘 전단 무보정)가 차이의 대부분일 수 있다 | testspec.md §8.9.12, api.md §4.5.3 |
 | `ELASTIC_FRICTION_CORRECTED` | 압축 직접 산정에 압판 마찰 보정 β > `engine.elastic_direct.friction_warn_beta`(0.005)를 적용함(E가 겉보기보다 β만큼 낮아짐). `test_key`, context `{beta, mu, mu_source, nu, aspect_ratio, in_range}` — `in_range = false`면 보정식 검증 범위(h₀/D₀ 0.5–2, μ ≤ 0.2, ν 0.30–0.45) 밖이라 `femu` 권고 | testspec.md §8.9.4 |
 
 ### 4.11 `traceability`
@@ -442,32 +460,35 @@ Verifier 기능을 결과 확정 단계에서 자동 실행: 슬롯별 `card_blo
 | `rate_model`, `rate_coefficients`, `identified_rate_range_1_s` | 1차 null. **n차 확장 지점**: 고속 TestSpec이 같은 필드를 채운다(`rate_model: "cowper_symonds"`, `rate_coefficients: {cs_d, cs_p}` — `card_blocks.rate_table.values`와 같은 키, 또는 `"table"` + `rate_table.rows`) |
 | ADR 0026 | `EstimatedProperty.valid_range.rate = overall_range` |
 
-### 4.14 (1.8) `elastic` — 탄성 E의 방법·출처·창·보정·품질
+### 4.14 (1.8) `elastic` — 탄성 E의 방법·종류·출처·창·보정·품질
 
-탄성 직접 산정([testspec.md §8.9](testspec.md)) 기록. 모드 A 잡에는 항상 있다(`femu`여도 — 그때는 `direct_reference`에 대조값). 모드 B 잡은 `{"method": "femu", "not_applicable": {"reason": "mode_b", "test_key": null}}`만.
+탄성 직접 산정([testspec.md §8.9](testspec.md)) 기록. 모드 A 잡에는 항상 있다(`femu`여도). 모드 B 잡은 `{"method": "femu", "not_applicable": {"reason": "mode_b", "test_key": null}, "moduli": {}}`. **모듈러스는 종류별(`tensile` \| `flexural` \| `compressive`)·출처별로 저장하고, 종류나 출처가 다른 값끼리 비교·경고하지 않는다**(사용자 결정 2026-12-02 F1·F2).
 
 ```json
 {
   "method": "direct", "method_requested": null, "not_applicable": null, "fallback": null,
-  "source": "computed", "slot": "body",
-  "value": 2.48e9, "value_final": 2.49e9,
-  "per_test": [
-    {"test_key": "t2", "test_type": "compression", "E": 2.48e9, "E_app": 2.55e9, "se_rel": 0.006, "used": true, "excluded_reason": null,
-     "window_rule": "max_slope_band",
-     "conversion": {"kind": "true_log_poisson", "nu": 0.38, "nu_source": "card", "nu_k": 0.38, "nu_declared": 0.37},
-     "corrections": {"factor": 0.9741, "friction_beta": 0.0266, "mu_used": 0.10, "mu_source": "fixed_request", "shear_factor": null,
-                     "kinematics": {"lateral": "poisson", "end_friction": true, "beam_shear": true}, "in_range": true},
-     "runs": [{"run_id": "6f1c...", "E": 2.47e9, "E_app": 2.54e9, "se_rel": 0.006, "points": 412, "halves_ratio": 0.98,
-               "window": {"eps_lo": 0.0011, "eps_hi": 0.0173, "sig_lo": 2.9e6, "sig_hi": 4.3e7, "x_lo": 1.3e-5, "x_hi": 2.1e-4},
-               "sigma_pl": null, "status": "ok", "fail_reason": null}]}
-  ],
-  "combine": {"rule": "inverse_variance", "used": ["t2"], "excluded": []},
-  "joint": {"enabled": false, "reason": "config_off", "bound": null, "E_final": null, "rel_change": null},
-  "matnexus_reference": {"per_run": [{"run_id": "6f1c...", "status": "ok", "result_id": "…", "kind": "compressive_modulus", "value": 2.41e9,
-                                      "method": "chord", "strain_from": 0.0005, "strain_to": 0.0025, "points": 31, "r2": 0.998,
-                                      "stale": false, "strain_source": "strain", "eligible": true, "ineligible_reason": null, "rel_diff": -0.024}],
-                         "per_test": [{"test_key": "t2", "value": 2.41e9, "direct_value": 2.47e9, "rel_diff": -0.024, "runs": 1, "comparable": true}]},
-  "direct_reference": null
+  "slot": "body", "primary_kind": "flexural",
+  "moduli": {
+    "flexural": {
+      "test_keys": ["t1"], "used_source": "direct", "value_final": 2.31e9,
+      "direct": {"value": 2.31e9, "window_rule": "prop_limit", "combine": {"rule": "inverse_variance", "used": ["t1"], "excluded": []},
+                 "per_test": [{"test_key": "t1", "E": 2.31e9, "E_app": 2.28e9, "se_rel": 0.004,
+                               "conversion": {"kind": "flexural_engineering", "nu": 0.38, "nu_source": "card", "nu_k": null, "nu_declared": 0.37},
+                               "corrections": {"factor": 1.0129, "friction_beta": null, "mu_used": null, "mu_source": null, "shear_factor": 1.0129,
+                                               "kinematics": {"lateral": "poisson", "end_friction": true, "beam_shear": true}, "in_range": true},
+                               "runs": [{"run_id": "6f1c...", "E": 2.31e9, "E_app": 2.28e9, "se_rel": 0.004, "points": 133, "halves_ratio": 1.01,
+                                         "window": {"eps_lo": 0.0009, "eps_hi": 0.0071, "sig_lo": 2.1e6, "sig_hi": 1.6e7, "x_lo": 2.0e-5, "x_hi": 1.5e-4},
+                                         "sigma_pl": 2.0e7, "status": "ok", "fail_reason": null}]}]},
+      "joint": {"enabled": false, "reason": "config_off", "bound": null, "E_final": null, "rel_change": null},
+      "matnexus_adopted": {"value": 2.24e9, "runs": [{"run_id": "6f1c...", "status": "ok", "result_id": "…", "value": 2.24e9, "method": "chord",
+                                                     "strain_from": 0.0005, "strain_to": 0.0025, "points": 31, "r2": 0.998, "stale": false,
+                                                     "strain_source": null, "eligible": true, "ineligible_reason": null}]},
+      "user": null, "fe": null
+    },
+    "compressive": {"test_keys": ["t2"], "used_source": "direct_joint", "value_final": 2.36e9, "direct": {"value": 2.39e9, "...": "…"},
+                    "joint": {"enabled": true, "reason": "friction_identified", "bound": [2.22e9, 2.44e9], "E_final": 2.36e9, "rel_change": -0.013},
+                    "matnexus_adopted": null, "user": null, "fe": null}
+  }
 }
 ```
 
@@ -476,34 +497,36 @@ Verifier 기능을 결과 확정 단계에서 자동 실행: 슬롯별 `card_blo
 | `method` | 실제로 쓴 방법 `direct` \| `femu` |
 | `method_requested` | 요청 `elastic.method`(생략이면 null — 설정 기본값) |
 | `not_applicable` | direct 적용 밖이라 `femu`로 돈 경우 `{reason, test_key}`(testspec.md §8.9.1: `mode_b` \| `geometry` \| `channel` \| `test_type` \| `dynamic` \| `kinematics_undeclared`), 아니면 null |
-| `fallback` | 직접 산정 잡 실패로 `femu`로 돈 경우 `{reason, ...}`(testspec.md §8.9.8, 경고 `ELASTIC_DIRECT_FALLBACK` `scope: job`과 같은 context), 아니면 null |
-| `source` | `computed` \| `request_fixed`(`params.E.fixed_value`) \| `matnexus_adopted`(api.md §4.5.3, 「겉보기 E(MatNexus 정의)」) \| `femu`(FE 식별) |
-| `value` | 직접 산정 결합값 E_d(direct 모드), 외부 값이면 그 값. `femu`면 null |
-| `value_final` | 최종 카드 E(`card_blocks.elastic.youngs_modulus`와 같음 — joint가 바꿨으면 joint 값) |
-| `per_test[]` | 시험별: `E`(= E_t, 보정 뒤 run 평균), `E_app`(보정 전 run 평균), `se_rel`(se_t/E_t), `used`·`excluded_reason`(`uncalibrated_compression` \| `friction_identified` \| `all_runs_failed`, testspec.md §8.9.9), `window_rule`, `conversion`(`kind`, ν와 출처 `card` \| `matnexus_declared`, 적용 ν_k, MatNexus 선언 ν 대조), `corrections`(`factor` = K, 마찰 β·쓴 μ·μ 출처 `fixed_request` \| `shared` \| `initial`, 전단 계수, 솔버 운동학 선언, 검증 범위 안 여부 — 끈 보정은 null) |
-| `per_test[].runs[]` | run별: `E`·`E_app`·`se_rel`·`points`(n_W)·`halves_ratio`(ρ_E, 없으면 null)·`window`(창 점의 ε·σ·x' 최소·최대)·`sigma_pl`(`prop_limit`일 때 마지막 반복의 σ_pl)·`status`(`ok` \| `failed`)·`fail_reason`(testspec.md §8.9.8 run 사유) |
-| `combine` | `rule = inverse_variance`, 결합에 쓴 시험·뺀 시험(`[{test_key, reason, E}]`) |
-| `joint` | `enabled`, `reason`(`config_off` \| `config_on` \| `friction_identified` \| `disabled_by_stage_setting` \| `elastic_only` \| `external_E`), `bound`([lo, hi] Pa), `E_final`, `rel_change`(E_final/E_d − 1). `termination.per_stage.joint`·`e_by_stage`와 같은 값 |
-| `matnexus_reference` | api.md §4.5.3 조회 결과. `per_run[]`: `status`(`ok` \| `none` \| `no_modulus` \| `failed` \| `disabled` \| `not_matnexus`), 채택 결과 id·종류·값·방법·구간·점 수·R²·`stale`·압축 변형 원천, `eligible`(출처 조건 ①–⑦ 충족)·`ineligible_reason`, `rel_diff` = E_mx,r/E_r − 1. `per_test[]`: d_t(testspec.md §8.9.12)와 `comparable`(그 run들이 모두 `eligible`). MatNexus run이 없거나 조회를 껐으면 null |
-| `direct_reference` | `femu` 모드·E 외부 값일 때 대조로 계산한 직접 산정(`{value, per_test, combine, rel_diff}` — `rel_diff` = E_d/최종 E − 1). direct 모드에서는 null |
+| `fallback` | 직접 산정 잡 실패로 `femu`로 돈 경우 `{reason, kind, ...}`(testspec.md §8.9.8, 경고 `ELASTIC_DIRECT_FALLBACK` `scope: job`과 같은 context), 아니면 null |
+| `primary_kind` | 주 카드의 종류 = 요청의 첫 시험의 모듈러스 종류(§2 `cards[]`) |
+| `moduli.<k>` | 잡에 있는 모듈러스 종류 k(TestSpec `modulus_kind` — 굽힘 `flexural`, 압축 `compressive`, 예약 `tensile`)마다 하나. `test_keys` = 그 종류의 시험 |
+| `moduli.<k>.used_source` | 카드에 쓴 값의 출처: `direct`(직접 산정) \| `direct_joint`(직접 산정 시작 + joint 정밀화) \| `matnexus_adopted`(api.md §4.5.3 — 「겉보기 E(MatNexus 정의)」) \| `user`(요청 `params.E.fixed_value` — 모든 종류에 같은 값) \| `fe`(`femu` FE 식별 — 모든 종류 공유) |
+| `moduli.<k>.value_final` | 그 종류 카드의 E(`cards[]` 중 그 종류 카드의 `elastic.youngs_modulus`와 같음) |
+| `moduli.<k>.direct` | matobserver 직접 산정(어느 방법·출처든 적용 조건을 맞추면 계산 — `femu`·외부 값 잡에서는 기록용). `value` = E_d,k, `window_rule`, `combine`(역분산, 쓴 시험·뺀 시험 `[{test_key, reason, E}]` — `uncalibrated_compression` \| `friction_identified` \| `all_runs_failed`), `per_test[]`(`E`·`E_app`·`se_rel`·`conversion`(`kind`, ν와 출처 `card` \| `matnexus_declared`, ν_k, MatNexus 선언 ν)·`corrections`(K, β·μ·μ 출처 `fixed_request` \| `shared` \| `initial`, 전단 계수, 솔버 운동학 선언, 검증 범위 안 여부 — 끈 보정은 null)·`runs[]`(`E`·`E_app`·`se_rel`·`points`·`halves_ratio`·`window`·`sigma_pl`·`status`·`fail_reason`)). 계산하지 않았으면 null |
+| `moduli.<k>.joint` | 그 종류 E의 joint: `enabled`, `reason`(`config_off` \| `config_on` \| `friction_identified` \| `disabled_by_stage_setting` \| `elastic_only` \| `external_E`), `bound`([lo, hi] Pa), `E_final`, `rel_change`(E_final/E_d,k − 1) |
+| `moduli.<k>.matnexus_adopted` | 그 종류 시험 run의 MatNexus 채택 탄성률(같은 종류 값만 — 굽힘 run `flexural_modulus`, 압축 run `compressive_modulus`). `value` = 값이 있는 run의 평균, `runs[]`: `status`(`ok` \| `none` \| `no_modulus` \| `failed` \| `disabled` \| `not_matnexus`), 채택 결과 id·값·방법·구간·점 수·R²·`stale`·압축 변형 원천, `eligible`(출처 조건 ①–⑦ 충족)·`ineligible_reason`. 조회하지 않았거나 MatNexus run이 없으면 null. **다른 값과의 차이를 계산하거나 경고하지 않는다** |
+| `moduli.<k>.user` | `params.E.fixed_value`가 있으면 `{value}`, 아니면 null |
+| `moduli.<k>.fe` | `femu`에서 FE로 식별한 공유 E `{value}`(`femu`가 아니면 null) |
 | 단위 | Pa, 1, m. ν·β·계수는 1 |
 
 ## 5. 2차 산출물
 
-LS-DYNA 카드(.k)는 `card_blocks`에서 파생한 2차 산출물이다(artifact `card_lsdyna`, 슬롯별). (1.1) 최적점 실행 폴더의 카드를 복사하지 않고, 엔진이 결과 조립 시 **결과 NeutralMaterial**(테이블은 §3.2 유효 범위 절단·외삽 행 반영 후)을 `SolverAdapter.render_card(neutral, slot, options)`(plugins.md §4.2)로 다시 렌더링한다. 어댑터 `card_format`이 None이면 `card_lsdyna`를 내지 않는다. 키워드는 SolverAdapter의 재료 writer가 쓰며 *MAT_001(탄성 전용) 또는 *MAT_024 + *DEFINE_CURVE(LCSS)이고 단위계는 mm·N·s·tonne(덱 머리 주석에 명시). 타 솔버 카드는 MatNexus 렌더러가 `card_blocks`로 만든다.
+LS-DYNA 카드(.k)는 `card_blocks`에서 파생한 2차 산출물이다(artifact `card_lsdyna`, 슬롯별). (1.1) 최적점 실행 폴더의 카드를 복사하지 않고, 엔진이 결과 조립 시 **결과 NeutralMaterial**(테이블은 §3.2 유효 범위 절단·외삽 행 반영 후)을 `SolverAdapter.render_card(neutral, slot, options)`(plugins.md §4.2)로 다시 렌더링한다. 어댑터 `card_format`이 None이면 `card_lsdyna`를 내지 않는다. (1.8) 종류별 카드(§2 `cards[]`)가 여럿이면 카드마다 렌더링한다(같은 소성 곡선, E만 다름 — 머리 주석에 모듈러스 종류·E 출처). 키워드는 SolverAdapter의 재료 writer가 쓰며 *MAT_001(탄성 전용) 또는 *MAT_024 + *DEFINE_CURVE(LCSS)이고 단위계는 mm·N·s·tonne(덱 머리 주석에 명시). 타 솔버 카드는 MatNexus 렌더러가 `card_blocks`로 만든다.
 
 ## 6. artifact 목록 `ArtifactRef`
 
 ```json
 {"artifact_id": "art_01JC...", "kind": "card_lsdyna", "media_type": "text/plain", "filename": "body_mat024.k",
- "bytes": 2210, "sha256": "...", "slot": "body", "test_key": null, "created_at": "..."}
+ "bytes": 2210, "sha256": "...", "slot": "body", "test_key": null, "modulus_kind": null, "created_at": "..."}
 ```
 
 | `kind` (확장 가능 enum) | 형식 | 범위 | 내용 |
 | --- | --- | --- | --- |
 | `result_json` | application/json | 잡 | 이 결과 본문 사본 |
 | `card_lsdyna` | text/plain (.k) | 슬롯 | 2차 산출물 카드 — (1.1) 결과 NeutralMaterial에서 `render_card`로 재렌더링(§5) |
-| `card_blocks_json` | application/json | 슬롯 | `card_blocks` 단독(MatNexus 반입용) |
+| `card_blocks_json` | application/json | 슬롯 | `card_blocks` 단독(MatNexus 반입용). (1.8) 종류별 카드가 여럿이면 카드마다 1개 |
+
+(1.8) `ArtifactRef.modulus_kind`: 종류별 카드가 여럿인 잡의 `card_lsdyna`·`card_blocks_json`에 그 카드의 종류(`flexural` \| `compressive` …), 파일 이름 `{slot}_{kind}_mat024.k` 꼴. 카드가 하나면 null이고 파일 이름은 1.7 그대로. 그 밖의 artifact는 항상 null.
 | `curve_compare` | text/csv | 케이스·run | 열: `x_m, f_exp_N, f_sim_N, residual_N, region`(격자 위) |
 | `curve_raw` | text/csv | 케이스 | 최적점 해석 원곡선 `x_m, f_N` |
 | `history` | text/csv | 잡 | `eval_index, stage, J, status, <θ 열...>` |
@@ -550,6 +573,7 @@ LS-DYNA 카드(.k)는 `card_blocks`에서 파생한 2차 산출물이다(artifac
 | matobserver | MatNexus 블록·키 | 렌더러 |
 | --- | --- | --- |
 | `card_blocks.elastic.youngs_modulus` | `elastic.youngs_modulus` | dyna_elastic(*MAT_001), dyna(*MAT_024) |
+| (1.8) `cards[]`(종류별 카드) | 카드마다 같은 블록 어휘 한 벌. 종류(`kind`)는 블록 밖 메타 — MatNexus 카드 반입 시 카드 이름·출처 메모에 싣는다(반입 형식은 협의, §8) | 같음 |
 | `card_blocks.elastic.poisson_ratio` | `elastic.poisson_ratio` | 같음 |
 | `card_blocks.elastic.density` | `elastic.density` | 같음(RO) |
 | `card_blocks.table[].plastic_strain` / `true_stress` | `table` 행 `plastic_strain` / `true_stress` | dyna(*MAT_024 + *DEFINE_CURVE), abaqus_def(*PLASTIC) |
@@ -572,6 +596,7 @@ LS-DYNA 카드(.k)는 `card_blocks`에서 파생한 2차 산출물이다(artifac
 | `InverseRun.residual_curves` | artifact `curve_compare` | |
 | `EstimatedProperty.target_kind` | 모드 A → `assembly`, 모드 B → `member` | |
 | `EstimatedProperty.member_position` | 슬롯 `member_position` | |
+| (1.8) 종류별 E | `cards[]`·`metadata.elastic.moduli` → 종류마다 `EstimatedProperty`(property `youngs_modulus`, 근거 시험 종류 = `kind` — MatNexus 물성 키 `mechanical.flexural_modulus`·`mechanical.compressive_modulus`와의 대응은 협의) | 소성 테이블은 카드 사이에 같으므로 1건 |
 | `EstimatedProperty.property_key` / `value_si` / `dimension` | `youngs_modulus` / `card_blocks.elastic.youngs_modulus` / `stress` | 테이블은 ADR에 자리 없음 → 카드 블록 `table`로 별도 반입(협의) |
 | `EstimatedProperty.uncertainty` | `{kind: "stdev", value, n, method}` ← `metadata.uncertainty.statistics` | |
 | `EstimatedProperty.valid_range` | `{temperature: [T_min, T_max] (runs 조건), rate: metadata.rate.reference_strain_rate_1_s.overall_range, plastic_strain: [0, εp_valid]}` | `plastic_strain`은 ADR 예시에 없는 확장 키 |
@@ -617,3 +642,4 @@ LS-DYNA 카드(.k)는 `card_blocks`에서 파생한 2차 산출물이다(artifac
 | 1.6 → 1.7 | 2026-12-02 | (3차 Verifier 검토 반영) 12-01 행의 수치 변경 규칙 목록에 §5.2 직선성 가드·§5.4 R 보정(·joint 하한·2구간), `optimizer_stats`에 `center_switches`, `SOURCE_FETCH_FALLBACK`의 `http_status`는 `http_5xx`일 때만 |
 | 1.6 → 1.7 | 2026-12-02 | (사용자 결정: `lsq` 폴백 격리 제거) `optimizer_stats`에서 `fallback_center_iterations`·`center_switches` 삭제, `OPTIMIZER_STOP_DEGRADED`는 벌점 평가 기준, `reason_detail`·경고의 「최적화기 정지」에 예산 소진과 겹친 경우 포함(최적화기 정지 우선). 폴백 횟수 기록 `per_stage.*.evaluations_fallback`는 최적화기와 무관해 유지 |
 | 1.7 → 1.8 | 2026-12-02 | 탄성 직접 산정(사용자 결정 D1–D5, testspec.md §8.9): §4 `metadata.elastic`·§4.14 신설(방법·요청·적용 밖·전환, 출처 `computed`·`request_fixed`·`matnexus_adopted`·`femu`, 시험·run별 E·창·변환·보정·품질, 결합·제외, joint, MatNexus 대조 `matnexus_reference`, femu 대조 `direct_reference`), §4.3 `J_stage.elastic` 없음(direct), §4.8 `per_stage.elastic_direct`·`e_by_stage`·`final_stage`(enum 불변), §4.10 경고 5종(`ELASTIC_DIRECT_IMPRECISE`·`ELASTIC_WINDOW_NONLINEAR`·`ELASTIC_DIRECT_FALLBACK`·`ELASTIC_MATNEXUS_MISMATCH`·`ELASTIC_FRICTION_CORRECTED`, femu 모드는 기록만), §4.11 `traceability.matnexus.elastic_results`. 호환 주의: api.md 변경 이력 1.7 → 1.8 ② |
+| 1.7 → 1.8 | 2026-12-02 | (사용자 결정 F1–F3 반영) §2 `cards[]`·`CardResult`(모듈러스 종류별 카드: 같은 소성 테이블·계수, E만 다름, 개수·순서·`primary`, 1.7 필드 `card_blocks`·`identified_params.E` = 주 카드 = 요청 첫 시험 종류), §3·§5 카드별 렌더링, §4.4 `E_scaled` 종류별, §4.8 `e_by_stage[].kind`, §4.10 `ELASTIC_MATNEXUS_MISMATCH` 삭제(경고 4종), **§4.14 재작성** — `moduli.<k>`(종류 `tensile`·`flexural`·`compressive`)마다 출처별 `direct`·`matnexus_adopted`·`user`·`fe`와 `used_source`·`value_final`·`joint`, 비교·차이 계산 없음(초안의 `per_test`·`combine`·`joint`·`matnexus_reference`·`direct_reference` 최상위 구조 대체), §6 `ArtifactRef.modulus_kind`, §7.2·§7.3 종류별 카드 대응 |
