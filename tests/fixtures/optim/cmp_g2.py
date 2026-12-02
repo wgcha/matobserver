@@ -224,34 +224,66 @@ def run_o27(model: str, noise: float, seed: int, *, root=None, budget: int = 200
             "codes": sorted({w["code"] for w in res["metadata"]["warnings"]})}
 
 
-@with_root
-def run_o28(*, root=None, budget: int = 300, slots_override=None) -> dict[str, Any]:
-    """모드 B 탄소성: 2슬롯 layered_box 굽힘(stack z) + 압축(stack z, 직렬). 무잡음."""
+def o28_spec(root, *, budget: int = 300, slots_override=None, tests=("bending", "compression"), third_slot=False):
+    """O-28 잡 명세(모드 B 탄소성, 무잡음): 2슬롯 layered_box 굽힘(stack z) + 압축(stack z, 직렬).
+
+    판정 코드 시험용 변형: `tests`로 시험을 하나만 남기거나(단일 시험 2소성 슬롯), `third_slot=True`로 슬롯 b의 층을
+    b·c 둘로 나눠(c 재료 = b 참값) 3소성 슬롯을 만든다. 반환 (spec, {slot: (E, swift)}).
+    """
     root = Path(root)
     c = F["o28"]
     mats = {s: (v["E"], tuple(v["swift"])) for s, v in c["slots"].items()}
-    layers = [(s, t) for s, t in c["layers"]]
-    tb = bending_test("t1", root, noise=0.0, seed=0, slots_layers=layers, mats=mats)
     cc = c["compression"]
+
+    def split(layers):
+        out = []
+        for s, t in layers:
+            out += [("b", t / 2), ("c", t / 2)] if (third_slot and s == "b") else [(s, t)]
+        return out
+
+    if third_slot:
+        mats["c"] = mats["b"]
+    layers = split(c["layers"])
+    clayers = split(cc["layers"])
+    names = list(mats)
     W = c["width"]
     T_ = W
     H = cc["height"]
     from matobserver.solvers.surrogate.compression import compress_layers
 
-    unis = {s: CD.swift_card(*mats[s][:1], *mats[s][1]) for s in mats}
-    d = np.linspace(0.0, cc["strain_max"] * H, RAW_POINTS)
-    clayers = [(s, t) for s, t in cc["layers"]]
-    Fv = compress_layers([(s, t, W * T_) for s, t in clayers], unis, "z", d, cc["mu"])["F"]
-    Cc = 2.0e-8  # 교정된 압축(미교정이면 §8.5 규칙으로 압축 탄성 가중이 0이 되어 두 E가 굽힘 하나로만 정해진다)
-    run = CD.cmp_run("t2r", d + Cc * Fv, Fv, dims={"height": H, "width": W, "thickness": T_})
-    man = CD.cmp_manifest(model="3d", slots=[s for s, _ in layers], layered=True, symmetry="quarter", barrel=False,
-                          compliance=Cc)
-    geom = {"kind": "layered_box", "stack_axis": "z", "dimensions": {"width": W, "thickness": T_, "height": H},
-            "layers": [{"slot": s, "thickness": t} for s, t in clayers]}
-    tc_ = CD.cmp_test("t2", [run], man, geom, store_dir=root, friction={"mode": "fixed", "value": cc["mu"]})
-    slots = slots_override or [slot_input("mat024_coeff", name=s) for s in mats]
-    spec = D.make_spec([tb, tc_], slots, mode="B", optimizer=("", {}), elastic_optimizer=("", {}),
+    tl = []
+    if "bending" in tests:
+        tl.append(bending_test("t1", root, noise=0.0, seed=0, slots_layers=layers, mats=mats))
+    if "compression" in tests:
+        unis = {s: CD.swift_card(*mats[s][:1], *mats[s][1]) for s in mats}
+        d = np.linspace(0.0, cc["strain_max"] * H, RAW_POINTS)
+        Fv = compress_layers([(s, t, W * T_) for s, t in clayers], unis, "z", d, cc["mu"])["F"]
+        Cc = 2.0e-8  # 교정된 압축(미교정이면 §8.5 규칙으로 압축 탄성 가중이 0이 되어 두 E가 굽힘 하나로만 정해진다)
+        run = CD.cmp_run("t2r", d + Cc * Fv, Fv, dims={"height": H, "width": W, "thickness": T_})
+        man = CD.cmp_manifest(model="3d", slots=names, layered=True, symmetry="quarter", barrel=False, compliance=Cc)
+        geom = {"kind": "layered_box", "stack_axis": "z", "dimensions": {"width": W, "thickness": T_, "height": H},
+                "layers": [{"slot": s, "thickness": t} for s, t in clayers]}
+        tl.append(CD.cmp_test("t2", [run], man, geom, store_dir=root, friction={"mode": "fixed", "value": cc["mu"]}))
+    slots = slots_override or [slot_input("mat024_coeff", name=s) for s in names]
+    spec = D.make_spec(tl, slots, mode="B", optimizer=("", {}), elastic_optimizer=("", {}),
                        solver=("surrogate_compression", {}), max_evaluations=budget)
+    return spec, mats
+
+
+@with_root
+def o28_preflight(*, root=None, cfg=None, **kw) -> list[tuple[str, str]]:
+    """O-28 판정 코드: `preflight`가 낸 (code, severity) 목록. kw는 `o28_spec` 변형 인자."""
+    from matobserver.engine.run import preflight
+
+    spec, _ = o28_spec(root, **kw)
+    return [(i.code, i.severity) for i in preflight(spec, _svc(Path(root), cfg))]
+
+
+@with_root
+def run_o28(*, root=None, budget: int = 300, slots_override=None) -> dict[str, Any]:
+    """모드 B 탄소성: 2슬롯 layered_box 굽힘(stack z) + 압축(stack z, 직렬). 무잡음."""
+    root = Path(root)
+    spec, mats = o28_spec(root, budget=budget, slots_override=slots_override)
     res = run_calibration(spec, _svc(root))
     out = {"res": res}
     for s in res["slots"]:

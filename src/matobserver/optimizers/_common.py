@@ -92,6 +92,16 @@ class SpaceCodec:
                 u[i] = self.to_unit({**{n: self.space.params[j].lower for j, n in enumerate(self.names)}, p.name: p.initial})[i]
         return u
 
+    def unit_step_for_rel(self, u: np.ndarray, rel: float) -> np.ndarray:
+        """물리값 상대 변화 `rel`에 해당하는 변수별 단위 좌표 간격(u 위치 기준).
+
+        log 변수: ln(1+rel)/(ln upper − ln lower), linear 변수: rel·|값|/(upper − lower) (값 0이면 0).
+        """
+        u = np.clip(np.asarray(u, dtype=float), 0.0, 1.0)
+        t = self._lo + u * (self._hi - self._lo)
+        span = self._hi - self._lo
+        return np.where(self._log, math.log1p(rel), rel * np.abs(t)) / span
+
     # ---- 제약 ----
     def in_bounds(self, theta: Mapping[str, float]) -> bool:
         for p in self.space.params:
@@ -260,6 +270,11 @@ class BaseOptimizer:
 
     def suggest_stop(self) -> StopSignal:
         return StopSignal(stop=False, reason="none")
+
+    def stop_detail(self) -> str:
+        """구현 고유의 종료 사유(로그 전용, plugins.md 1.6 계약 밖). 기본은 `suggest_stop().reason`. 엔진은 최적화기가 멈춘
+        단계의 `stage end` 로그 줄(`opt_stop=`)에만 남기고 결과 JSON(`per_stage.reason`)에는 쓰지 않는다."""
+        return str(self.suggest_stop().reason)
 
     def best(self) -> tuple[dict[str, float], float] | None:
         if not self._y:

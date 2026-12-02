@@ -95,7 +95,7 @@ def test_o10_result_schema(tmp_path):
     assert {"card_blocks_json", "curve_compare", "curve_raw", "history", "convergence_plot_data", "deck_best", "mesh",
             "roundtrip", "identifiability_json", "explicit_check", "explicit_check_curves"} <= kinds
     assert m["tests"][0]["cases"][0]["case_id"] == "t1-c1" and len(m["tests"][0]["cases"]) == 1  # 치수 0.2% 차 → 1케이스
-    assert m["traceability"]["plugins"]["optimizer"] == {"lsq": "1.0.0", "bo": "1.0.0"}
+    assert m["traceability"]["plugins"]["optimizer"] == {"lsq": "1.1.0", "bo": "1.0.0"}
 
 
 def test_o11_elastic_stage_card_has_no_table(tmp_path):
@@ -229,7 +229,7 @@ def test_progress_and_history_shape(tmp_path):
 def test_o16_default_plastic_optimizer_lsq_and_alias(tmp_path):
     spec = replace(_spec(tmp_path, n_eval=10, n_runs=1), optimizer=("", {}), elastic_optimizer=("", {}))
     res = run_calibration(spec, _svc(tmp_path))
-    assert res["metadata"]["traceability"]["plugins"]["optimizer"] == {"lsq": "1.0.0"}
+    assert res["metadata"]["traceability"]["plugins"]["optimizer"] == {"lsq": "1.1.0"}
     from matobserver.core.config import SPECS_BY_KEY
     if "engine.stages.plastic.optimizer" not in SPECS_BY_KEY:  # core 1.0 표: 1.0 별칭 키 경로
         res2 = run_calibration(spec, _svc(tmp_path, {"engine.plastic_stage.optimizer": "random"}, sub="b"))

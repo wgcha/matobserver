@@ -9,11 +9,18 @@
   한 반복 ≈ d+1 평가이므로 「연속 k회」를 반복 단위로 본다.
 * 초기 설계점 전부 실패 판정: 첫 단계의 처음 min(3, 예산) 평가가 모두 곡선 없이 실패.
 * 잔차 벡터를 `EvalOutcome.components["residual:NNNNNNN"]`로 최적화기에 넘긴다(lsq Gauss–Newton용, 다른 최적화기는 무시).
+  explicit 폴백 여부는 최적화기에 넘기지 않는다(폴백 평가도 다른 평가와 같이 쓴다) — 평가·케이스 로그 줄에만 남는다.
+
+로그(`matobserver.engine`, 표준 logging — 워커의 `<logging.dir>/worker.log`로 간다): 잡 시작·종료, 단계 시작·종료(종료 사유·평가 수·
+최적 J), 평가별 요약(evaluate.py), `EngineFailure` 코드. 같은 내용을 잡 작업 폴더 `engine.log`에도 쓴다(`worker_error.log`와 같은 폴더).
+로그는 수치·흐름을 바꾸지 않는다(읽기 전용, 파일 열기 실패는 무시). 절대 경로는 `<path>`로 가린다.
 """
 
 from __future__ import annotations
 
+import logging
 import math
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -27,11 +34,99 @@ from matobserver.core.types import CalibrationSpec, Issue, ParamSpace
 
 from . import identifiability as IDF
 from .context import Prepared, preprocess
-from .evaluate import CalibrationCancelled, EvalRecord, Evaluator
+from .evaluate import CalibrationCancelled, EvalRecord, Evaluator, log, log_text
 from . import friction_check as FC
 from .finalize import finalize
 
 STAGE_ORDER = ("elastic", "plastic")
+JOB_LOG_NAME = "engine.log"  # 잡 작업 폴더 안 엔진 로그 파일
+_LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"  # ops.runtime.setup_file_logging 과 같은 형식
+
+
+class _ForwardAbove(logging.Handler):
+    """엔진 로거를 INFO로 낮춘 동안 상위 로거(루트 등)로 가는 레코드를 원래 유효 레벨 이상으로만 넘긴다.
+
+    잡 로그 때문에 서버 로그·콘솔에 INFO 줄이 새로 나오지 않게 한다(루트 로거 설정은 읽지도 바꾸지도 않는다).
+    `Logger.callHandlers`와 같이 상위로 올라가며 핸들러를 부르되, 핸들러가 하나도 없을 때의 `logging.lastResort`(stderr)는
+    쓰지 않는다 — 로깅 설정이 없는 실행에서 엔진 로거의 NullHandler와 같은 결과(조용함)."""
+
+    def __init__(self, parent: logging.Logger | None, level: int) -> None:
+        super().__init__(level)
+        self._parent = parent
+
+    def emit(self, record: logging.LogRecord) -> None:
+        c = self._parent
+        while c is not None:
+            for h in c.handlers:
+                if record.levelno >= h.level:
+                    h.handle(record)
+            if not c.propagate:
+                break
+            c = c.parent  # type: ignore[assignment]
+
+
+_LEVEL_LOCK = threading.Lock()
+_level_users = 0  # 엔진 로거 레벨을 낮춰 쓰는 실행 수(잡 스레드 여럿)
+_level_saved: tuple[int, bool, logging.Handler] | None = None  # (원래 level, propagate, 전달 핸들러)
+
+
+def _raise_engine_verbosity() -> bool:
+    """엔진 로거(`matobserver.engine`)만 INFO까지 내도록 한다 — 워커의 로그 설정 없이 엔진을 직접 부르는 경로에서도
+    잡 폴더 `engine.log`에 평가 줄이 남게. 이미 INFO 이하이거나 `logging.disable`로 막혀 있으면 아무것도 하지 않는다."""
+    global _level_users, _level_saved
+    with _LEVEL_LOCK:
+        if _level_saved is None:
+            if log.getEffectiveLevel() <= logging.INFO or not log.isEnabledFor(logging.CRITICAL):
+                return False
+            fwd = _ForwardAbove(log.parent if log.propagate else None, log.getEffectiveLevel())
+            _level_saved = (log.level, log.propagate, fwd)
+            log.addHandler(fwd)
+            log.propagate = False
+            log.setLevel(logging.INFO)
+        _level_users += 1
+        return True
+
+
+def _restore_engine_verbosity() -> None:
+    global _level_users, _level_saved
+    with _LEVEL_LOCK:
+        _level_users -= 1
+        if _level_users <= 0 and _level_saved is not None:
+            level, propagate, fwd = _level_saved
+            _level_users, _level_saved = 0, None
+            log.removeHandler(fwd)
+            log.setLevel(level)
+            log.propagate = propagate
+
+
+def _attach_job_log(services: Any) -> logging.Handler | None:
+    """잡 작업 폴더 `engine.log`에 엔진 로거 출력을 덧붙인다(이 스레드의 레코드만, 핸들러 자체 레벨 INFO).
+
+    엔진 로거의 유효 레벨이 INFO보다 높으면 실행 동안만 엔진 로거를 INFO로 낮춘다(상위 로거로는 원래 레벨 이상만 전달).
+    실패하면 None — 식별은 계속한다."""
+    try:
+        h: logging.Handler = logging.FileHandler(services.workdir() / JOB_LOG_NAME, encoding="utf-8", delay=True)
+    except Exception:  # noqa: BLE001
+        return None
+    tid = threading.get_ident()
+    h.setLevel(logging.INFO)
+    h.addFilter(lambda r: r.thread == tid)
+    h.setFormatter(logging.Formatter(_LOG_FORMAT))
+    h._mo_raised = _raise_engine_verbosity()  # type: ignore[attr-defined]
+    log.addHandler(h)
+    return h
+
+
+def _detach_job_log(h: logging.Handler | None) -> None:
+    if h is None:
+        return
+    log.removeHandler(h)
+    if getattr(h, "_mo_raised", False):
+        _restore_engine_verbosity()
+    try:
+        h.close()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 @dataclass
@@ -77,6 +172,25 @@ def _better(a: EvalRecord, b: EvalRecord | None) -> bool:
     return (not a.valid, a.objective) < (not b.valid, b.objective)
 
 
+def _opt_stop_detail(opt: Any) -> str:
+    """최적화기가 스스로 멈춘 내부 사유(로그 `opt_stop=` 전용, 계약 1.7 `StopSignal.detail`의 묶음 값 — lsq: converged·
+    max_iter·frozen). `stop_detail()`이 없는 플러그인은 `suggest_stop().reason`. 실패해도 단계는 그대로 끝난다("-")."""
+    try:
+        f = getattr(opt, "stop_detail", None)
+        v = f() if callable(f) else opt.suggest_stop().reason
+        return log_text(v, 40).replace(" ", "_") or "-"
+    except Exception:  # noqa: BLE001
+        return "-"
+
+
+def _opt_stopped(opt: Any) -> bool:
+    """최적화기가 정지 신호를 내고 있는가(로그 전용 — 실패하면 False)."""
+    try:
+        return bool(opt.suggest_stop().stop)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def run_stage(stage: str, space: ParamSpace, opt_spec: tuple[str, Mapping[str, Any]], base_theta: dict[str, float],
               cap: int, ev: Evaluator, services: Any, spec: CalibrationSpec, t_start: float, wall: float,
               first_stage: bool, total_offset: int, total_budget: int, *, record_stage: str | None = None,
@@ -101,7 +215,12 @@ def run_stage(stage: str, space: ParamSpace, opt_spec: tuple[str, Mapping[str, A
     n = failed = 0
     reason = "budget"
     first_failed = 0
+    tag = ev.log_tag
+    log.info("%sstage %s start: optimizer=%s/%s params=[%s] cap=%d used=%d/%d elastic_only=%d window=%d", tag, hstage,
+             oname, oentry.version, ",".join(names), cap, total_offset, total_budget, int(bool(elastic_only)), window)
     while True:
+        # 판정 순서(계약 1.6·1.7): 예산 → 시간 → 최적화기 정지, 정체는 평가 직후. 최적화기 정지가 예산·정체와 같은 평가에서
+        # 겹치면 per_stage.reason 은 엔진 사유(budget·stagnation) — 최적화기 사유는 로그 opt_stop 에만 남는다
         if n >= cap:
             reason = "budget"
             break
@@ -125,6 +244,8 @@ def run_stage(stage: str, space: ParamSpace, opt_spec: tuple[str, Mapping[str, A
             if n <= n_check:
                 first_failed += 1
         if first_stage and abort_cfg and n == n_check and first_failed == n_check:
+            log.error("%sstage %s abort: %s (first %d evaluations all failed)", tag, hstage, E.ALL_INITIAL_RUNS_FAILED,
+                      n_check)
             raise EngineFailure(E.ALL_INITIAL_RUNS_FAILED, f"first {n_check} evaluations all failed")
         hist.append(best.objective if best is not None else math.inf)
         services.progress(hstage, stage_iter=n, iter=total_offset + n, max_evaluations=total_budget,
@@ -135,7 +256,17 @@ def run_stage(stage: str, space: ParamSpace, opt_spec: tuple[str, Mapping[str, A
             if math.isfinite(old) and old > 0 and (old - hist[-1]) / old < rel_tol:
                 reason = "stagnation"
                 break
+    # reason = 단계 종료 사유(결과 JSON per_stage.reason 과 같은 값, 계약 1.6 그대로). opt_stop = 최적화기 내부 종료 사유(로그
+    # 전용, 계약 1.7 로그 키): 최적화기가 스스로 멈췄으면 그 사유(lsq: converged·max_iter·frozen — 예산·정체와 같은 평가에서
+    # 겹쳐 reason 이 budget·stagnation 이어도), 멈추지 않았는데 엔진이 단계를 끝냈으면 none
+    opt_stop = _opt_stop_detail(opt) if (reason == "converged" or _opt_stopped(opt)) else "none"
+    log.info("%sstage %s end: reason=%s opt_stop=%s evals=%d failed=%d best_eval=%s best_J=%s best_valid=%s "
+             "elapsed_s=%.1f", tag, hstage, reason, opt_stop, n, failed,
+             f"{best.eval_index:05d}" if best is not None else "-",
+             f"{best.J:.6e}" if best is not None else "-", int(best.valid) if best is not None else "-",
+             time.monotonic() - t_start)
     if first_stage and abort_cfg and 0 < n <= n_check and first_failed == n:
+        log.error("%sstage %s abort: %s (all %d initial evaluations failed)", tag, hstage, E.ALL_INITIAL_RUNS_FAILED, n)
         raise EngineFailure(E.ALL_INITIAL_RUNS_FAILED, f"all {n} initial evaluations failed")
     return StageResult(stage=hstage, names=names, space=space, best=best, evaluations=n, failed=failed, reason=reason,
                        best_J_history=hist, optimizer=(oname, oentry.version))
@@ -195,6 +326,30 @@ def _diagnostics(prep: Prepared, ev: Evaluator, stage_results: list[StageResult]
 
 
 def run_calibration(spec: CalibrationSpec, services: Any) -> Mapping[str, Any]:
+    """식별 실행. 본체는 `_run_calibration` — 여기서는 잡 로그 파일을 붙이고 시작·종료·실패를 기록만 한다(예외는 그대로 올린다)."""
+    tag = f"job={spec.job_id} "
+    handler = _attach_job_log(services)
+    t0 = time.monotonic()
+    try:
+        result = _run_calibration(spec, services, tag)
+        log.info("%scalibration end: ok elapsed_s=%.1f", tag, time.monotonic() - t0)
+        return result
+    except CalibrationCancelled:
+        log.info("%scalibration end: cancelled elapsed_s=%.1f", tag, time.monotonic() - t0)
+        raise
+    except EngineFailure as e:
+        log.error("%scalibration end: failed code=%s elapsed_s=%.1f message=%r", tag, e.code, time.monotonic() - t0,
+                  log_text(e))
+        raise
+    except Exception as e:  # noqa: BLE001
+        log.error("%scalibration end: failed code=%s elapsed_s=%.1f exception=%s", tag, E.INTERNAL_ERROR,
+                  time.monotonic() - t0, type(e).__name__)
+        raise
+    finally:
+        _detach_job_log(handler)
+
+
+def _run_calibration(spec: CalibrationSpec, services: Any, tag: str) -> Mapping[str, Any]:
     t_start = time.monotonic()
     created_at = datetime.now(timezone.utc).isoformat()
     cfg = services.config
@@ -205,10 +360,15 @@ def run_calibration(spec: CalibrationSpec, services: Any) -> Mapping[str, Any]:
         raise EngineFailure(E.INTERNAL_ERROR, "preprocess failed: " + "; ".join(f"{i.code}: {i.message}" for i in errs))
     n_budget, wall, tmo = _budget(spec, cfg)
     ev = Evaluator(prep, services, spec.solver[0], spec.solver[1], tmo)
+    ev.log_tag = tag
     prep.precheck = _precheck(prep, cfg)
     if E.IDENTIFIABILITY_LOW_DATA in prep.precheck["codes"]:
         prep.warnings.append({"code": E.IDENTIFIABILITY_LOW_DATA, "message": "소성 변수 대비 데이터 점 부족"})
     stages = stages_of(prep.space)
+    log.info("%scalibration start: solver=%s/%s stages=[%s] params=%d tests=%d cases=%d max_evaluations=%d "
+             "max_wall_time_s=%g run_timeout_s=%g seed=%s warnings=[%s]", tag, ev.solver_name, ev.solver_entry.version,
+             ",".join(stages), len(prep.space.params), len(prep.tests), sum(len(tc.cases) for tc in prep.tests), n_budget,
+             wall, tmo, spec.seed, ",".join(sorted({str(w.get("code")) for w in prep.warnings})))
     theta = dict(prep.initial)
     results: list[StageResult] = []
     used = 0
@@ -229,7 +389,10 @@ def run_calibration(spec: CalibrationSpec, services: Any) -> Mapping[str, Any]:
             fc_done = True
             share = n_budget - used - joint_reserve - fc_reserve
             services.progress("friction_check")
+            log.info("%sstage friction_check start: targets=%d share=%d", tag, len(fc_targets), share)
             fixed, n_fc = FC.run_phase(prep, ev, services, theta, budget_ok=share >= 2, warnings=prep.warnings)
+            log.info("%sstage friction_check end: evals=%d fixed={%s}", tag, n_fc,
+                     " ".join(f"{k}={float(v):.6g}" for k, v in fixed.items()))
             used += n_fc
             prep.friction_check_evals = n_fc
             prep.fixed_test_params.update(fixed)
@@ -244,6 +407,7 @@ def run_calibration(spec: CalibrationSpec, services: Any) -> Mapping[str, Any]:
         if not sub.params:  # (1.4) 체크로 μ가 고정돼 단계 변수가 남지 않음
             continue
         if remaining <= 0:
+            log.warning("%sstage %s skipped: no budget left (used=%d/%d)", tag, st, used, n_budget)
             results.append(StageResult(st, sub.names(), sub, None, 0, 0, "budget"))
             continue
         later = len(stages) - si - 1
@@ -282,10 +446,13 @@ def run_calibration(spec: CalibrationSpec, services: Any) -> Mapping[str, Any]:
         if not final_rec.valid:
             raise EngineFailure(E.BUDGET_EXHAUSTED_NO_VALID, "final evaluation failed")
     services.progress("diagnostics")
+    log.info("%sstage diagnostics start: used=%d/%d final_stage=%s", tag, used, n_budget,
+             final_sr.stage if final_sr is not None else "-")
     diag_stages = [r for r in results if r.stage != "joint"]
     if final_sr is not None and final_sr.stage == "joint":  # 사후 진단은 최종 채택 단계 기준(1.2)
         diag_stages = [final_sr]
     post, flags, dwarn, diag_raw, n_diag = _diagnostics(prep, ev, diag_stages, theta, services)
+    log.info("%sstage diagnostics end: extra_evals=%d flags=%d", tag, n_diag, len(flags))
     services.progress("finalize")
     return finalize(prep=prep, ev=ev, services=services, results=results, theta=theta, final_rec=final_rec,
                     post_fit=post, flags=flags, diag_warnings=dwarn, diag_raw=diag_raw, n_budget=n_budget,
@@ -320,6 +487,9 @@ def _joint_stage(prep: Prepared, ev: Evaluator, services: Any, spec: Calibration
                    record_stage="joint", elastic_only=False)
     jr.accepted = bool(jr.best is not None and jr.best.valid and plastic.best is not None
                        and jr.best.J <= plastic.best.J)
+    log.info("%sstage joint result: accepted=%d J_joint=%s J_plastic=%s", ev.log_tag, int(jr.accepted),
+             f"{jr.best.J:.6e}" if jr.best is not None else "-",
+             f"{plastic.best.J:.6e}" if plastic.best is not None else "-")
     return jr
 
 

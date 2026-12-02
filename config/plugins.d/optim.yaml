@@ -15,12 +15,18 @@ plugins:
   - type: optimizer
     name: lsq
     class: "matobserver.optimizers.lsq:LeastSquares"
-    version: "1.0.0"
+    version: "1.1.0"
     enabled: true
     defaults:
       fd_step_rel: 0.01
       max_iter: 50
       ftol: 1.0e-6
+      # 차분 간격의 물리 상대 하한(설계 검토 H4): 범위가 좁은 변수(joint E ±5%)의 차분이 솔버 잡음에 묻히지 않게. 0 = 하한 없음
+      fd_step_min_phys_rel: 0.01
+      # 차분 간격 상한(단위 좌표). 하한이 범위보다 넓어도 이 값 이하
+      fd_step_max_unit: 0.25
+      # 고정 열(양쪽 차분점이 모두 벌점인 변수)이 풀리지 않은 채 이어진 정체 허용 횟수. 넘으면 사유 frozen으로 단계 종료
+      frozen_max_stalls: 8
   - type: optimizer
     name: random
     class: "matobserver.optimizers.random_search:RandomSearch"

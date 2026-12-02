@@ -222,13 +222,17 @@ class Worker:
             self.store.finish_job(job_id, CANCELLED)
             return
         if isinstance(e, EngineFailure):
+            self._log_failure(job_id, e, roots)  # 트레이스백 → 작업 폴더 worker_error.log (API 응답은 그대로)
             self.store.finish_job(job_id, FAILED, error={"code": e.code, "message": scrub_paths(str(e), roots)})
             return
         self._log_failure(job_id, e)
         self.store.finish_job(job_id, FAILED, error={"code": E.INTERNAL_ERROR, "message": "내부 오류로 잡이 실패했습니다."})
 
-    def _log_failure(self, job_id: str, exc: BaseException) -> None:
-        log.error("job %s failed: %r", job_id, exc)
+    def _log_failure(self, job_id: str, exc: BaseException, roots: list[Any] | None = None) -> None:
+        if roots is None:
+            log.error("job %s failed: %r", job_id, exc)
+        else:  # 엔진 실패: 서버 로그에는 코드와 경로를 가린 문구만
+            log.error("job %s failed: %s: %s", job_id, getattr(exc, "code", type(exc).__name__), scrub_paths(str(exc), roots))
         try:
             work = self.artifacts.work_root(OWNER_JOB, job_id)
             work.mkdir(parents=True, exist_ok=True)

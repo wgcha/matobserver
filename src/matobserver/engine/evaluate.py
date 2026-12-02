@@ -1,8 +1,14 @@
-"""평가 1회 = 모든 케이스 해석 1회씩(순차) → 정렬 → J (testspec.md §8, §9.1). θ 분할 R4·R5·R8·R9."""
+"""평가 1회 = 모든 케이스 해석 1회씩(순차) → 정렬 → J (testspec.md §8, §9.1). θ 분할 R4·R5·R8·R9.
+
+로그(`matobserver.engine`): 평가마다 INFO 1줄(평가 번호·단계·J·J_data·J_reg·상태·솔버 시간·케이스별 종료 상태·θ),
+정상 종료가 아닌 케이스마다 WARNING 1줄(오류 코드·종료 문구). 문구 안의 절대 경로는 `<path>`로 가린다. 로그는 읽기만 한다.
+"""
 
 from __future__ import annotations
 
+import logging
 import math
+import re
 import time
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
@@ -13,13 +19,85 @@ import numpy as np
 
 from matobserver.core import errors as E
 from matobserver.core.errors import EngineFailure, MatObserverError
-from matobserver.core.types import EvalOutcome, Extracted, NeutralMaterial, PreparedRun, RunState, RunStatus
+from matobserver.core.types import (
+    EvalOutcome,
+    Extracted,
+    NeutralMaterial,
+    PreparedRun,
+    RunState,
+    RunStatus,
+)
 
 from . import alignment as AL
 from . import objective as OBJ
 from .context import Prepared, SlotCtx, scalar_active
 
 RESIDUAL_PREFIX = "residual:"
+
+log = logging.getLogger("matobserver.engine")
+# 로깅 설정이 없는 실행(CLI·시험·직접 호출)에서 실패·폴백 평가 WARNING 이 logging.lastResort 로 stderr 에 찍히지 않게 한다.
+# 설정이 있으면(워커의 worker.log·잡 engine.log) 레코드는 그대로 상위·잡 핸들러로 간다(NullHandler 는 아무것도 하지 않는다).
+if not any(isinstance(h, logging.NullHandler) for h in log.handlers):
+    log.addHandler(logging.NullHandler())
+
+# 절대 경로(Windows 드라이브·UNC `\\host`·`//host`·POSIX 2단 이상·`file:` URI) → `<path>`. 로그에 사내 경로를 남기지 않는다.
+# 공백(탭·U+3000 등 유니코드 공백은 먼저 한 칸으로 접는다) 든 경로도 전체를 가린다:
+#  (1) 따옴표로 싼 절대 경로는 닫는 따옴표까지 통째로(따옴표는 남긴다). 꺾쇠로 싼 경로(`</data/x.k>`)는 꺾쇠까지 `<path>`.
+#  (2) 따옴표가 없으면 경로 뒤 공백 토큰을 경로로 잇는다:
+#      - Windows식(드라이브·UNC): 일반 단어 몇 개든 뒤에 `\` 든 토큰, `이름.확장자`, `/` 든 `….확장자`가 오면 거기까지
+#        ("C:\Program Files (x86)\…", "…\my very long file name.k"). 공백 바로 뒤 토큰에 `/`가 있어도 잇는다.
+#      - POSIX: `/`가 흔한 글자("N/mm", "t1/t1-c1")라 일반 단어 뒤에는 `이름.확장자`·`/` 든 `….확장자`로 끝날 때만 잇고,
+#        `/` 든 토큰은 공백 바로 뒤일 때만 잇는다.
+#      일반 단어 = 구분자(`\ / : ; , =`)·따옴표 없는 토큰. 구분자·따옴표가 든 토큰을 만나면 더 잇지 않는다.
+#      새 절대 경로로 시작하는 토큰(`X:\`·`\\`·`/…`)은 잇지 않는다 — 두 경로 사이 문구는 남는다.
+#  (3) 경로의 마지막 요소에 확장자가 없으면(폴더·사용자 이름 "C:\Users\Wan Gi Cha") 뒤따르는 일반 단어(괄호·구분자 없는 단어)를
+#      경로의 일부로 보고 가린다. 그 단어들 뒤에 구분자(`/`·`\`) 든 토큰이 오면 그 토큰까지 경로로 잇고 (2)·(3)을 다시 적용한다
+#      — 공백이 2개 이상 든 중간 요소("/work/u/Kim Min Su/job/d3hsp", "C:/Users/Wan Gi Cha/AppData/x"). 괄호·`:;,=` 든 토큰
+#      ("(code 2)", 다음 경로) 앞에서 멈춘다. 확장자로 끝난 경로 뒤("a.k at 3.2 N/mm")에는 적용하지 않는다.
+#  `file:` URI(`file:///data/x.k`, `file://host/share/x.k`)는 스킴부터 통째로 가린다(Windows식 규칙으로 잇는다).
+#  드라이브 문자는 단어 중간에서 시작하지 않는다("err:/x"의 "r:/"는 경로가 아니다).
+#  가리는 쪽으로 넘치는 것은 허용(경로 뒤 단어가 같이 가려질 수 있다). 모든 반복이 한 방향으로만 진행해 선형 시간이다.
+_T = r"""[^\s'"<>|]"""  # 경로 토큰 글자
+_W = r"""[^\s'"<>|\\/:;,=]"""  # 구분자·구두점 없는 일반 단어 글자
+_P = r"""[^\s'"<>|\\/:;,=()\[\]{}]"""  # (3) 꼬리 단어 글자: 일반 단어 글자에서 괄호도 뺀다
+_EXT = r"""\.[A-Za-z]\w{0,7}(?![\w.])"""
+_WIN_START = r"""(?:(?<!\w)[A-Za-z]:[\\/]|\\\\)"""
+_UNC_FWD = r"""(?<![\w./])//(?=[^\s/'"<>|\\])"""  # //host/share
+_FILE_URI = r"""(?<![\w.+-])[Ff][Ii][Ll][Ee]:/++(?=[^\s'"<>|])"""  # file:///x, file://host/x, file:/x
+_NEW_ABS = r"""(?![A-Za-z]:[\\/]|\\\\|/|[Ff][Ii][Ll][Ee]:/)"""  # 공백 뒤 토큰이 새 절대 경로로 시작하면 잇지 않는다
+_WORDS = rf"""(?:\ {_W}++)*?"""  # 공백 뒤 일반 단어 0개 이상(지연)
+_EXT_TOK = rf"""\ {_W}+{_EXT}"""  # 이름.확장자
+_FSEXT_TOK = rf"""\ {_W}++/{_T}*?{_EXT}"""  # 단어/…/이름.확장자
+# (3) 마지막 요소가 `.확장자`로 끝나지 않을 때만(고정 폭 후방 탐색 8개 = 확장자 1–8자), 공백·구분자 앞에서 끝나는 꼬리 단어들.
+# 단어 끝 뒤 `:`는 드라이브(`C:\`)가 아닐 때만 허용한다("Cha: denied"는 잇고 "at C:\x"의 "C"는 잇지 않는다).
+_NOEXT = "".join(r"(?<!\.[A-Za-z]" + r"\w" * k + ")" for k in range(8))
+_TAIL = "(?:" + _NOEXT + rf"""(?:\ {_P}++(?=\s|$|[;,=)\]}}'"<>|]|:(?![\\/])))*+)?"""
+# (3) 확장자 없는 마지막 요소 뒤 꼬리 단어 0개 이상(지연) + 구분자 든 토큰 → 경로를 잇는다(중간 요소에 공백 2개 이상)
+_BARE_SEP = _NOEXT + rf"""(?:\ {_P}++)*?\ {_NEW_ABS}[^\s'"<>|\\/]*+[\\/]{_T}*+"""
+_PATH_RE = re.compile(
+    rf"""(?P<q>['"])(?:{_WIN_START}|/|[Ff][Ii][Ll][Ee]:/)(?:(?!(?P=q)).)*(?P=q)"""
+    rf"""|<(?:{_WIN_START}|{_UNC_FWD}|{_FILE_URI}|/(?=[^\s/'"<>]+/))[^<>]*>"""
+    rf"""|(?:{_WIN_START}|{_UNC_FWD}|{_FILE_URI}){_T}*+(?:{_WORDS}(?:\ {_NEW_ABS}[^\s'"<>|\\]*\\{_T}*+|{_EXT_TOK}|{_FSEXT_TOK})"""
+    rf"""|\ {_NEW_ABS}[^\s'"<>|\\/]*/{_T}*+|{_BARE_SEP})*{_TAIL}"""
+    rf"""|(?<![\w./])/(?:[^\s/'"<>]+/)+[^\s'"<>]*+(?:\ {_NEW_ABS}[^\s'"<>|/]*/{_T}*+|{_WORDS}(?:{_EXT_TOK}|{_FSEXT_TOK})"""
+    rf"""|{_BARE_SEP})*{_TAIL}""",
+    re.DOTALL)
+_LOG_TEXT_MAX = 240
+
+
+def _mask(m: "re.Match[str]") -> str:
+    q = m.group("q")
+    return f"{q}<path>{q}" if q else "<path>"
+
+
+def log_text(value: Any, limit: int = _LOG_TEXT_MAX) -> str:
+    """로그용 문구: 한 줄로 접고(유니코드 공백·줄바꿈 → 한 칸) 절대 경로를 가린 뒤 `limit`자로 자른다."""
+    s = _PATH_RE.sub(_mask, " ".join(str(value).split()))
+    return s if len(s) <= limit else s[: limit - 3] + "..."
+
+
+def _fmt_theta(theta: Mapping[str, float]) -> str:
+    return " ".join(f"{k}={float(v):.6g}" for k, v in theta.items())
 
 
 class CalibrationCancelled(MatObserverError):
@@ -75,6 +153,9 @@ class EvalRecord:
         return float(self.J) + self.J_reg
 
     def outcome(self) -> EvalOutcome:
+        """최적화기에 넘기는 결과. `components`는 최적화기 전용(결과 파일·이력에는 싣지 않는다): `J_data`·`J_reg`·
+        `residual:NNNNNNN`. explicit 폴백 여부는 넘기지 않는다 — 폴백 평가도 다른 평가와 똑같이 쓰고(lsq 1.1.0, 1.0.0과 같음),
+        폴백 사실은 평가·케이스 로그 줄(`fallback=1`, `+fallback`)과 이력 `mode_used`에 남는다."""
         comp: dict[str, float] = {"J_data": float(self.J), "J_reg": self.J_reg}
         for i, v in enumerate(np.concatenate([self.residual, self.reg_residual])):
             comp[f"{RESIDUAL_PREFIX}{i:07d}"] = float(v)
@@ -135,6 +216,7 @@ class Evaluator:
         self.keep_mode = str(self.cfg.get("solver.keep_d3plot"))
         self.solver_versions: list[str] = []
         self.history: list[dict[str, Any]] = []
+        self.log_tag = ""  # 로그 줄 머리말(엔진이 "job=<id> "로 채운다)
 
     # ---- 평가 ----
     def evaluate(self, theta: Mapping[str, float], stage: str, *, elastic_only: bool, record: bool = True,
@@ -329,14 +411,21 @@ class Evaluator:
         try:
             status = ad.run(prepared, self.ncpu, self.timeout, self.services.cancel)
         except (FileNotFoundError, PermissionError) as e:
+            log.error("%scase %s/%s: solver unavailable (%s): %s", self.log_tag, test_key, case.case_id,
+                      E.SOLVER_UNAVAILABLE, log_text(repr(e)))
             raise EngineFailure(E.SOLVER_UNAVAILABLE, f"solver unavailable: {e!r}") from e
         except OSError as e:
+            log.error("%scase %s/%s: solver unavailable (%s): %s", self.log_tag, test_key, case.case_id,
+                      E.SOLVER_UNAVAILABLE, log_text(repr(e)))
             raise EngineFailure(E.SOLVER_UNAVAILABLE, f"solver unavailable: {e!r}") from e
         except Exception as e:
             return CaseOutcome(case.case_id, test_key, prepared, None, None, wd, error=f"run: {e!r}")
         if status.state == RunState.CANCELLED:
             raise CalibrationCancelled("cancelled during solver run")
         if status.state == RunState.LICENSE_TIMEOUT:
+            log.error("%scase %s/%s: %s license_waits=%d elapsed_s=%.3f end=%r", self.log_tag, test_key, case.case_id,
+                      E.LICENSE_TIMEOUT, int(status.license_waits), float(status.elapsed_s),
+                      log_text(status.termination_message))
             raise EngineFailure(E.LICENSE_TIMEOUT, "license wait exceeded solver.license_retry.max_wait_s")
         if status.solver_version:
             self.solver_versions.append(status.solver_version)
@@ -361,8 +450,46 @@ class Evaluator:
                 "shortfall": float(pair.shortfall)}
 
     # ---- 정리·이력 ----
+    def _log_eval(self, rec: EvalRecord) -> None:
+        """평가 요약 1줄 + 비정상 케이스별 1줄. 읽기 전용이며 어떤 오류도 엔진으로 올리지 않는다."""
+        if not log.isEnabledFor(logging.WARNING):
+            return
+        try:
+            tag = self.log_tag
+            solver_s = 0.0
+            fallback = False
+            parts: list[str] = []
+            for cid, c in rec.cases.items():
+                st = c.status
+                if st is not None:
+                    solver_s += float(st.elapsed_s)
+                    fallback = fallback or bool(st.fallback_used)
+                    parts.append(f"{c.test_key}/{cid}:{c.state}:{st.mode_used}{'+fallback' if st.fallback_used else ''}"
+                                 f":{float(st.elapsed_s):.2f}s")
+                else:
+                    parts.append(f"{c.test_key}/{cid}:{c.state}")
+                curve_ok = c.extracted is not None
+                if st is None or st.state != RunState.NORMAL or c.error or not curve_ok or (st and st.fallback_used):
+                    codes = ",".join(str(i.code) for i in (st.warnings if st is not None else ())) or "-"
+                    log.warning("%seval %05d case %s/%s: state=%s mode=%s fallback=%d codes=%s elapsed_s=%.3f "
+                                "license_waits=%d error=%r end=%r", tag, rec.eval_index, c.test_key, cid, c.state,
+                                st.mode_used if st is not None else "-", int(bool(st and st.fallback_used)), codes,
+                                float(st.elapsed_s) if st is not None else 0.0,
+                                int(st.license_waits) if st is not None else 0,
+                                log_text(c.error) if c.error else None,
+                                log_text(st.termination_message) if st is not None else None)
+            status = "failed" if rec.failed else ("penalized" if rec.penalized else "ok")
+            log.log(logging.INFO if status == "ok" else logging.WARNING,
+                    "%seval %05d stage=%s J=%.6e J_data=%.6e J_reg=%.6e status=%s valid=%d best=%d fallback=%d "
+                    "solver_s=%.3f wall_s=%.3f cases=[%s] theta={%s}", tag, rec.eval_index, rec.stage, rec.objective,
+                    float(rec.J), rec.J_reg, status, int(rec.valid), int(rec.is_best), int(fallback), solver_s,
+                    float(rec.wall_time_s), " ".join(parts), _fmt_theta(rec.theta))
+        except Exception:  # noqa: BLE001 — 로그 실패가 식별을 멈추면 안 된다
+            log.debug("eval log failed", exc_info=True)
+
     def finish(self, rec: EvalRecord, *, is_best: bool, record: bool = True) -> None:
         rec.is_best = is_best
+        self._log_eval(rec)
         if self.keep_all:
             keep_this = "all"
         elif self.keep_mode == "all":
