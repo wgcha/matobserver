@@ -10,12 +10,15 @@ TestSpec은 응답 정의와 데이터 매핑만 맡는다. 정렬·재샘플링
 
 `initial_hints(data, ...)`는 엔진이 정렬(1–4단계)을 마친 곡선을 `TestData`로 넘기면 그 `meta["k0"]`, `meta["x_elastic_end"]`,
 `meta["X_u"]`를 쓰고, 없으면(원 곡선) 같은 맞춤 규칙으로 직접 계산한다.
+
+(1.7) 변위 채널 선택 규칙(testspec.md §6)은 모듈 함수 `select_displacement_channel`로 공개한다 — `map_run`과 Backend의
+MatNexus `/source` 필수 채널 판정(api.md §4.5.2 6단계)이 같은 함수를 부른다(규칙 복제 금지). 규칙은 1.6 그대로.
 """
 
 from __future__ import annotations
 
 import math
-from typing import Any, ClassVar, Literal, Mapping, Sequence
+from typing import Any, ClassVar, Iterable, Literal, Mapping, Sequence
 
 import numpy as np
 
@@ -35,6 +38,47 @@ from matobserver.core.types import (
 )
 
 _ALLOWED = ("box", "layered_box", "stp")
+
+#: (1.7) 변위 채널 후보(testspec.md §6) — `select_displacement_channel`이 고를 수 있는 x 채널
+X_CHANNELS: tuple[str, ...] = ("displacement", "deflection")
+
+
+def select_displacement_channel(channels: Iterable[str], displacement_channel: str | None = "auto", *,
+                                prefer_deflection: bool = False, run_id: str | None = None) -> str:
+    """(1.7 공개) 굽힘 변위 채널 선택 규칙(testspec.md §6) — 순수 함수, 규칙은 1.6 `map_run` 그대로.
+
+    `channels`: 그 run에서 쓸 수 있는(값이 있는) 채널 이름들. `map_run`은 `RunRecord.channels` 중 길이 > 0인 키를,
+    Backend의 `/source` 필수 채널 판정(api.md §4.5.2 6단계)은 MatNexus run 메타의 채널 목록을 넘긴다 — 둘 다 이 함수를
+    호출하고 규칙을 복제하지 않는다. `prefer_deflection` = 설정 `testspec.bending.prefer_deflection`.
+
+    반환: 고른 x 채널 이름(`X_CHANNELS` 중 하나). 고를 수 없으면 `ValueError`(메시지 앞머리가 사유 코드 —
+    `CHANNEL_MISSING:`(auto인데 후보 없음)·`DISPLACEMENT_CHANNEL_UNAVAILABLE:`(지정 채널 없음), 허용 밖 지정값은 코드 없음).
+    """
+    avail = set(channels)
+    rid = f"run {run_id}" if run_id is not None else "run"
+    has_disp = "displacement" in avail
+    has_defl = "deflection" in avail
+    sel = displacement_channel or "auto"
+    if sel == "auto":
+        if prefer_deflection and has_defl:
+            sel = "deflection"
+        elif has_disp:
+            sel = "displacement"
+        elif has_defl:
+            sel = "deflection"
+        else:
+            raise ValueError(f"{E.CHANNEL_MISSING}: {rid} has neither displacement nor deflection")
+    if sel not in X_CHANNELS:
+        raise ValueError(f"displacement_channel must be auto|displacement|deflection, got {displacement_channel!r}")
+    if sel == "deflection" and not has_defl or sel == "displacement" and not has_disp:
+        raise ValueError(f"{E.DISPLACEMENT_CHANNEL_UNAVAILABLE}: channel {sel!r} missing in {rid}")
+    return sel
+
+
+def _nonempty_channels(run: RunRecord) -> list[str]:
+    """`map_run`이 넘기는 쓸 수 있는 x 후보 채널(값 길이 > 0, 1.6 판정 그대로)."""
+    ch = run.channels
+    return [c for c in X_CHANNELS if c in ch and len(np.asarray(ch[c])) > 0]
 
 
 def _err(code: str, msg: str, field: str | None = None, **ctx: Any) -> Issue:
@@ -203,22 +247,8 @@ class BendingTestSpec:
     # ---- 매핑 ----
     def map_run(self, run: RunRecord, displacement_channel: str, compliance_m_per_n: float | None) -> TestData:
         ch = run.channels
-        has_disp = "displacement" in ch and len(np.asarray(ch["displacement"])) > 0
-        has_defl = "deflection" in ch and len(np.asarray(ch["deflection"])) > 0
-        sel = displacement_channel or "auto"
-        if sel == "auto":
-            if self.prefer_deflection and has_defl:
-                sel = "deflection"
-            elif has_disp:
-                sel = "displacement"
-            elif has_defl:
-                sel = "deflection"
-            else:
-                raise ValueError(f"{E.CHANNEL_MISSING}: run {run.run_id} has neither displacement nor deflection")
-        if sel not in ("displacement", "deflection"):
-            raise ValueError(f"displacement_channel must be auto|displacement|deflection, got {displacement_channel!r}")
-        if sel == "deflection" and not has_defl or sel == "displacement" and not has_disp:
-            raise ValueError(f"{E.DISPLACEMENT_CHANNEL_UNAVAILABLE}: channel {sel!r} missing in run {run.run_id}")
+        sel = select_displacement_channel(_nonempty_channels(run), displacement_channel,
+                                          prefer_deflection=self.prefer_deflection, run_id=run.run_id)
         x = np.asarray(ch[sel], dtype=float)  # 원 채널 그대로 (컴플라이언스 보정 금지, T6)
         y = np.asarray(ch["force"], dtype=float)
         source = "crosshead" if sel == "displacement" else "deflectometer"

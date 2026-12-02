@@ -10,12 +10,15 @@ geometry·friction·extensometer·compliance·displacement_channel·job_tests·a
 상태: 엔진 호출 순서(validate → map_run(run별) → responses → param_space → param_targets)에서 `map_run`이 본 run 스칼라를
 기억해 `responses`의 배럴링 활성 조건에 쓰고, `param_targets`는 직전 `param_space`가 낸 변수만 가리킨다(T8 일치). 입력이 같으면
 결과가 같다(결정적).
+
+(1.7) 변위 채널 선택 규칙(testspec.md §13.3)은 모듈 함수 `select_displacement_channel`로 공개한다 — `map_run`과 Backend의
+MatNexus `/source` 필수 채널 판정(api.md §4.5.2 6단계)이 같은 함수를 부른다(규칙 복제 금지). 규칙은 1.6 그대로.
 """
 
 from __future__ import annotations
 
 import math
-from typing import Any, ClassVar, Literal, Mapping, Sequence
+from typing import Any, ClassVar, Iterable, Literal, Mapping, Sequence
 
 import numpy as np
 
@@ -42,6 +45,42 @@ DIM_KEYS = {"cylinder": ("height", "diameter"), "frustum": ("height", "top_diame
 TOP_LEVEL_DIMS = ("height", "diameter", "top_diameter", "bottom_diameter")
 SCALAR_KEYS = ("barrel_diameter",)
 BENDING_ONLY_KEYS = ("total_length", "span", "load_span")
+#: (1.7) 변위 채널 후보(testspec.md §13.3) — `select_displacement_channel`이 고를 수 있는 x 채널
+X_CHANNELS: tuple[str, ...] = ("displacement", "strain")
+
+
+def select_displacement_channel(channels: Iterable[str], displacement_channel: str | None = "auto", *,
+                                prefer_strain: bool = False, extensometer: bool = False,
+                                run_id: str | None = None) -> str:
+    """(1.7 공개) 압축 변위 채널 선택 규칙(testspec.md §13.3) — 순수 함수, 규칙은 1.6 `map_run` 그대로.
+
+    `channels`: 그 run에서 쓸 수 있는(값이 있는) 채널 이름들. `map_run`은 `RunRecord.channels` 중 길이 > 0인 키를,
+    Backend의 `/source` 필수 채널 판정(api.md §4.5.2 6단계)은 MatNexus run 메타의 채널 목록을 넘긴다 — 둘 다 이 함수를
+    호출하고 규칙을 복제하지 않는다. `prefer_strain` = 설정 `testspec.compression.prefer_strain`, `extensometer` = 요청
+    `tests[].extensometer`가 있는지(있으면 auto는 `strain`).
+
+    반환: 고른 x 채널 이름(`X_CHANNELS` 중 하나). 고를 수 없으면 `ValueError`(메시지 앞머리가 사유 코드 —
+    `CHANNEL_MISSING:`(auto인데 후보 없음)·`DISPLACEMENT_CHANNEL_UNAVAILABLE:`(지정 채널 없음·`deflection` 등 압축에 없는 채널)).
+    """
+    avail = set(channels)
+    rid = f"run {run_id}" if run_id is not None else "run"
+    has_d = "displacement" in avail
+    has_s = "strain" in avail
+    sel = displacement_channel or "auto"
+    if sel == "auto":
+        if extensometer or (prefer_strain and has_s):
+            sel = "strain"
+        elif has_d:
+            sel = "displacement"
+        elif has_s:
+            sel = "strain"
+        else:
+            raise ValueError(f"{E.CHANNEL_MISSING}: {rid} has neither displacement nor strain")
+    if sel not in X_CHANNELS:
+        raise ValueError(f"{E.DISPLACEMENT_CHANNEL_UNAVAILABLE}: compression has no channel {displacement_channel!r}")
+    if sel == "displacement" and not has_d or sel == "strain" and not has_s:
+        raise ValueError(f"{E.DISPLACEMENT_CHANNEL_UNAVAILABLE}: channel {sel!r} missing in {rid}")
+    return sel
 
 
 def _err(code: str, msg: str, field: str | None = None, **ctx: Any) -> Issue:
@@ -379,23 +418,10 @@ class CompressionTestSpec:
     # ------------------------------------------------------------------ 매핑 (§13.3)
     def _select(self, run: RunRecord, displacement_channel: str) -> tuple[str, str]:
         ch = run.channels
-        has_d = "displacement" in ch and len(np.asarray(ch["displacement"])) > 0
-        has_s = "strain" in ch and len(np.asarray(ch["strain"])) > 0
+        avail = [c for c in X_CHANNELS if c in ch and len(np.asarray(ch[c])) > 0]  # 1.6 판정 그대로(값 길이 > 0)
         ext = self.test_input.get("extensometer")
-        sel = displacement_channel or "auto"
-        if sel == "auto":
-            if ext is not None or (self.prefer_strain and has_s):
-                sel = "strain"
-            elif has_d:
-                sel = "displacement"
-            elif has_s:
-                sel = "strain"
-            else:
-                raise ValueError(f"{E.CHANNEL_MISSING}: run {run.run_id} has neither displacement nor strain")
-        if sel not in ("displacement", "strain"):
-            raise ValueError(f"{E.DISPLACEMENT_CHANNEL_UNAVAILABLE}: compression has no channel {displacement_channel!r}")
-        if sel == "displacement" and not has_d or sel == "strain" and not has_s:
-            raise ValueError(f"{E.DISPLACEMENT_CHANNEL_UNAVAILABLE}: channel {sel!r} missing in run {run.run_id}")
+        sel = select_displacement_channel(avail, displacement_channel, prefer_strain=self.prefer_strain,
+                                          extensometer=ext is not None, run_id=run.run_id)
         if sel == "displacement":
             return sel, "crosshead"
         return sel, ("extensometer" if ext is not None else "compressometer")
