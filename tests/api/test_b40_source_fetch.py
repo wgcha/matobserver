@@ -1,6 +1,6 @@
 """(1.7) B-40 API 층: MatNexus `/source` 직접 조회 — E3 동기 검증·응답 경고·400/502 (api.md §4.2·§4.5.2·§4.7·§7.2·§7.4).
 
-MatNexus 대역 서버(`mn_source.FakeSourceMatNexus`, httpx 전송 대역)를 쓴다. (k) 결과 전달은 F 묶음 소관이다.
+MatNexus 대역 서버(`mn_source.FakeSourceMatNexus`, httpx 전송 대역)를 쓴다. (k) 결과 전달은 `test_b40k_result_flow.py`(F 묶음).
 """
 
 from __future__ import annotations
