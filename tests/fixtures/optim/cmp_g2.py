@@ -8,6 +8,9 @@
 5000점(`raw_points`)으로 준다. 2000점 변형은 `n` 인자(O-39 점 수 민감도).
 
 `root`가 없으면 `tempfile.TemporaryDirectory`로 만들고 실행 후 지운다(1.4–1.5 픽스처의 임시 폴더 누수 수정).
+
+(1.7) 판정은 1.7 기본 설정(module-boundaries.md §5.3 G2 1.7 주: 출력 간격 `region`, 선택 목적 Φ, joint 하한, plastic 2구간,
+`lsq` 1.1.0). `run_o28(cfg=…)`는 O-45 (a)의 `max_slope` 창 폭 변형(`alignment.max_slope_window_frac`)용 잡 설정 인자다.
 """
 
 from __future__ import annotations
@@ -280,11 +283,11 @@ def o28_preflight(*, root=None, cfg=None, **kw) -> list[tuple[str, str]]:
 
 
 @with_root
-def run_o28(*, root=None, budget: int = 300, slots_override=None) -> dict[str, Any]:
-    """모드 B 탄소성: 2슬롯 layered_box 굽힘(stack z) + 압축(stack z, 직렬). 무잡음."""
+def run_o28(*, root=None, budget: int = 300, slots_override=None, cfg=None) -> dict[str, Any]:
+    """모드 B 탄소성: 2슬롯 layered_box 굽힘(stack z) + 압축(stack z, 직렬). 무잡음. (1.7) `cfg` = 잡 설정 덮어쓰기."""
     root = Path(root)
     spec, mats = o28_spec(root, budget=budget, slots_override=slots_override)
-    res = run_calibration(spec, _svc(root))
+    res = run_calibration(spec, _svc(root, cfg))
     out = {"res": res}
     for s in res["slots"]:
         e_t, sw = mats[s["slot"]]
