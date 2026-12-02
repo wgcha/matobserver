@@ -1,8 +1,10 @@
-schema_version: 1.6 · 상태: 초안(MINOR 1.6 — 압축 정렬·정칙화 개정, 이 문서는 버전 값·호환 주의만) · 2026-11-30
+schema_version: 1.7 · 상태: 초안(MINOR 1.7 — `InlineRun.curve_source`·점 수 상한, MatNexus `/source` 원본 직접 조회 `tests[].source_fetch`, history `stage_phase`·`run_detail`, 실행 오류 `CONSECUTIVE_RUNS_FAILED`, 400 `CURVE_TOO_MANY_POINTS`·`SOURCE_*`) · 2026-12-02
 
 # API 계약 (REST)
 
 matobserver의 외부 계약. 소비자는 MatNexus(서비스 토큰)와 관리자(관리자 토큰·CLI)다. 근거: `docs/plan.md` 「API 계약 초안」, 「레시피 구조」, 「시험 데이터 입력」, `docs/decisions.md`.
+
+(1.7) 설계 검토·사용자 결정(decisions 2026-12-01·2026-12-02) 반영: 시험 곡선 원천은 원본 — `InlineRun.curve_source` 표기와 점 수 상한(§4.5), MatNexus 곡선 조회 경로의 표기(§4.5.1), **MatNexus `/source` 원본 직접 조회**(`tests[].source_fetch`, §4.5.2), history `stage_phase`·`run_detail`(§4.11), 실행 오류 `CONSECUTIVE_RUNS_FAILED`(§7.3), 400 `CURVE_TOO_MANY_POINTS`·`SOURCE_NOT_AVAILABLE`·`SOURCE_FORMAT_UNSUPPORTED`·`SOURCE_FORMAT_MISMATCH`·`SOURCE_TOO_LARGE`(§7.4). 요청 필드는 선택 필드 추가뿐이라 1.6 요청은 그대로 받는다. 호환 주의 3건은 변경 이력 1.6 → 1.7(2026-12-02) 행.
 
 (1.4) 2차 압축: `test_type: compression`, 형상 `cylinder`·`frustum`·`auto`, `displacement_channel: strain`, 시험별 `friction`·`run_scalars`·`extensometer`·`region_weights`, μ 식별(`friction.mode=identify`)·공유(`share_with`), 모드 B 탄소성 해제, phase `friction_check`, 400 코드 추가(§7.4). MatNexus 참조 v1.352.0.
 
@@ -18,7 +20,7 @@ matobserver의 외부 계약. 소비자는 MatNexus(서비스 토큰)와 관리�
 | 시각 | ISO 8601 UTC(`2026-11-08T03:12:00Z`) |
 | 필드 이름 | snake_case. 응답에 모르는 필드가 있으면 클라이언트는 무시해야 한다 |
 | 요청 필드 | 엄격: 정의되지 않은 필드는 400 `SCHEMA_INVALID` |
-| `schema_version` | 요청 본문(JSON)에 필수, 모든 응답 본문에 포함. 형식 `"MAJOR.MINOR"` (현재 `"1.6"`; `"1.0"`–`"1.5"` 요청도 수용. 요청 버전으로 필드 해석을 바꾸지 않는다 — 1.1–1.5와 같은 방식) |
+| `schema_version` | 요청 본문(JSON)에 필수, 모든 응답 본문에 포함. 형식 `"MAJOR.MINOR"` (현재 `"1.7"`; `"1.0"`–`"1.6"` 요청도 수용. 요청 버전으로 필드 해석을 바꾸지 않는다 — 1.1–1.6과 같은 방식) |
 | 페이지 | 목록은 `limit`(기본 `api.page_default_limit`=50, 최대 `api.page_max_limit`=500), `offset`(0부터). 응답 `{items, total, limit, offset}` (MatNexus `Page` 형과 같은 모양) |
 | 경로 비노출 | 어떤 응답에도 서버 파일 경로를 넣지 않는다. 파일은 `file_id`(입력)·`artifact_id`(출력)로만 다룬다 |
 
@@ -47,7 +49,7 @@ plan.md 범위상 사용자 인증은 MatNexus 담당이다. matobserver는 **�
 
 - 토큰 비교는 SHA-256 해시 상수 시간 비교. 실패 시 401 `AUTH_REQUIRED`(헤더 없음) / 401 `AUTH_INVALID`(불일치), 권한 부족 403 `FORBIDDEN`.
 - 잡에는 생성한 토큰의 `name`을 `created_by`로 기록한다(추적용, 접근 제어에는 쓰지 않음).
-- matobserver → MatNexus 호출은 MatNexus 서비스 계정 PAT를 쓴다: `matnexus.base_url`, `matnexus.token`(환경변수 참조 `env:MATNEXUS_TOKEN` 형식 허용), `matnexus.timeout_s`.
+- matobserver → MatNexus 호출은 MatNexus 서비스 계정 PAT를 쓴다: `matnexus.base_url`, `matnexus.token`(환경변수 참조 `env:MATNEXUS_TOKEN` 형식 허용), `matnexus.timeout_s`. (1.7) 원본 파일 조회 `/source`(§4.5.2)도 같은 주소·토큰을 쓰고, 받기 시간 상한만 `matnexus.source_timeout_s`로 따로 둔다.
 
 ## 3. 엔드포인트 목록
 
@@ -104,7 +106,7 @@ multipart 필드:
 | `name` | string ≤200 | 아니오 | — | 표시용 이름 |
 | `material_ref` | object | 아니오 | — | `{matnexus_material_id: uuid}`. 목록 필터용. 없으면 첫 MatNexus run의 `material_id` |
 | `tests` | `TestInput[]` (1..`api.max_tests_per_job`=8) | 예* | — | 시험 목록. 다중 시험 동시 피팅 단위 |
-| `test_type`, `recipe`, `geometry`, `test_run_ids`, `inline_runs`, `displacement_channel`, `recipe_params` | — | * | — | **단일 시험 약식**: `tests`를 생략하고 최상위에 `TestInput` 필드를 두면 `tests=[{test_key:"t1", ...}]`와 같다. `tests`와 동시 사용 시 400 `SCHEMA_INVALID` |
+| `test_type`, `recipe`, `geometry`, `test_run_ids`, `inline_runs`, `displacement_channel`, `recipe_params`, (1.7) `source_fetch` | — | * | — | **단일 시험 약식**: `tests`를 생략하고 최상위에 `TestInput` 필드를 두면 `tests=[{test_key:"t1", ...}]`와 같다. `tests`와 동시 사용 시 400 `SCHEMA_INVALID` |
 | `materials` | `MaterialsInput` | 예 | — | 재료 슬롯(§4.3) |
 | `plasticity_mode` | `"coeff"` \| `"table"` | 아니오 | — | 슬롯 `material_model`이 별칭 `mat024`일 때의 해석 기본값. 생략 시 설정 `engine.default_plasticity_mode` |
 | `optimizer` | string \| `{name, options}` | 아니오 | — | 탄소성 단계 최적화기 레지스트리 이름. 기본 `engine.stages.plastic.optimizer`(=`lsq`, 1.1; BO는 `"bo"`로 지정하는 옵션) |
@@ -124,6 +126,7 @@ multipart 필드:
 | `recipe` | string | 예 | — | `recipe_id@version`. 상태 `active`여야 함 |
 | `geometry` | `GeometryInput` | 예 | — | §4.4 |
 | `test_run_ids` | uuid[] | † | — | MatNexus TestRun ID. SW가 직접 가져옴 |
+| `source_fetch` | `"auto"` \| `"require"` \| `"off"` | 아니오 | — | (1.7) MatNexus 곡선을 원본 파일(`/source`)에서 받을지(§4.5.2). 생략 시 설정 `matnexus.source_fetch`(기본 `auto`). `off` = `/curve`만(1.6 동작), `auto` = `/curve`가 축약이면 원본, 원본을 못 읽거나(내용) 못 받으면(전송) `/curve`로 대체 + 경고 `SOURCE_FETCH_FALLBACK`, `require` = 원본 내용 실패 400·전송 실패 502. 적용값은 해석된 요청(`request_hash`)에 들어간다. `inline_runs`와 함께 주면 400 `SCHEMA_INVALID` |
 | `inline_runs` | `InlineRun[]` | † | — | MatNexus 밖 데이터(오프라인·테스트). §4.5 |
 | `displacement_channel` | `"auto"` \| `"displacement"` \| `"deflection"` \| (1.4) `"strain"` | 아니오 | — | 기본 `auto`. 규칙은 [testspec.md §6](testspec.md)(굽힘), [testspec.md §13.3](testspec.md)(압축). `strain`은 압축 전용 |
 | `recipe_params` | object `{name: number}` | 아니오 | 매니페스트 선언 SI 단위 | 레시피 노출 파라미터 덮어쓰기. 우선순위: 이 값 > 시편 치수(MatNexus 키 매핑) > 레시피 기본값 |
@@ -204,6 +207,8 @@ multipart 필드:
 
 - 채널 키·단위는 MatNexus `BUILTIN_TEST_TYPES`의 채널 정의와 같다. 단위는 SI 정본만 허용(`N`, `m`, `s`, `1`). 다르면 400 `CHANNEL_UNIT_INVALID`. 모든 채널 길이 동일, ≥ `alignment.min_raw_points`(20).
 - 치수 키는 MatNexus 시편 분류 「굽힘」 칸(`width`, `thickness`, `span`, `load_span`, `total_length`). (1.4) 압축은 「압축」 칸(`height`, `diameter`, `width`, `thickness`), `test_type_key: "compression"`, 채널 `force`·`displacement`·`strain`·`time`.
+- (1.7) 선택 필드 `curve_source: "original" | "downsampled"`(생략 = 모름). 장비 원본 표본을 그대로 넣었으면 `original`, 축약·재표본·평활한 곡선이면 `downsampled`. `downsampled`이면 경고 `CURVE_DOWNSAMPLED_INPUT`. 수치 규칙에는 쓰이지 않고(축약 여부는 엔진이 곡선에서 직접 판정, [testspec.md §5.4](testspec.md)) 결과 `runs[].curve_source`에 기록된다. `fetched_hash`에 넣지 않는다.
+- (1.7) **원본 곡선 제출 규칙**(사용자 결정 2026-12-01: 시험 곡선 원천은 원본, G4는 matobserver API 직접 제출): 제출자는 장비 원본 표본을 **재표본·축약·평활하지 않고** SI 단위 변환만 해서 `channels`에 넣는다. 채널당 점 수 상한 `api.inline_max_points`(기본 200000) 초과는 400 `CURVE_TOO_MANY_POINTS`(상한을 넘는 원본은 설정을 올린다 — 서버가 대신 줄이지 않는다). **호환 주의**: 1.6은 점 수 상한이 없어 20만 점을 넘는 inline run도 받았다 — 1.7은 같은 요청을 400으로 거절한다. 엔진은 입력 점을 줄이지 않고 정렬 1–6단계 규칙만 적용한다(창 맞춤은 `filter.presample_points` 균일 재표본 위에서, 최종 직선 맞춤과 잡음 추정은 원본 점으로 — [testspec.md §5.5](testspec.md)). 요청 본문 크기 한도는 웹 서버 설정을 따른다(20만 점 3채널 ≈ 12 MB). MatNexus에 이미 올린 시험은 inline으로 다시 보내지 않고 `test_run_ids` + `source_fetch`(§4.5.2)로 원본을 받게 할 수 있다.
 - (1.4) 선택 필드 `scalars: {"barrel_diameter": m}`(run 스칼라 측정값, [testspec.md §13.6](testspec.md)), `specimen_meta: {"cross_section": "circle"|"rectangle"|…, "curve_origin": "measured"|…}`(MatNexus 어휘, `kind: auto` 판별·출처 경고용).
 
 #### 4.5.1 (1.4) MatNexus 조회 보강 (Impl-Backend, MatNexus v1.352.0)
@@ -213,10 +218,65 @@ multipart 필드:
 | 단면 모양·단면적·규격 | `GET /api/specimens/{id}/dimensions` → `SpecimenSizesOut.cross_section`, `area`, `standard` | `specimen_meta.cross_section`, `area_m2`, `standard` |
 | 곡선 출처 | `GET /api/test-runs/{id}` → `curve_origin` | `specimen_meta.curve_origin`(없으면 `measured`) |
 | 치수 출처 | **시험 종류별 기본**(decisions 2026-11-30): `testspec.bending.dimension_source` = `specimen`(1.3 동작 — `fields[].measured ?? nominal`, 해시·결과 보존), `testspec.compression.dimension_source` = `run_effective`(`GET /api/test-runs/{id}/instrument-dimensions` → `items[].run_m`·`source` = MatNexus 실효 치수: ① 그 시험 파일이 잰 값 ② 시편 실측 ③ 규격 공칭 ④ 재료 두께). 압축에서 `source = material`(④)인 치수는 **넣지 않는다**(누락 → TestSpec `SPECIMEN_DIMENSION_MISSING`, 요청 `geometry`로 보충 가능) | `specimen_dimensions`, `specimen_meta.dimension_sources`(`{key: source}`) → 결과 `metadata.tests[].dimension_sources` |
-| 곡선 | `/curve`(1.3 그대로). v1.352의 `curve` 쿼리(곡선 키)는 쓰지 않는다(첫 곡선 = 압축·굽힘 파일의 단일 표) | — |
+| 곡선 | `/curve`(1.3 그대로). v1.352의 `curve` 쿼리(곡선 키)는 쓰지 않는다(첫 곡선 = 압축·굽힘 파일의 단일 표). (1.7) `/curve`는 LTTB 축약이다(MatNexus 응답 `row_count` = 축약 전 원본 행 수): `row_count` ≤ `matnexus.curve_max_points`이면 무손실로 보고 `curve_source = original`, 넘으면 `downsampled`. 축약 곡선을 역식별 입력으로 쓰게 되면(`source_fetch = off`, 또는 `auto`에서 원본 대체 실패) 경고 `CURVE_DOWNSAMPLED_INPUT` | `specimen_meta.curve_source`, (1.7) `specimen_meta.curve_fetch = "curve"` |
+| (1.7) 원본 해상도 | `/source`(원본 파일) — §4.5.2. `/curve`가 축약일 때만 부른다 | `channels`(원본 행), `specimen_meta.curve_fetch = "source"`, 대체 시 `specimen_meta.source_fallback` |
 
 - `specimen_meta`는 `fetched_hash`에 넣지 않는다(1.3 bending 결과 해시 불변). 치수 값 자체는 `fetched_hash`(specimen_dimensions 포함)로 `input_hash`에 반영되고, 치수 출처 키(`testspec.*.dimension_source`)는 `testspec.*` 섹션이라 `config_hash`에도 들어간다. `kind: auto`가 `cross_section`으로 정한 형상은 해석된 요청(`request_hash`)에 들어간다.
 - 치수 출처는 run마다 결과에 기록한다(result.md §4.1 `dimension_sources`).
+
+#### 4.5.2 (1.7) MatNexus 원본 곡선 직접 조회 `/source`
+
+사용자 결정(2026-12-02): matobserver가 MatNexus에 올라간 장비 원본 파일을 직접 받아 원본 해상도로 식별한다(inline 원본 제출 §4.5도 유지). MatNexus는 수정하지 않는다. 원본 → `RunRecord` 변환 책임과 재표본 금지는 [testspec.md §5.5](testspec.md).
+
+**MatNexus 공개 API**(v1.352.0, 읽기 전용, `/api` 아래):
+
+| 엔드포인트 | 응답 | matobserver 사용 |
+| --- | --- | --- |
+| `GET /api/test-runs/{id}` (`TestRunDetailOut`) | 1.4 필드 + `source_filename`, `source_bytes`, `source_sha256`, `source_replaced_at`, `parser_version`(무엇으로 읽었나 — 예 `zwick_tra:1`, `profile:<키>`), `curves[]`(`key`, `row_count`, `channels`) | 크기 사전 검사, 무결성 대조, 기록 |
+| `GET /api/test-runs/{id}/curve?x=&y=&max_points=` (`CurvePointsOut`) | `{x, y, row_count, returned, points: [[x, y], …]}`. `max_points` ≤ 5000(기본 1200). 결측 행을 뺀 행 수가 `max_points`를 넘으면 LTTB 축약 — 점은 원본 행 중에서 고르고 순서·첫 점·끝 점을 유지한다. 값은 MatNexus가 정규화한 SI | 1.6 그대로(채널 쌍 `(c, force)`) + `row_count`로 축약 판정 + 원본 열 대응의 기준 |
+| `GET /api/test-runs/{id}/source` | 200 `application/octet-stream`, 본문 = 업로드된 장비 원본 파일 바이트 그대로, `Content-Disposition: attachment; filename="<원본 파일명>"`. 원본이 없으면 404(MatNexus 오류 코드 `MNX-TESTS-0014`), run이 없거나 토큰 사용자에게 보이지 않으면 404 | 원본 표 |
+
+- **인증·연결**: `/curve`와 같은 `matnexus.base_url`·`matnexus.token`(서비스 계정 PAT, `Authorization: Bearer`). MatNexus는 `/source`에도 `/curve`와 같은 run 열람 검사를 쓰므로 `/curve`를 받는 토큰이면 `/source`도 받는다(새 권한 불필요). 받기 시간 상한은 `matnexus.source_timeout_s`(120), 나머지 호출은 `matnexus.timeout_s` 그대로.
+- **파일 형식**: MatNexus는 원본 형식을 정하지 않는다 — 장비 파일을 그대로 보관하고 내장 파서(Zwick testXpert `.tra`: 요약 줄 → 채널 이름 줄 → 단위 줄 → 수치 줄)나 부서별 「형식 프로파일」(메타 블록·표 이름·헤더·단위 줄 유무가 파일마다 다른 표 형식, JSON 표)로 해석한다. 형식이 여럿이고 열 이름·단위 표기가 장비·부서 설정마다 다르므로 1.7은 아래 지원 범위만 읽고, 나머지는 거절 코드로 돌려준다.
+- **크기**: 원본 파일 상한 `matnexus.source_max_bytes`(기본 52428800 = MatNexus 업로드 기본 한도 50 MiB), 표 행 수 상한 `matnexus.source_max_points`(기본 200000 — inline 상한과 같음). 바이트 상한은 받기 전(`source_bytes`)과 **받는 중**(누적 바이트) 둘 다 적용한다 — 메타가 비었거나 실제 파일과 달라도 상한을 넘는 순간 받기를 끊는다.
+
+**지원 범위(1.7)** — 같은 파일에서 MatNexus와 같은 행을 읽어야 `/curve`와 대조된다. 그래서 MatNexus 내장 `.tra` 파서의 읽기 동작(공개 API로 관찰되는 결과 기준: `row_count`·`/curve` 점)에 맞춘다:
+
+| 항목 | 규칙 |
+| --- | --- |
+| 인코딩 | UTF-8(BOM 허용) 먼저. 실패하면 `parser_version`이 `zwick_tra:`로 시작하는 run은 CP1252, 그 밖은 CP949 → CP1252 순(MatNexus와 같은 순서). 수·단위의 ASCII 부분은 어느 인코딩이든 같다. 모두 실패하면 `SOURCE_FORMAT_UNSUPPORTED`(`cause: encoding`) |
+| 줄·구분자 | 모든 칸이 공백인 줄은 버린다(줄 세기에서도 뺀다). 구분자는 쉼표 → 세미콜론 → 탭 순으로, 아래 「표 시작」을 찾는 첫 구분자. 큰따옴표로 감싼 칸 허용. 칸 값은 앞뒤 공백·따옴표를 걷은 문자열 |
+| 수 | 부호·지수 표기를 포함한 십진 실수(소수점 `.`). `nan`·`inf` 표기·자릿수 밑줄(`1_000`)·천 단위 쉼표는 수가 아니다. 소수점 쉼표 형식(세미콜론 구분 + `1,5`)은 지원 밖 — 수로 읽히지 않아 표 시작을 못 찾는다(`cause: no_table`). 주: MatNexus 파서는 Python `float` 문법이라 `nan`·`inf`·`1_000`을 수로 읽는다 — 이런 칸이 있는 파일은 표 시작·행 수 판정이 MatNexus와 달라질 수 있고, 그러면 대조 단계에서 `SOURCE_FORMAT_MISMATCH`(`auto`는 대체)가 된다 |
+| 표 시작 | 모든 칸(2칸 이상)이 수인 줄이 **연속 두 줄** 나오는 첫 위치. 바로 위 줄 = 단위 줄, 그 위 줄 = 채널 이름 줄. 위에 두 줄이 없거나 둘 중 하나의 칸 수가 표 첫 줄과 다르면 `SOURCE_FORMAT_UNSUPPORTED`(`cause: no_header`). 표 앞의 메타·요약 줄은 읽지 않는다 |
+| 표 본문 | 표 시작부터 **파일 끝까지**, 칸 수가 표 첫 줄과 같은 줄이 표의 행이다(칸 수가 다른 줄 — 잘린 마지막 줄·뒤쪽 요약 등 — 은 건너뛴다). 수로 읽히지 않는 칸(빈 칸·문자열)은 **결측**으로 두고 표는 계속된다. 표 행 수 = 이 행 수(결측 칸이 있는 행 포함 — MatNexus `row_count`와 같은 정의) |
+| 단위 줄 | 칸마다 한 겹으로 싼 괄호 `(mm)`·`[mm]`를 벗겨 단위 표와 대조한다. 대소문자는 구분하되, 무시하는 범위는 `m`·`cm`·`mm`·`N`·`kN`·`s`·`sec`·`ms`·`min`뿐이다(`MM`·`n`·`KN`·`SEC`·`Sec` 등 허용). `um`·`µm`·`μm`·`%`·`mm/mm`은 표기 그대로만. 빈 칸·`-`·`1`은 무차원 1. 단위 표에 없는 기호의 열은 열 대응 후보에서 뺀다(MatNexus는 그 열을 환산하지 않고 두므로 값이 맞지 않는다). 알아본 단위가 2개 미만이면 `SOURCE_FORMAT_UNSUPPORTED`(`cause: units`) |
+| 단위 표(SI 배율) | 길이 `m` 1, `cm` 1e-2, `mm` 1e-3, `um`·`µm`·`μm` 1e-6 / 힘 `N` 1, `kN` 1e3 / 무차원 `1`·`-`·빈 칸·`mm/mm` 1, `%` 0.01 / 시간 `s`·`sec` 1, `ms` 1e-3, `min` 60. MatNexus가 환산하는 단위만 둔다 — MatNexus가 모르는 단위(예: `in`·`lbf`)의 열은 MatNexus가 원값 그대로 두므로 우리가 환산하면 `/curve`와 항상 어긋난다(그래서 표에 넣지 않고, 그런 열은 후보에서 빠진다) |
+| 지원 밖 | 스프레드시트(`.xlsx` 등)·이진·JSON → `SOURCE_FORMAT_UNSUPPORTED`(`cause: encoding` 또는 `no_table`). MatNexus 형식 프로파일(`parser_version` = `profile:<키>`)로 읽힌 파일도 같은 규칙으로 읽고, 프로파일의 읽기(첫 표만·비수치 줄에서 끝남·파일 밖 단위)와 행이 다르면 대조 단계에서 `SOURCE_FORMAT_MISMATCH`가 된다. 지원 확대는 MINOR |
+
+**조회 절차**(`test_run_ids`의 run마다, 검증 ⑤):
+
+1. `GET /api/test-runs/{id}`, 채널 쌍 `/curve` 조회(1.6 그대로). `/curve`의 `row_count` ≤ `matnexus.curve_max_points`이면 무손실이므로 여기서 끝낸다(`/source`를 부르지 않음, `curve_fetch = curve`, `curve_source = original`, 1.6과 같은 채널·`fetched_hash`). 이 단계의 실패는 1.6 규칙 그대로다(MatNexus 404 → `RUN_NOT_FOUND`, 연결·시간 초과·5xx·401/403 → 502 `UPSTREAM_UNAVAILABLE`, 모드 무관).
+2. `source_fetch = off`이면 여기서 끝낸다(`curve_source = downsampled`, 경고 `CURVE_DOWNSAMPLED_INPUT`).
+3. `source_bytes` > `matnexus.source_max_bytes` → `SOURCE_TOO_LARGE`(`cause: bytes`, 받지 않는다). `source_filename`이 없으면 `SOURCE_NOT_AVAILABLE`(`cause: no_source`).
+4. `GET /source`를 스트리밍으로 받는다(시간 상한 `matnexus.source_timeout_s`). 404 → `SOURCE_NOT_AVAILABLE`(`cause: http_404`). 누적 바이트 > `source_max_bytes` → 즉시 끊고 `SOURCE_TOO_LARGE`(`cause: bytes`). **전송 실패**(연결 오류·시간 초과·받는 중 끊김·5xx — MatNexus가 메타에는 있는 원본 파일을 저장소에서 찾지 못해 5xx를 내는 경우 포함) → 아래 표. 401/403 → 502 `UPSTREAM_UNAVAILABLE`(모드 무관 — 같은 토큰으로 1을 통과했으므로 설정·권한 이상). 받은 바이트의 sha256 ≠ `source_sha256`이면 `SOURCE_NOT_AVAILABLE`(`cause: sha256_mismatch` — 조회 사이에 원본이 교체됨). `source_sha256`이 null이면 대조를 생략한다(행 수·값 대조가 교체를 잡는다).
+5. 표 읽기·단위 환산(위 지원 범위). 범위 밖 `SOURCE_FORMAT_UNSUPPORTED`, 표 행 수 > `matnexus.source_max_points` → `SOURCE_TOO_LARGE`(`cause: rows`).
+6. 열 대응·대조([testspec.md §5.5](testspec.md)). **필수 채널** = `force`와, 그 run의 채널 목록(`TestRunDetailOut.curves[0].channels`)에 시험의 변위 채널 규칙(굽힘 testspec.md §6, 압축 §13.3 — 요청 `displacement_channel`·`extensometer`, 설정 `prefer_deflection`·`prefer_strain`)을 적용했을 때 **TestSpec이 실제로 고를 x 채널 하나** — Backend는 TestSpec의 채널 선택 함수(`map_run`이 쓰는 같은 함수)를 호출해 정하고 규칙을 복제하지 않는다. 표 행 수 ≠ `row_count`(`cause: row_count`), 또는 필수 채널 중 하나라도 대응 열이 없거나(`cause: no_match`) 값이 다른 열이 둘 이상 대응되면(`cause: ambiguous`) `SOURCE_FORMAT_MISMATCH`(context `{cause, channel, candidates, rows, row_count}`). 필수가 아닌 채널(다른 x 후보·`time`)은 대응되면 원본 열로 싣고, 안 되면 버려 `conditions["_dropped_channels"]`에 적는다(오류 아님) — MatNexus가 계산해 만든 x 채널(원본 파일에 열이 없는 채널)은 필수가 아니면 이렇게 빠지고, 필수이면(예: `displacement_channel = strain` 명시 요청) 대응 실패로 아래 표를 따른다.
+7. 성공: `RunRecord.channels` = 대응된 열(SI, 원본 행 그대로, 결측 행은 그 채널 쌍에서 뺀다 — `/curve`와 같은 처리), `curve_fetch = source`, `curve_source = original`.
+
+**실패 처리**:
+
+| 실패 | `source_fetch = require` | `source_fetch = auto` |
+| --- | --- | --- |
+| 1단계(run 메타·`/curve`) | 1.6 그대로(400 `RUN_NOT_FOUND` 등, 502) | 같음 |
+| 3–6 원본 내용(`SOURCE_NOT_AVAILABLE`·`SOURCE_FORMAT_UNSUPPORTED`·`SOURCE_FORMAT_MISMATCH`·`SOURCE_TOO_LARGE`) | 400 `VALIDATION_FAILED` + 해당 코드(`details[].run_id`·`context`) | 1의 `/curve` 결과로 진행 + 경고 `SOURCE_FETCH_FALLBACK`(`reason` = 코드) + `CURVE_DOWNSAMPLED_INPUT` |
+| 4 전송 실패(연결·시간 초과·끊김·5xx) | 502 `UPSTREAM_UNAVAILABLE` | 1의 `/curve` 결과로 진행 + 경고 `SOURCE_FETCH_FALLBACK`(`reason: UPSTREAM_UNAVAILABLE`) + `CURVE_DOWNSAMPLED_INPUT` (사용자 결정 E1, 2026-12-02) |
+| 4 `/source` 401/403 | 502 `UPSTREAM_UNAVAILABLE` | 502 `UPSTREAM_UNAVAILABLE` |
+
+**경고 `SOURCE_FETCH_FALLBACK`**(E3 응답 `warnings`와 결과 `warnings` 양쪽, 같은 내용): `run_id`는 경고 원소의 최상위 필드(result.md §4.10 `Warning.run_id` — context에 두지 않는다), `test_key` 포함. `context` = `{reason, cause, ...}` — `reason` ∈ `SOURCE_NOT_AVAILABLE` \| `SOURCE_FORMAT_UNSUPPORTED` \| `SOURCE_FORMAT_MISMATCH` \| `SOURCE_TOO_LARGE` \| `UPSTREAM_UNAVAILABLE`. 원본 내용 실패면 나머지 키는 같은 실패의 400 `details[].context`와 같다(§7.4). 전송 실패면 `cause` ∈ `timeout` \| `connection` \| `http_5xx`이고, `http_status`(정수)는 `http_5xx`일 때만 있다(`timeout`·`connection`의 context는 정확히 `{reason, cause}`). 경고·오류 `message`에는 `matnexus.base_url`·토큰·MatNexus 응답 본문을 싣지 않는다. E3는 동기 검증이므로 원본을 받는 시간(최대 `source_timeout_s`)만큼 응답이 늦어진다.
+
+**기록 필드 가림**: `source_filename`은 결과·경고·오류 context 어디에 적든 **basename만**(마지막 `/`·`\` 뒤, 255자 자름) 적는다 — MatNexus 메타의 업로드 경로 조각이 결과에 남지 않게 한다. sha256은 `traceability.matnexus.source_sha256`에 run별로 남긴다.
+
+**기존 조회와의 관계**: `/curve` 호출과 채널 쌍 규칙·치수 조회(§4.5.1)·`fetched_hash` 식은 그대로다. `/source`는 `/curve`가 축약일 때만 더해지는 호출이며, `/curve` 결과는 원본 열 대응의 기준으로도 쓰인다. 원본으로 받은 run은 채널이 원본 행 그대로라 1.6의 「쌍마다 다른 LTTB 표본 때문에 버린 채널」(`_dropped_channels`)이 생기지 않는다.
 
 ### 4.6 `FrictionInput`, `BudgetInput`
 
@@ -256,7 +316,7 @@ multipart 필드:
  "created_at": "2026-11-08T03:12:00Z", "warnings": [{"code": "COMPLIANCE_MISSING", "message": "...", "test_key": "t1"}]}
 ```
 
-잡 생성 전에 **동기 검증**한다(plan: 입력 검증 실패는 잡 생성 전 400). MatNexus 조회도 이 단계에서 수행하고 받은 데이터를 잡 입력 스냅샷으로 저장한다(재현성). MatNexus에 닿지 못하면 502 `UPSTREAM_UNAVAILABLE`.
+잡 생성 전에 **동기 검증**한다(plan: 입력 검증 실패는 잡 생성 전 400). MatNexus 조회도 이 단계에서 수행하고 받은 데이터를 잡 입력 스냅샷으로 저장한다(재현성). MatNexus에 닿지 못하면 502 `UPSTREAM_UNAVAILABLE`. (1.7) ⑤에서 `/source` 원본 조회(§4.5.2)도 한다. 잡 생성 시점 경고에 `SOURCE_FETCH_FALLBACK`·`CURVE_DOWNSAMPLED_INPUT`(조회 경로)과 `BUDGET_BELOW_RECOMMENDED`(엔진 preflight, [testspec.md §8.2](testspec.md))가 더해진다 — 같은 경고는 결과 `warnings`에도 실린다.
 
 검증 순서: ① 스키마 ② 레지스트리 이름 ③ 레시피 상태·시험 종류 ④ 슬롯 대응 ⑤ 시험 데이터 조회·매핑(TestSpec) ⑥ 곡선 품질 ⑦ 형상(STP 임포트 포함) ⑧ 파라미터 범위 ⑨ 조합 호환(재료–솔버–시험) ⑩ 식별성 사전 점검. 오류는 한꺼번에 모아 `details[]`로 반환한다(⑤ 실패 시 ⑥ 이후는 건너뜀).
 
@@ -325,6 +385,8 @@ multipart 필드:
 | `mode_used` | object | — | `{test_key/case_id: "implicit"\|"explicit"}` |
 | `wall_time_s` | number | s | |
 | `is_best` | bool | — | 단계 최적 갱신 여부 |
+| `stage_phase` | int \| null | — | (1.7) `plastic` 단계가 2구간일 때 1 \| 2([testspec.md §8.7](testspec.md)), 그 밖에는 null |
+| `run_detail` | object | — | (1.7) `{test_key/case_id: {elapsed_s, license_waits, fallback_used, termination_message}}`. `termination_message`는 솔버 종료 문구(≤240자, 절대 경로는 `<path>`로 가림). 시간 초과·실패 원인 진단용([testspec.md §8.8](testspec.md)) |
 | `started_at` | string | — | |
 
 ### 4.12 E8 `POST /v1/calibrations/{job_id}/cancel`
@@ -384,7 +446,7 @@ Backend 취소 처리 규칙(1.1): 엔진은 `CancelToken`을 확인하면 예�
 }
 ```
 
-`details[]` 원소: `code`(필수), `message`(필수, 한국어), `field`(JSON 경로, 선택), `test_key`/`run_id`/`slot`/`param`(해당 시).
+`details[]` 원소: `code`(필수), `message`(필수, 한국어), `field`(JSON 경로, 선택), `test_key`/`run_id`/`slot`/`param`(해당 시). (1.7) `context`(선택): 코드별 부가 정보 객체 — 키와 뜻은 §7.4의 그 코드 행이 정한다(값은 JSON 수·문자열·불리언·그 배열). 정의된 키는 빠짐없이 넣고, 클라이언트는 모르는 키를 무시한다. `run_id`·`test_key`는 `context`에 다시 넣지 않는다(최상위 필드). 1.6 코드는 `context`가 없다. 시험 B-36·B-40은 정의된 키 집합과 값을 대조한다.
 
 ### 7.2 HTTP 상태와 최상위 코드
 
@@ -397,7 +459,7 @@ Backend 취소 처리 규칙(1.1): 엔진은 `CancelToken`을 확인하면 예�
 | 409 | `JOB_NOT_SUCCEEDED`, `JOB_ALREADY_FINISHED`, `IDEMPOTENCY_KEY_REUSED`, `RECIPE_VERSION_CONFLICT`, `RECIPE_NOT_RETIRABLE` | 상태 충돌 |
 | 410 | `ARTIFACT_EXPIRED` | |
 | 413 | `FILE_TOO_LARGE` | |
-| 502 | `UPSTREAM_UNAVAILABLE` | MatNexus 조회 실패(네트워크·5xx·인증) |
+| 502 | `UPSTREAM_UNAVAILABLE` | MatNexus 조회 실패(네트워크·5xx·인증). (1.7) `/source`(§4.5.2 4단계)는 `source_fetch = require`일 때만 전송 실패(연결·시간 초과 `matnexus.source_timeout_s`·끊김·5xx)가 502다 — `auto`는 `/curve`로 대체하고 경고 `SOURCE_FETCH_FALLBACK`(`reason: UPSTREAM_UNAVAILABLE`, 사용자 결정 E1). `/source` 401/403은 모드와 무관하게 502 |
 | 500 | `INTERNAL_ERROR` | |
 
 ### 7.3 잡 실행 오류(`JobStatus.error.code`)
@@ -410,6 +472,7 @@ Backend 취소 처리 규칙(1.1): 엔진은 `CancelToken`을 확인하면 예�
 | `ALL_INITIAL_RUNS_FAILED` | 초기 설계점 해석이 전부 실패(설정 `engine.abort_if_initial_all_failed`) |
 | `BUDGET_EXHAUSTED_NO_VALID` | 예산 소진까지 유효 평가 0건 |
 | `WALL_TIME_EXCEEDED_NO_VALID` | 시간 초과까지 유효 평가 0건 (유효 평가가 있으면 그 최적점으로 `succeeded` + 경고) |
+| `CONSECUTIVE_RUNS_FAILED` | (1.7) 곡선 없는 평가가 연속 `engine.abort_consecutive_failures`(5)회([testspec.md §8.8](testspec.md)). 라이선스·배치 환경 장애로 예산 전체를 시간 초과로 태우는 것을 막는다. history는 보존. `error.message`의 케이스별 종료 상태·문구는 history `run_detail`과 같은 가림 규칙(절대 경로를 `<path>`로 가리고 문구 240자, §4.11)을 거친다 |
 | `WORKER_LOST` | 워커 비정상 종료 |
 | `INTERNAL_ERROR` | 기타 |
 
@@ -441,6 +504,12 @@ Backend 취소 처리 규칙(1.1): 엔진은 `CancelToken`을 확인하면 예�
 | | `SCALAR_RESPONSE_UNSUPPORTED` | (1.4) 스칼라 측정값을 지원하지 않는 형상·시험(배럴링: cylinder 외) |
 | | `EXTENSOMETER_INVALID` | (1.4) 게이지 길이 ≤0 또는 ≥ 초기 높이, `extensometer`와 `displacement_channel=displacement` 동시 지정, 압축 외 시험에 `extensometer` |
 | 곡선 | `CURVE_TOO_FEW_POINTS` | 정규화 후 점 수 < `alignment.min_raw_points` |
+| | `CURVE_TOO_MANY_POINTS` | (1.7) inline run 채널 점 수 > `api.inline_max_points`(200000). `details[].context = {run_key, points, limit}` |
+| MatNexus 원본(1.7, §4.5.2) | `SOURCE_NOT_AVAILABLE` | 원본 없음·불일치: `source_filename` 없음(`cause: no_source`), `/source` 404(`http_404`), 받은 바이트의 sha256 ≠ `source_sha256`(`sha256_mismatch`). context `{cause}` |
+| | `SOURCE_FORMAT_UNSUPPORTED` | 지원 범위 밖 형식(§4.5.2 지원 범위): 텍스트로 읽을 수 없음(`cause: encoding`), 표 시작 없음 — 이진·스프레드시트·소수점 쉼표 포함(`no_table`), 이름·단위 줄 없음·칸 수 불일치(`no_header`), 알아본 단위 < 2(`units`). context `{cause, source_filename, parser_version}`(`source_filename`은 basename) |
+| | `SOURCE_FORMAT_MISMATCH` | 형식 불일치: 표는 읽었지만 `/curve` 대조 실패([testspec.md §5.5](testspec.md)) — 표 행 수 ≠ `row_count`(`cause: row_count`), 필수 채널(§4.5.2 6)에 대응 열 없음(`no_match`), 값이 다른 대응 열 2개 이상(`ambiguous`). context `{cause, channel, candidates, rows, row_count}`: `channel` = 실패한 필수 채널 키(`row_count` 실패면 null), `candidates` = 그 채널에 대응된 열의 번호 목록(표의 0부터 센 열 번호, 허용치 안에서 값이 같은 열 묶음은 첫 열 하나로 — `no_match`·`row_count` 실패면 빈 목록 `[]`), `rows` = 표 행 수, `row_count` = `/curve` 응답 값 |
+| | `SOURCE_TOO_LARGE` | 크기 초과: `source_bytes` 또는 받는 중 누적 바이트 > `matnexus.source_max_bytes`(`cause: bytes`), 표 행 수 > `matnexus.source_max_points`(`rows`). context `{cause, bytes\|points, limit}` |
+| | | 위 네 코드는 `source_fetch = require`일 때만 400. `auto`면 경고 `SOURCE_FETCH_FALLBACK`(context = `{reason: 코드}` + 같은 context 키)으로 바뀌고 잡은 `/curve` 곡선으로 생성된다. `/source` 전송 실패는 400이 아니다(§7.2: `require` 502, `auto` 대체 + `reason: UPSTREAM_UNAVAILABLE`) |
 | | `CURVE_NOT_MONOTONIC` | 단조 하중 구간 길이가 전체 x 범위의 `alignment.min_loading_fraction`(0.3) 미만 |
 | | `CURVE_NO_CONTACT` | 접촉 시작 판정 실패 |
 | | `CURVE_NO_ELASTIC_REGION` | 토우 맞춤 점 < `alignment.toe_fit_min_points`(5) 또는 탄성 구간 원본 점 < `alignment.elastic_min_raw_points`(5) |
@@ -516,6 +585,7 @@ verifying ──(검증 PASS)──→ active ──(retire)──→ retired
 - (1.4, decisions 2026-11-30) **새 test_type 규칙**: 응답(결과·상태) enum에 값을 더하더라도 그 값이 **새로 추가한 test_type의 잡에서만** 나오면 MINOR다(기존 test_type 잡의 응답에는 나타나지 않으므로 기존 클라이언트가 받는 값 집합이 변하지 않음). 기존 test_type 잡에서도 나올 수 있는 값 추가는 종전대로 MAJOR. 이 규칙의 대상 enum(1.4 지정): 요청·결과 `displacement_channel`(`strain`), result.md §4.6 `compliance[].reason`(`compressometer`, `extensometer`, `identified`), §4.12 `explicit_check.per_case[].skip_reason`(`axisymmetric_model`), §4.2 `Assumption.code`(`FRICTION_COULOMB`, `FRICTION_IDENTIFIED`, `AXISYMMETRIC_MODEL`, `SYMMETRY_EIGHTH`, `BARREL_AFTER_UNLOAD`), §2 `valid_range.source`(`field_percentile`). 새 enum을 이 목록에 넣는 것은 MINOR 개정으로 한다.
 - 서버는 `schema_version` MINOR ≤ 자신의 MINOR인 요청을 받는다. 결과는 생성 당시 `schema_version`으로 저장·반환한다(이전 결과를 재작성하지 않음).
 - 2차·n차 추가는 이 표의 MINOR 범위로만 한다(결정 2026-10-24).
+- (1.7) 기본값이 1.6과 다른 선택 필드(예: `source_fetch` 기본 `auto`), 새 거절(예: `CURVE_TOO_MANY_POINTS`), 같은 요청의 잡 결과 변경(수치·성공/실패)은 사용자 결정과 변경 이력의 「호환 주의」를 함께 두는 조건으로 MINOR에서 한다.
 
 ## 10. 가정·미결
 
@@ -525,7 +595,7 @@ verifying ──(검증 PASS)──→ active ──(retire)──→ retired
 | A-2 | 다중 시험 동시 피팅을 위해 시험 단위 필드를 `tests[]`로 묶고, plan의 최상위 필드(`test_type`, `geometry`, `test_run_ids`)는 단일 시험 약식으로 유지 | 가정 |
 | A-3 | 레시피 참조는 시험마다 `tests[].recipe`(필수). plan의 요청 핵심 필드 목록에 없지만 「일반 잡은 recipe_id@version과 치수만 넘긴다」 결정에 따름 | 가정 |
 | A-4 | 인증은 정적 Bearer 토큰 2등급(서비스·관리자), 해시로 설정 파일에 보관. 토큰 발급·회전 API는 없음(설정 변경+재시작) | 가정 |
-| A-5 | MatNexus 곡선은 `/curve?x=&y=&max_points=`(≤5000)로 가져온다. `/source` 원본 파싱은 1차 범위 밖(장비 파서가 MatNexus에 있음) | 가정 |
+| A-5 | MatNexus 곡선은 `/curve?x=&y=&max_points=`(≤5000)로 가져온다. `/source` 원본 파싱은 1차 범위 밖(장비 파서가 MatNexus에 있음). (1.7) `/source` 직접 조회를 지원 범위(§4.5.2)로 더한다 — 장비별 파서를 옮기지 않고 「이름 줄 + 단위 줄 + 수치 표」 구조만 읽고 열 대응은 `/curve` 값 대조로 확인 | 가정(1.7 갱신) |
 | A-6 | 레시피 등록 검증은 비동기(202). LS-DYNA dry-run이 수 분 이상 걸리기 때문 | 가정 |
 | A-7 | `rejected` 레시피 버전 번호는 재사용 허용 | 가정 |
 | U-1 | 결과 반입 경로(ADR 0026 구현 vs parameter-set 직접 입력)는 MatNexus 협의 대기. 이 계약은 결과를 조회 API로만 제공 | 미결 |
@@ -533,6 +603,9 @@ verifying ──(검증 PASS)──→ active ──(retire)──→ retired
 | A-8 | (1.4) 새 test_type에서만 나오는 응답 enum 값 추가는 MINOR(§9 규칙·대상 목록) — decisions 2026-11-30 | 확정 |
 | A-9 | (1.4) 시험별 `friction`이 최상위 `friction`보다 우선. 최상위 `identify`는 μ를 내지 않는 시험에서 1.3처럼 400 | 가정 |
 | A-10 | (1.4) 치수 출처는 시험 종류별 기본(굽힘 `specimen`, 압축 `run_effective`, 압축의 재료 스펙 두께 제외), run별 `dimension_sources` 기록 — decisions 2026-11-30 | 확정 |
+| A-11 | (1.7) 시험 곡선 원천은 원본(사용자 결정 2026-12-01). 원본 입력 경로는 `inline_runs`(§4.5)와 MatNexus `/source` 직접 조회(§4.5.2, 사용자 결정 2026-12-02). G4 통과 기준은 matobserver API 직접 제출 + 결과 수동 반입(MatNexus 무수정) | 확정 |
+| A-12 | (1.7) 연속 실패 차단은 잡 `failed`로 끝낸다(사용자 결정 2026-12-02). 「중지 후 마무리」 엔드포인트와 차단 시 유효 최적점 마무리는 이후 버전(testspec.md T-20) | 확정(실패 종료) / 미결(마무리) |
+| A-13 | (1.7) `source_fetch` 기본값 `auto`(설정 `matnexus.source_fetch`): 1.6 요청 중 MatNexus 행 수 > 5000인 run은 원본으로 받아 결과가 달라진다. 1.6 입력을 유지하려면 `off`. `auto`는 원본 내용 실패와 `/source` 전송 실패(E1) 모두 `/curve`로 대체하고 경고를 남겨 잡을 막지 않는다 — `require`만 400/502 | 확정(2026-12-02 사용자 결정: 기본 `auto`, E1 전송 실패 대체) |
 
 ## 변경 이력
 
@@ -551,3 +624,7 @@ verifying ──(검증 PASS)──→ active ──(retire)──→ retired
 | 1.3 → 1.4 | 2026-11-30 | (검토 반영) 시험 종류별 치수 출처(A-10), §9 「새 test_type 응답 enum 값은 MINOR」 규칙·대상 목록(A-8 확정), `TestInput.compliance`·400 `COMPLIANCE_IDENTIFY_UNSUPPORTED`, `region_weights` 우선순위 |
 | 1.4 → 1.5 | 2026-11-30 | 배포 개정(deploy.md §1.9–§1.13: 릴리스 패키지 zip·`update.bat`·`rollback.bat`·`dev_update.bat`). 이 문서는 버전 값만 바뀜 — §1 현재 `schema_version` 값 1.5("1.0"–"1.4" 요청도 수용) |
 | 1.5 → 1.6 | 2026-11-30 | §1 현재 `schema_version` 값 1.6("1.0"–"1.5" 요청도 수용). 요청·응답 필드 변경 없음(결과 `window.x_toe_window_m`·경고 `ALIGN_TOE_WINDOW_CAPPED`는 result.md, 새 설정 키 `alignment.max_slope_slope_tol`·`max_slope_band` 기본 0.7은 testspec.md §5.2). **호환 주의(수치 변경)**: 정렬 1단계 순서(testspec.md §5, C가 있는 크로스헤드 곡선)·`max_slope` 창 규칙(§5.2, 압축)·정칙화 s_ref(§8.3, `mat024_table`) 개정으로 1.5와 같은 요청도 결과 수치(E·테이블·J)가 바뀐다. 설정 키가 늘고 기본값이 바뀌어 `config_hash`·`input_hash`도 달라지므로 「같은 input_hash → 같은 결과」 규칙은 유지된다. 저장된 1.5 결과는 그대로 반환(§9) |
+| 1.6 → 1.7 | 2026-12-01 | §1 현재 `schema_version` 값 1.7("1.0"–"1.6" 요청도 수용). 선택 요청 필드 `InlineRun.curve_source`, 채널 점 수 상한 `api.inline_max_points`(200000)·400 `CURVE_TOO_MANY_POINTS`, 원본 곡선 제출 규칙(§4.5), `/curve` 경로의 `curve_source` 표기·`/source` 확인 필요(§4.5.1), history `stage_phase`·`run_detail`(§4.11), 실행 오류 `CONSECUTIVE_RUNS_FAILED`(§7.3), A-11·A-12. **호환 주의(수치 변경)**: `max_slope` 직선성 가드(testspec.md §5.2 — 탄성 구간이 짧은 곡선)·잡음 비 R 보정(§5.4 — R > 1.5인 축약 곡선: `off`·대체 경로의 `/curve` LTTB, `downsampled` inline의 σ̂·w·ν_t)·출력 간격 규칙(testspec.md §5.3)·`lsq` 1.1.0(plugins.md §4.1)·선택 목적 Φ(testspec.md §8)·joint 예산 하한(§8.2)·모드 B plastic 2구간(§8.7)으로 1.6과 같은 요청도 결과 수치가 바뀐다(폴리머형 압축·굽힘의 **시험측** 정렬 결과 k₀·x₀는 불변 — 해석측 곡선은 압축 출력 간격 때문에 달라진다). 설정 키가 늘어 `config_hash`·`input_hash`가 달라진다. 저장된 1.6 결과는 재작성하지 않는다(§9) |
+| 1.6 → 1.7 | 2026-12-02 | (Verifier 검토·사용자 결정 반영) MatNexus `/source` 원본 직접 조회: 선택 요청 필드 `TestInput.source_fetch`(`auto`\|`require`\|`off`, 약식 포함), §4.5.2(공개 API 형태·인증·지원 형식·크기·조회 절차·대체 규칙), §4.5.1 `/curve` 축약 판정을 응답 `row_count` 기준으로, 400 `SOURCE_NOT_AVAILABLE`·`SOURCE_FORMAT_UNSUPPORTED`·`SOURCE_FORMAT_MISMATCH`·`SOURCE_TOO_LARGE`, 경고 `SOURCE_FETCH_FALLBACK`, §4.7 E3 경고, A-5 갱신·A-11 확정·A-12 확정(실패 종료)·A-13. **호환 주의 3건**: ① 채널당 20만 점을 넘는 inline run은 1.6에서 받았으나 1.7은 400 `CURVE_TOO_MANY_POINTS`. ② `source_fetch` 기본 `auto` — MatNexus 행 수가 `curve_max_points`를 넘는 run은 1.6(LTTB 5000점)과 달리 원본으로 받아 채널 값·`fetched_hash`·`input_hash`·결과 수치가 바뀐다(1.6 입력 유지: 설정 `matnexus.source_fetch: off` 또는 요청 `"off"`). 원본을 받는 run마다 E3 동기 응답이 최대 `matnexus.source_timeout_s`(120 s)만큼 늦어진다. ③ 설정 `engine.stages.joint.max_evaluations`를 적지 않은 설치는 null의 의미가 ceil(0.2·N)에서 max(ceil(0.2·N), 3·(d_j + 1))로 바뀐다(명시값은 1.6 그대로, testspec.md §8.2) |
+| 1.6 → 1.7 | 2026-12-02 | (2차 Verifier 검토·사용자 결정 E1 반영) **호환 주의 ④**: 연속 실패 차단(§7.3 `CONSECUTIVE_RUNS_FAILED`, 기본 `engine.abort_consecutive_failures` 5)으로 곡선 없는 평가가 5회 이어진 뒤 회복해 1.6에서 `succeeded`로 끝나던 잡이 1.7에서 `failed`로 끝날 수 있다(1.6 동작: 설정 `engine.abort_consecutive_failures: 0`, deploy.md §3.5 8번). **호환 주의 ⑤**(E1): `source_fetch = auto`에서 `/curve`는 받았는데 `/source` 전송만 실패(연결 오류·시간 초과·5xx)하면 1.7 초안의 502 대신 `/curve`로 대체하고 경고 `SOURCE_FETCH_FALLBACK`(`reason: UPSTREAM_UNAVAILABLE`)을 낸다 — `require`만 502(§4.5.2·§7.2). §4.5.2 표 읽기 규칙을 MatNexus 파서 동작에 맞춤(표 시작 = 연속 두 수치 줄, 칸 수가 같은 줄은 끝까지 표, 수로 읽히지 않는 칸은 결측, 단위 한 겹 괄호·`sec`, 인코딩 UTF-8 → CP949 → CP1252), 받는 중 바이트 상한, 필수 채널 정의(§4.5.2 6), 대조 허용치 = 절대 + 상대 결합, `candidates`·`source_filename`(basename) 정의, §7.1 `details[].context`, A-13 확정 |
+| 1.6 → 1.7 | 2026-12-02 | (3차 Verifier 검토 반영) 12-01 행 호환 주의(수치 변경) 목록에 §5.2 직선성 가드·§5.4 R 보정, 호환 주의 ②에 E3 응답 지연(run마다 최대 `source_timeout_s`), §9 1.7 MINOR 조건 한 줄, §7.3 가림 표기 `<path>`로 통일. §4.5.2: 단위 표를 MatNexus 환산 단위로 한정(`in`·`lbf`·`mN`·`m/m` 삭제)·대소문자 무시 범위, `nan`·`inf`·`1_000` 주, `source_sha256` null이면 대조 생략, `row_count` 실패 `candidates = []`, 전송 실패 context의 `http_status`는 `http_5xx`일 때만, 메시지에 base_url·응답 본문 금지 |

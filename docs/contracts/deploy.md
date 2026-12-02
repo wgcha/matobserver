@@ -1,4 +1,4 @@
-schema_version: 1.6 · 상태: 초안(MINOR 1.6 — 계약 버전 값만, 배포 절차 변경 없음) · 2026-11-30
+schema_version: 1.7 · 상태: 초안(MINOR 1.7 — 계약 버전 값·패키지 0.7.0, 1.6 결과 재현 설정·새 설정 키 안내(§3.5), 배포 절차 변경 없음) · 2026-12-02
 
 # 배포·운영 계약 (Windows)
 
@@ -253,7 +253,7 @@ PID 파일: `runtime.pid_dir`(기본 `<paths.data_dir>/run`)의 `server.pid`, `w
 항목별 상태 `OK` \| `WARN` \| `FAIL` \| `SKIP` \| `INFO`. 사람용 표(ID, 항목, 상태, 상세) + `--json`:
 
 ```json
-{"version": "0.6.0", "contract_schema_version": "1.6", "config_path": "C:\\...\\matobserver.yaml",
+{"version": "0.7.0", "contract_schema_version": "1.7", "config_path": "C:\\...\\matobserver.yaml",
  "summary": {"ok": 10, "warn": 1, "fail": 0, "skip": 1},
  "checks": [{"id": "D03", "name": "lsdyna_version", "status": "WARN", "detail": "버전 문자열 미확인", "data": {}}]}
 ```
@@ -296,7 +296,7 @@ API 토큰을 만든다. `--name <이름>`(기본 service, `--admin`이면 admin
 | 항목 | 규칙 |
 | --- | --- |
 | 패키지 버전 | SemVer `X.Y.Z` (`matobserver.__version__`, `pyproject.toml`) |
-| 계약 버전 | `matobserver.CONTRACT_SCHEMA_VERSION = "1.6"` (이 문서 묶음의 schema_version; 1.3 → 1.4는 2차 압축 개정, 1.4 → 1.5는 배포 개정, 1.5 → 1.6은 압축 정렬·정칙화 개정이며 모두 패키지 MINOR 상승 대상 — 예: 0.4.x → 0.5.0, 0.5.x → **0.6.0**). `/v1/health`의 `schema_version`, `matobserver --version`, 결과 `schema_version`이 이 값 |
+| 계약 버전 | `matobserver.CONTRACT_SCHEMA_VERSION = "1.7"` (이 문서 묶음의 schema_version; 1.3 → 1.4는 2차 압축 개정, 1.4 → 1.5는 배포 개정, 1.5 → 1.6은 압축 정렬·정칙화 개정, 1.6 → 1.7은 실솔버·실데이터 대비 개정이며 모두 패키지 MINOR 상승 대상 — 예: 0.4.x → 0.5.0, 0.5.x → 0.6.0, 0.6.x → **0.7.0**). `/v1/health`의 `schema_version`, `matobserver --version`, 결과 `schema_version`이 이 값 |
 | 관계 | 계약 MINOR 상승 → 패키지 MINOR 이상 상승. 계약 MAJOR 상승 → 패키지 MAJOR 상승. 패키지 PATCH는 계약을 바꾸지 않는다. 0.x 동안에도 이 규칙을 따른다 |
 | 표기 | 릴리스 노트 머리에 「contract schema_version X.Y」 명시(릴리스 워크플로가 `CONTRACT_SCHEMA_VERSION`에서 읽음) |
 
@@ -321,6 +321,34 @@ API 토큰을 만든다. `--name <이름>`(기본 service, `--admin`이면 admin
 ### 3.4 DB 백업
 
 `-Update`·`-Rollback`은 §1.4 7단계 백업을 만든 뒤 `db migrate --no-backup`을 부른다. 수동 `matobserver db migrate`는 §2.3대로 자체 백업을 만든다.
+
+### 3.5 (1.7) 업데이트 시 설정과 1.6 결과 재현
+
+**DB 마이그레이션 불필요**: 1.7의 새 이력 필드(`stage_phase`·`run_detail`, api.md §4.11)는 history 행의 JSON 칸(`item_json`, TEXT)에, 새 결과 필드(result.md §4.1·§4.8)는 잡 행의 `result_json`(TEXT)에 들어간다. 열 추가가 없으므로 `user_version`은 1.6과 같고 `db migrate`는 할 일이 없다. 저장된 1.6 이력·결과는 그대로 읽힌다(새 필드는 null·`{}`).
+
+**새 설정 키**(module-boundaries.md §6 「(1.7)」)는 설정 파일에 없으면 기본값으로 채워진다(파일 수정 불필요). 운영자가 볼 키:
+
+| 키 | 기본 | 뜻 |
+| --- | --- | --- |
+| `matnexus.source_fetch` | `auto` | MatNexus `/curve`가 축약(행 수 > 5000)인 run은 원본 파일 `/source`를 받아 쓴다(api.md §4.5.2). 같은 `matnexus.base_url`·`matnexus.token`을 쓰며 새 권한은 필요 없다. `off` = 1.6 동작 |
+| `matnexus.source_max_bytes` · `source_max_points` · `source_timeout_s` · `source_match_rel_tol` | 52428800 · 200000 · 120 · 1e-6 | 원본 파일 크기·행 수 상한, 받기 시간 상한, 열 대조 허용 |
+| `api.inline_max_points` | 200000 | inline run 채널당 점 수 상한(초과 400 — 1.6은 상한 없음) |
+| `solver.lsdyna.license_wait_patterns` · `license_acquired_patterns` | `[]` · `[]` | G3-16에서 사내 LS-DYNA 로그 문구를 확인한 뒤 **사내 PC 설정 파일에만** 채운다(문구 원문을 저장소에 올리지 않음) |
+
+**1.6 결과 재현**: 1.7 기본값은 1.6과 다른 수치·종료 규칙을 켠다. 1.6과 같은 결과가 필요하면 아래 8개를 **모두** 준다(하나라도 빠지면 그 규칙만큼 달라진다). `config_hash`·`input_hash`는 1.6과 다르다(키가 늘었으므로) — 수치와 성공·실패 여부만 같다.
+
+| # | 규칙 | 1.6 값 | 둘 곳 |
+| --- | --- | --- | --- |
+| 1 | 출력 간격(testspec.md §5.3) | `alignment.output_rule: grid_min` | 설정 파일 |
+| 2 | 선택 목적 Φ(§8) | `engine.selection_objective: j_plus_reg` | 설정 파일 |
+| 3 | joint 예산 하한(§8.2) | `engine.stages.joint.min_iterations: 0` | 설정 파일 |
+| 4 | plastic 2구간(§8.7) | `engine.stages.plastic.two_phase.enabled: false` | 설정 파일 |
+| 5 | `max_slope` 직선성 검사(§5.2) | `alignment.max_slope_search_max_iter: 0` | 설정 파일 |
+| 6 | 잡음 비 R 보정(§5.4) | `alignment.noise_ratio_max: 1.0e9`(보정이 발동하지 않는 큰 값) | 설정 파일 |
+| 7 | `lsq` 차분 물리 하한(plugins.md §4.1) | `fd_step_min_phys_rel: 0` | **레지스트리** `config/plugins.d/optim.yaml`의 `lsq` `defaults`(설정 파일 키가 아님 — 전 단계에 적용). 요청 `optimizer`·`elastic_optimizer`의 `options`로도 줄 수 있으나 그 단계에만 적용되고 joint 단계는 레지스트리 기본값을 쓴다 |
+| 8 | 연속 실패 차단(testspec.md §8.8) | `engine.abort_consecutive_failures: 0` | 설정 파일. 1.7 기본(5)에서는 곡선 없는 평가가 5회 이어지면 잡이 `CONSECUTIVE_RUNS_FAILED`로 실패한다 — 그 뒤 회복해 1.6에서 **성공하던 잡이 1.7에서 실패할 수 있다** |
+
+함께 볼 것: MatNexus run의 입력 데이터를 1.6과 같게 하려면 `matnexus.source_fetch: off`(데이터 경로 — 8개 규칙과 별개). `lsq` 1.1.0의 벌점 평가 격리와 고정 열 처리(plugins.md §4.1)는 끌 수 없다 — 벌점 평가가 없는 잡에서만 8개 설정으로 1.0.0과 같은 제안 수열이 된다(벌점 평가가 있는 잡은 1.6과 수치가 다를 수 있다. explicit 폴백 평가는 1.0.0과 같이 다루므로 차이를 만들지 않는다). 레지스트리를 바꿔도 결과 `traceability.plugins.optimizer.lsq`는 `1.1.0`이다.
 
 ## 4. 완료 기준 테스트 (Impl-Backend)
 
@@ -353,3 +381,6 @@ API 토큰을 만든다. `--name <이름>`(기본 service, `--admin`이면 admin
 | 1.3 → 1.4 | 2026-11-30 | 계약 버전 값 1.4(§3.1, doctor 예시), 배포 절차 변경 없음. 업데이트 시 새 설정 키(module-boundaries.md §6 「(1.4)」)는 기본값으로 채워진다(설정 파일 수정 불필요) |
 | 1.4 → 1.5 | 2026-11-30 | 배포 개정(사용자 결정: 배치 파일 더블클릭 업데이트). 릴리스 패키지 `matobserver_package.zip`(본체 + Windows x64 의존성 wheel 번들 cp311–cp313 + 스크립트 + `SHA256SUMS`, §1.9), 번들에서 `--no-index` 설치(§1.3), 폴더 구조 `app`·`app_prev`·의존성 해시 기반 venv 재사용·백업(§1.10), `-Update` 재정의(같은 버전 「이미 최신」, 백업, 자동 롤백, §1.4), 매개변수 `-Package`·`-Reinstall`·`-Rollback`(§1.2), `update.bat`(§1.11)·`rollback.bat`(§1.12)·`dev_update.bat`(§1.13, 사내 실측 반영: `.venv` 자동 생성·`activate.bat` 미사용·ASCII 출력), 종료 코드 24·25(§1.7), 릴리스 자산(§3.2), 완료 기준 B-19 확장·B-34·B-35(§4). 설정 키 변경 없음. 계약 버전 값 1.5. 보완(같은 날): `matobserver token new`(§2.5), `dev_update.bat` 4단계에서 토큰이 없으면 자동 생성(§1.13, 사내 실측 doctor D01 FAIL 대응) |
 | 1.5 → 1.6 | 2026-11-30 | 계약 버전 값 1.6, 패키지 0.6.0(§3.1 규칙: 계약 MINOR → 패키지 MINOR), doctor 예시 값. 배포 절차 변경 없음. 업데이트 시 새 설정 키 `alignment.max_slope_slope_tol`은 기본값으로 채워지고, 설정 파일에 `alignment.max_slope_band`를 적어 둔 설치는 그 값이 유지된다(기본값 0.7 변경은 키를 적지 않은 설치에만 적용) |
+| 1.6 → 1.7 | 2026-12-01 | 계약 버전 값 1.7, 패키지 0.7.0(§3.1 규칙), doctor·스모크 스크립트의 기대값. 배포 절차 변경 없음. 업데이트 시 새 설정 키(module-boundaries.md §6 「(1.7)」)는 기본값으로 채워진다. **주의**: 1.7 기본값은 1.6과 다른 수치 규칙을 켠다 — 1.6 결과 재현은 §3.5의 값을 **모두** 준다(12-02 2차 검토로 8개)(7개는 설정 파일, `lsq` `fd_step_min_phys_rel`은 레지스트리 `config/plugins.d/optim.yaml` 또는 요청 `options`). `solver.lsdyna.license_wait_patterns`는 G3에서 문구를 확인한 뒤 사내 PC 설정 파일에 채운다 |
+| 1.6 → 1.7 | 2026-12-02 | (Verifier 검토 반영) §3.5 신설: DB 마이그레이션 불필요(history `item_json`·결과 `result_json`이 TEXT JSON — 열 추가 없음), 새 설정 키 안내(`matnexus.source_fetch` 기본 `auto` 등 MatNexus 원본 조회 키, `api.inline_max_points`, `solver.lsdyna.license_wait_patterns`·`license_acquired_patterns`), 1.6 결과 재현 7개 키 전부와 둘 곳. 12-01 행의 재현 안내(1.6 값 3개를 설정 파일에 명시)는 7개 중 3개뿐이고 `fd_step_min_phys_rel`을 설정 파일 키처럼 적었으므로 같은 행을 §3.5 참조로 정정 |
+| 1.6 → 1.7 | 2026-12-02 | (2차 Verifier 검토 반영) §3.5 1.6 재현 목록에 8번 `engine.abort_consecutive_failures: 0` 추가 — 곡선 없는 평가가 5회 이어진 뒤 회복해 1.6에서 성공하던 잡이 1.7 기본값에서 실패할 수 있으므로 「성공 잡의 수치와 무관」 문구 삭제. 끌 수 없는 `lsq` 규칙에 고정 열 처리 추가 |
