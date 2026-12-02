@@ -1,4 +1,4 @@
-schema_version: 1.8 · 상태: 초안(MINOR 1.8 — `SolverCapabilities.elastic_kinematics`(탄성 운동학 선언, 기본 None = 1.7 플러그인 호환), TestSpec 선택 메서드 `elastic_support`·`elastic_conversion`(탄성 직접 산정), 계약 S20·T19–T21. 1.7 항목은 그대로) · 2026-12-02
+schema_version: 1.8 · 상태: 초안(MINOR 1.8 — `SolverCapabilities.elastic_kinematics`(탄성 운동학 선언, 기본 None = 1.7 플러그인 호환), TestSpec 선택 메서드 `elastic_support`·`elastic_conversion`·속성 `modulus_kind`(탄성 직접 산정), §3 R13 모듈러스 종류별 E, 계약 S20·T19–T21. 1.7 항목은 그대로) · 2026-12-02
 
 # 플러그인 계약
 
@@ -182,6 +182,7 @@ plugins:
 | R10 (1.4) 비재료 변수 공유 | 요청 `friction.share_with`(api.md §4.6)로 시험 t가 시험 s의 μ를 쓰면 t의 `param_space()`는 비고, 엔진이 평가 시 t의 `param_targets` 대상(`recipe:fric`)에 θ[`_test.{s}.mu`]를 넣는다. 공유 변수는 θ에 한 번만 나온다(이름은 리더 s의 이름 공간). 결과 `metadata.tests[t].friction.share_with = s` |
 | R11 (1.4) 모드 B 탄소성 | plastic 변수를 가진 identify 슬롯을 여러 개 허용(상한 `material.mode_b.max_plastic_slots`). R2–R4 조립·분할 규칙은 그대로이고, 사전 점검은 [testspec.md §8.6·§9.2](testspec.md) |
 | R12 (1.4) 마찰 민감도 체크 | `elastic`과 `plastic` 사이에 엔진 phase `friction_check`([testspec.md §8.4](testspec.md)). 최적화 단계가 아니라 고정 2점 평가이며 최적화기 인스턴스를 만들지 않는다. 판정이 「고정」이면 그 μ 변수를 이후 단계 공간에서 빼고 `fixed_value`처럼 θ_local에 채운다 |
+| R13 (1.8) 모듈러스 종류별 E | direct 모드([testspec.md §8.9](testspec.md))에서 탄성계수는 시험의 **모듈러스 종류** k(TestSpec `modulus_kind`, §4.5.1 — 굽힘 `flexural`, 압축 `compressive`)마다 따로 정한다(사용자 결정 2026-12-02 F1). 엔진은 평가마다 각 시험 케이스에 넘기는 identify 슬롯 `NeutralMaterial`의 `elastic.youngs_modulus`를 그 시험 종류의 E로 바꾼다(`to_neutral`은 슬롯 하나에 한 번 — MaterialModel은 종류를 모른다). 소성 변수·비재료 변수는 모든 시험이 공유. 잡에 종류가 둘 이상이고 joint가 어떤 종류 E를 식별하면 θ에 `"{slot}.E.{k}"`(R1의 세 부분 이름 — 슬롯·변수 이름에 `.`이 없으므로 모호하지 않다)를 두고 R4 분할 때 그 종류 시험의 지역 `E`로 넣는다. 종류가 하나면 1.7 이름 `"{slot}.E"`. 결과 카드는 종류별(result.md §2 `cards[]`). `femu`·모드 B는 1.7(E 하나 공유) |
 
 ## 4. 인터페이스
 
@@ -766,6 +767,10 @@ class ElasticConversion:                  # TestSpec → 엔진
     default_window: str                   # 설정 testspec.<name>.elastic_window
     in_range: bool = True                 # 보정식 검증 범위 안인지(testspec.md §8.9.4·§8.9.5)
 
+# TestSpec 선택 클래스 속성
+modulus_kind: ClassVar[str]               # 이 시험이 정하는 탄성계수 종류(확장 가능 enum): "flexural" | "compressive" | (예약) "tensile".
+                                          #   없으면 엔진은 test_type 이름을 종류로 쓴다. 같은 종류끼리만 E를 결합(testspec.md §8.9.9)
+
 # TestSpec 선택 메서드
 def elastic_support(self, test_input: Mapping[str, Any], geometry_kind: str,
                     displacement_source: str) -> str | None: ...
@@ -776,8 +781,8 @@ def elastic_conversion(self, data: ElasticInput) -> ElasticConversion: ...
 
 | TestSpec | `elastic_support` | `elastic_conversion` |
 | --- | --- | --- |
-| `bending` | `box` + 채널 `crosshead`·`deflectometer` → None, `layered_box`·`stp` → `geometry` | ε_f = 6hs/L², σ_f = 3FL/(2bh²), K = K_shear(운동학 `beam_shear`일 때 1 + 2.4(1 + ν)(h/L)², 아니면 1). `in_range` = L/h ≥ `testspec.bending.beam_theory_span_ratio` |
-| `compression` | `cylinder`·`box` + `crosshead`·`compressometer` → None, `frustum`·`layered_box`·`stp` → `geometry`, `extensometer` → `channel` | λ = h₀/(h₀ − x'), ε = ln λ, σ = F/(A₀λ^(2ν_k))(ν_k = 운동학 `lateral`), K = K_fric(운동학 `end_friction`이고 μ > 0일 때 1/(1 + c_β·ν·μ·D₀/h₀), box D₀ = √(4WT/π)). `in_range` = h₀/D₀ ∈ [0.5, 2]·μ ≤ 0.2·ν ∈ [0.30, 0.45] |
+| `bending`(`modulus_kind = "flexural"`) | `box` + 채널 `crosshead`·`deflectometer` → None, `layered_box`·`stp` → `geometry` | ε_f = 6hs/L², σ_f = 3FL/(2bh²), K = K_shear(운동학 `beam_shear`일 때 1 + 2.4(1 + ν)(h/L)², 아니면 1). `in_range` = L/h ≥ `testspec.bending.beam_theory_span_ratio` |
+| `compression`(`modulus_kind = "compressive"`) | `cylinder`·`box` + `crosshead`·`compressometer` → None, `frustum`·`layered_box`·`stp` → `geometry`, `extensometer` → `channel` | λ = h₀/(h₀ − x'), ε = ln λ, σ = F/(A₀λ^(2ν_k))(ν_k = 운동학 `lateral`), K = K_fric(운동학 `end_friction`이고 μ > 0일 때 1/(1 + c_β·ν·μ·D₀/h₀), box D₀ = √(4WT/π)). `in_range` = h₀/D₀ ∈ [0.5, 2]·μ ≤ 0.2·ν ∈ [0.30, 0.45] |
 
 - 엔진은 `analysis_mode()`가 `dynamic`인 시험을 메서드 호출 전에 거른다(testspec.md §8.9.1 (d)). 고속 TestSpec이 이 메서드를 구현하더라도 1.8에서는 쓰이지 않는다.
 - ν·μ·c_β는 엔진이 정해 `ElasticInput`으로 넘긴다(출처 규칙은 엔진 소관 — TestSpec은 받은 값으로 식만 계산). 기본 창 이름은 TestSpec이 자기 설정(`testspec.<name>.elastic_window`)에서 읽는다.
@@ -893,7 +898,7 @@ def elastic_conversion(self, data: ElasticInput) -> ElasticConversion: ...
 | T17 | (1.4) compression `responses`: 배럴링 응답은 cylinder + 값 있는 run이 있을 때만, `evaluate_at = final_x`, `scalar_baseline = D₀`, `toe_method` 설정값, extractor 이름 ⊆ 솔버 capabilities | 일치 |
 | T19 | (1.8) `bending.elastic_conversion`: 합성 직선 F = k·s에서 ε_f·σ_f 식과 ≤1e-12, `beam_shear` true/false에서 `factor` = 1 + 2.4(1 + ν)(h/L)² / 1(≤1e-12), `kind = flexural_engineering`, `in_range`(L/h 경계), `elastic_support`: box 크로스헤드·처짐계 None, layered_box·stp `geometry` | 일치 |
 | T20 | (1.8) `compression.elastic_conversion`: cylinder·box 합성 입력에서 λ·ε = ln λ·σ = F/(A₀λ^(2ν_k)) 식과 ≤1e-12(ν_k = 카드 ν / 0.5 — `lateral`), `end_friction` true·μ > 0이면 `factor` = 1/(1 + c_β·ν·μ·D₀/h₀)(box D₀ = √(4WT/π)), false 또는 μ = 0이면 1, `corrections` 키 집합, `in_range` 경계 4종, x' ≥ h₀ 점은 NaN. `elastic_support`: cylinder·box 크로스헤드·압축계 None, frustum·layered_box·stp `geometry`, 신율계 `channel` | 일치 |
-| T21 | (1.8) 선택 메서드 없는 TestSpec(1.7 가짜 구현)이 레지스트리 로드·기존 T1–T18을 통과하고 엔진이 미지원(`test_type`)으로 본다. `elastic_conversion` 결정성(같은 입력 → 비트 동일), 입력 배열을 바꾸지 않음 | 통과 |
+| T21 | (1.8) `modulus_kind`: `bending` = `flexural`, `compression` = `compressive`. 선택 메서드·속성 없는 TestSpec(1.7 가짜 구현)이 레지스트리 로드·기존 T1–T18을 통과하고 엔진이 미지원(`test_type`)으로 본다(종류는 test_type 이름). `elastic_conversion` 결정성(같은 입력 → 비트 동일), 입력 배열을 바꾸지 않음 | 통과 |
 
 ## 6. 가정·미결
 
@@ -953,3 +958,4 @@ def elastic_conversion(self, data: ElasticInput) -> ElasticConversion: ...
 | 1.6 → 1.7 | 2026-12-02 | (3차 Verifier 검토·메인 결정 반영, 통합 브랜치 `4ae9c73` 이후 `lsq`와 대조) §4.1 `OPTIMIZER_STOP_DEGRADED` 조건에 「단계가 `converged`로 끝났고」, 「시험점」: 벌점 시험점 거절은 중심이 벌점이 아닐 때만(벌점 중심은 J 비교 — 벌점 영역 탈출)·`rejected_trials`는 그때 묶음마다, 「스텐실 격리」: 중심 방식 전환 시 간격 배율 전부 1·전체 열 재측정(`center_switches`), `diagnostics()`에 `center_switches`·`fallback_center_iterations` 정의(`iterations`와 +1 이내), 로그 키 `opt_stop`(엔진 종료는 `none`), 계약 O12 정리 |
 | 1.6 → 1.7 | 2026-12-02 | (사용자 결정 — 통합 Verifier 3차) **`lsq` 1.1.0에서 explicit 폴백 격리 제거**: 오염 = 벌점 평가만, 폴백 평가는 1.0.0처럼 다른 평가와 똑같이 쓴다. 삭제: `EvalOutcome.components["fallback_used"]` 규약, `core.types.FALLBACK_COMPONENT_KEY`, `lsq` 옵션 `fallback_key`, 중심 방식 추적·전환 시 전체 재측정, `diagnostics()`의 `center_switches`·`fallback_center_iterations`, 계약 O12의 폴백 항목(전부 폴백·혼합·폴백 영역 최적점 → 「폴백 평가가 섞여도 1.0.0과 같은 ask 수열」). 유지: 차분 간격 물리 하한, 벌점 스텐실 격리·고정 열 보호·`frozen`, 시험점 채택(벌점 거절은 중심이 벌점이 아닐 때만). 엔진 로그 `opt_stop` 겹침 규칙(최적화기 정지 우선)과 `reason_detail`·`OPTIMIZER_STOP_DEGRADED` 대응 |
 | 1.7 → 1.8 | 2026-12-02 | 탄성 직접 산정(사용자 결정 2026-12-02 D1–D5, testspec.md §8.9): §4.2 `ElasticKinematics`·`SolverCapabilities.elastic_kinematics`(기본 None — 1.7 플러그인은 그대로 로드되고 direct 불가 → femu), 선언(`lsdyna` (`poisson`, true, true), 대리모델 (`incompressible`, false, false)), §4.2.1 선언, §3 R8·§4.1 예산 주(direct 모드 elastic 상한 없음), §4.5.1 TestSpec 선택 메서드 `elastic_support`·`elastic_conversion`과 `ElasticInput`·`ElasticConversion`(전단 `shear_modulus` 예약), 계약 S20·T19–T21, P-17·P-18. 기존 필드 의미 불변 |
+| 1.7 → 1.8 | 2026-12-02 | (사용자 결정 F1·F3 반영) §3 R13 모듈러스 종류별 E(엔진이 시험 케이스마다 자기 종류 E로 `NeutralMaterial.elastic`을 바꿈, θ 이름 `"{slot}.E.{k}"`, 소성·비재료 공유, 카드 종류별), §4.5.1 TestSpec 선택 속성 `modulus_kind`(`flexural`·`compressive`, 예약 `tensile`), 계약 T21 갱신 |
