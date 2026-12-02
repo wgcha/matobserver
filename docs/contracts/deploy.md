@@ -361,8 +361,10 @@ API 토큰을 만든다. `--name <이름>`(기본 service, `--admin`이면 admin
 | `engine.elastic_method` | `direct` | 모드 A 잡은 탄성계수를 곡선에서 직접 산정하고 plastic 단계부터 FE로 맞춘다(testspec.md §8.9, 사용자 결정 2026-12-02). 모드 B·원뿔대·STP·신율계·고속 잡은 자동으로 `femu`. `femu` = 1.7 동작 |
 | `engine.elastic_direct.joint` | `off` | direct 모드에서 E를 FE로 ±2% 다시 맞추는 joint 단계. G3-17(LS-DYNA 가상 시험) 결과로 `on`이 될 수 있다. 압축 μ 식별로 E가 정해지는 잡은 설정과 무관하게 켠다 |
 | `engine.elastic_direct.on_failure` | `femu` | 직접 산정이 잡 단위로 실패하면 1.7 단계로 돌린다(경고). `error`면 잡 실패 `ELASTIC_DIRECT_FAILED` |
-| `matnexus.elastic_reference_fetch` | `true` | MatNexus 채택 처리 결과의 탄성률과 재료 선언 물성을 대조값으로 받는다(api.md §4.5.3). 잡 생성 시 MatNexus run마다 호출이 최대 2회 늘고, 실패해도 잡은 진행한다 |
+| `matnexus.elastic_reference_fetch` | `true` | MatNexus 채택 처리 결과의 탄성률과 재료 선언 물성을 받아 모듈러스 종류·출처별로 결과에 기록한다(비교·경고 없음, api.md §4.5.3). 잡 생성 시 MatNexus run마다 호출이 최대 2회 늘고, 실패해도 잡은 진행한다 |
 | `testspec.compression.elastic_window` · `testspec.bending.elastic_window` | `max_slope_band` · `prop_limit` | 직접 산정 창 규칙(testspec.md §8.9.6). G4-3 실데이터로 다시 정할 수 있다 |
+
+**결과 카드**(사용자 결정 F3): direct 모드에서 굽힘 + 압축처럼 모듈러스 종류가 둘 이상인 잡은 결과 카드(`slots[].cards[]`)와 카드 artifact(`card_lsdyna`·`card_blocks_json`)가 종류마다 나온다(같은 소성 테이블, E만 다름). 1.7 필드 `card_blocks`는 요청 첫 시험 종류의 카드다. 단일 시험·단일 종류 잡은 1.7처럼 카드 1개.
 
 **1.7 결과 재현**: 아래 1개 키로 1.7과 수치·성공 여부가 같은 결과가 된다(O-54). `config_hash`·`input_hash`는 1.7과 다르다(키가 늘었으므로). 결과에는 1.8 키 `metadata.elastic`(`method: femu`, 대조값 `direct_reference`)이 더해질 뿐 1.8 경고 5종은 나오지 않는다.
 
@@ -407,3 +409,4 @@ API 토큰을 만든다. `--name <이름>`(기본 service, `--admin`이면 admin
 | 1.6 → 1.7 | 2026-12-02 | (Verifier 검토 반영) §3.5 신설: DB 마이그레이션 불필요(history `item_json`·결과 `result_json`이 TEXT JSON — 열 추가 없음), 새 설정 키 안내(`matnexus.source_fetch` 기본 `auto` 등 MatNexus 원본 조회 키, `api.inline_max_points`, `solver.lsdyna.license_wait_patterns`·`license_acquired_patterns`), 1.6 결과 재현 7개 키 전부와 둘 곳. 12-01 행의 재현 안내(1.6 값 3개를 설정 파일에 명시)는 7개 중 3개뿐이고 `fd_step_min_phys_rel`을 설정 파일 키처럼 적었으므로 같은 행을 §3.5 참조로 정정 |
 | 1.6 → 1.7 | 2026-12-02 | (2차 Verifier 검토 반영) §3.5 1.6 재현 목록에 8번 `engine.abort_consecutive_failures: 0` 추가 — 곡선 없는 평가가 5회 이어진 뒤 회복해 1.6에서 성공하던 잡이 1.7 기본값에서 실패할 수 있으므로 「성공 잡의 수치와 무관」 문구 삭제. 끌 수 없는 `lsq` 규칙에 고정 열 처리 추가 |
 | 1.7 → 1.8 | 2026-12-02 | 계약 버전 값 1.8, 패키지 0.8.0(§3.1 규칙), doctor·스모크 스크립트의 기대값. 배포 절차 변경 없음. §3.6 신설: DB 마이그레이션 불필요, 새 설정 키 안내(`engine.elastic_method` 기본 `direct`, `engine.elastic_direct.joint`·`on_failure`, `matnexus.elastic_reference_fetch`, `testspec.*.elastic_window`), 1.7 결과 재현 = `engine.elastic_method: femu`(재현 키 9번), 1.6 재현 = §3.5 8개 + 9번. **주의**: 1.8 기본값은 모드 A 잡의 결과 수치·평가 수를 바꾼다(사용자 결정 2026-12-02) |
+| 1.7 → 1.8 | 2026-12-02 | (사용자 결정 F1–F3 반영) §3.6 `matnexus.elastic_reference_fetch` 설명(종류·출처별 기록, 비교·경고 없음), 결과 카드 종류별 안내. `engine.elastic_direct.matnexus_mismatch_rel` 키는 없다 |
