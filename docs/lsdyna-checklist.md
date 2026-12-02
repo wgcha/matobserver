@@ -92,7 +92,7 @@ scripts\windows\g3_collect.bat --only error --timeout 300 --label no-license
 | `bending` | 3점굽힘 64×10×4 mm, hex8 40×5×4, 탄소성, 처짐 4 mm | 굽힘 평가 1회 비용 |
 | `compression` | 축대칭 원기둥 D10·h10 mm, ELFORM 15 12×24, 폴리머형 테이블, μ 0.1, 공칭 변형률 0.3, 균일 출력 간격 | 압축 평가 1회 비용(기준) |
 | `compression_dense` | 위와 같고 출력 간격·implicit `DTMAX`만 엔진 1.6 규칙 `grid_min`(탄성 구간이 비교 구간의 3%)으로 축소 → 최소 약 4,000스텝 | 설계 검토 H3의 실제 비용 |
-| `compression_region` | (1.7) 위와 같고 출력 간격만 엔진 1.7 기본 규칙 `region`(같은 3%, n_e 적용값 = max(`output_elastic_min_steps`, 4·`toe_fit_min_points`)) → 최소 약 740스텝. `--skip-dense`여도 돈다 | G3-15: 1.7 규칙의 실제 비용과 `compression_dense`와의 하중–변위 차 |
+| `compression_region` | (1.7) 위와 같고 출력 간격·implicit `DTMAX`를 엔진 1.7 기본 규칙 `region`으로(같은 3%, n_e 적용값 = max(`output_elastic_min_steps`, 4·`toe_fit_min_points`)) → 최소 약 740스텝. `--skip-dense`여도 돈다 | G3-15: 1.7 규칙의 실제 비용과 `compression_dense`와의 하중–변위 차 |
 
 보고서에 싣는 것과 싣지 않는 것(공개 게시 전제). 보고서의 모든 문자열 필드는 스크립트의 필드별 규칙표(`FIELD_RULES`)에서
 「닫힌 어휘(스크립트에 적힌 고정 목록) / 닫힌 형식(버전·시각처럼 이름이 들어갈 자리가 없는 정규식 전체 일치)」 중
