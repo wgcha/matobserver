@@ -596,7 +596,7 @@ run r마다(시험측, 잡 시작 시 1회 — 시험측 전처리 고정 규칙
 
 | 항목 | 규칙 |
 | --- | --- |
-| run 평균 | E_t = mean_r E_r(남은 run, §8 T-4와 같은 산술평균). se_t² = max(Σ_r SE_r²/n², s_t²/n)(n = 남은 run 수, s_t = run E의 표본표준편차 — n ≥ 2일 때만 둘째 항). 곡선 안 잡음과 시편 간 산포 중 큰 쪽 |
+| run 평균 | E_t = mean_r E_r(남은 run, §12 T-4와 같은 산술평균). se_t² = max(Σ_r SE_r²/n², s_t²/n)(n = 남은 run 수, s_t = run E의 표본표준편차 — n ≥ 2일 때만 둘째 항). 곡선 안 잡음과 시편 간 산포 중 큰 쪽 |
 | 결합 대상 U | 잡의 모든 시험에서 아래를 뺀다. 단 빼면 U가 비는 경우에는 그 규칙을 적용하지 않는다(①, ② 순서로 판단). ① **미교정 압축**: 크로스헤드·C 없음(`compliance.applied = false`, `reason = missing`) — §8.5 미교정 압축 탄성 가중과 같은 조건(요청 `region_weights`와 무관). ② **μ 식별 압축**: 잡 시작 시 μ가 식별 변수인 압축 시험(`friction.mode = identify`와 그 μ를 쓰는 `share_with` 시험). 뺀 시험의 E_t는 결과 `combine.excluded[]`(`reason`: `uncalibrated_compression` \| `friction_identified`)에 기록 |
 | 가중 | 역분산 1/se_t² |
 | μ 식별 압축만 남음 | ②를 적용하지 못해 U가 μ 식별 압축뿐이면 E_d는 μ 초기값 기준이고 §8.9.11 (i)로 joint가 E를 정한다(사용자 결정 D4) |
