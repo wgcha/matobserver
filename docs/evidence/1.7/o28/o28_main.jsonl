@@ -1,0 +1,4 @@
+{"lsq_has_phys_floor": true, "cand": "base", "sel": "base", "case": "o28", "Ea": -0.0056, "ta": 0.0899, "Eb": 0.0053, "tb": 0.2428, "J": 0.01327, "Jst": {"elastic": 0.00299, "plastic": 0.01578, "joint": 0.01327}, "t": 41.1}
+{"lsq_has_phys_floor": true, "cand": "seq", "sel": "base", "case": "o28", "Ea": 0.0, "ta": 0.0003, "Eb": 0.0, "tb": 0.0026, "J": 0.00014, "Jst": {"elastic": 0.00299, "plastic": 0.00483, "joint": 0.00014}, "t": 58.6}
+{"lsq_has_phys_floor": true, "cand": "seq", "sel": "sq", "case": "o28", "Ea": 0.0, "ta": 0.0003, "Eb": 0.0, "tb": 0.0023, "J": 0.00013, "Jst": {"elastic": 0.00299, "plastic": 0.00489, "joint": 0.00013}, "t": 57.6}
+{"lsq_has_phys_floor": true, "cand": "base", "sel": "sq", "case": "o28", "Ea": -0.0056, "ta": 0.0899, "Eb": 0.0053, "tb": 0.2428, "J": 0.01327, "Jst": {"elastic": 0.00299, "plastic": 0.01578, "joint": 0.01327}, "t": 60.0}

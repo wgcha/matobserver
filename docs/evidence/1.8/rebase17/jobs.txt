@@ -1,0 +1,21 @@
+r17 O-24/0.15 mat024_table 5000 direct_nu05_j2
+r17 O-24/0.15 mat024_table 5000 femu
+r17 O-24/0.15 mat024_coeff 5000 direct_nu05_j2
+r17 O-24/0.15 mat024_coeff 5000 femu
+r17 O-24/0.05 mat024_table 5000 direct_nu05_j2
+r17 O-24/0.3 mat024_table 5000 direct_nu05_j2
+f1 mat024_table f1
+f1 mat024_table f1_off
+f1 mat024_coeff f1
+f1 mat024_coeff f1_off
+r17 lt/metal/0.4/raw mat024_table - direct_nu05
+r17 lt/metal/0.4/raw mat024_table - femu
+r17 lt/metal/0.4/uniform mat024_table - direct_nu05
+r17 lt/polymer/0.4/lttb mat024_table - direct_nu05
+r17 lt/polymer/0.4/lttb mat024_table - femu
+r17 O-23/1.0 mat024_table 5000 direct_nu05
+r17 O-23/1.0 mat024_table 2000 direct_nu05
+r17 O-23/1.5 mat024_table 5000 direct_nu05
+r17 O-23/1.5 mat024_table 2000 direct_nu05
+# 원인 분리(f1r.py, MO_OVERRIDES): O-27 mat024_table f1 × {"alignment.output_rule": "grid_min"}, {"engine.selection_objective": "j_plus_reg"},
+#   {"engine.stages.joint.e_bound_rel": 0.05}, {"engine.stages.joint.min_iterations": 0} → f1r_o27_split.jsonl

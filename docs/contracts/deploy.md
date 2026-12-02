@@ -1,4 +1,4 @@
-schema_version: 1.7 · 상태: 초안(MINOR 1.7 — 계약 버전 값·패키지 0.7.0, 1.6 결과 재현 설정·새 설정 키 안내(§3.5), 배포 절차 변경 없음) · 2026-12-02
+schema_version: 1.8 · 상태: 초안(MINOR 1.8 — 계약 버전 값·패키지 0.8.0, DB 마이그레이션 1단계(`artifacts.modulus_kind`, user_version 3), 1.7 결과 재현 키 `engine.elastic_method: femu`·새 설정 키 안내(§3.6), 배포 절차 변경 없음) · 2026-12-02 · 2026-12-03 1.7 확정본(main `dc5ba33`, 12-03 개정·구현 해석 포함) 위로 재기준
 
 # 배포·운영 계약 (Windows)
 
@@ -253,7 +253,7 @@ PID 파일: `runtime.pid_dir`(기본 `<paths.data_dir>/run`)의 `server.pid`, `w
 항목별 상태 `OK` \| `WARN` \| `FAIL` \| `SKIP` \| `INFO`. 사람용 표(ID, 항목, 상태, 상세) + `--json`:
 
 ```json
-{"version": "0.7.0", "contract_schema_version": "1.7", "config_path": "C:\\...\\matobserver.yaml",
+{"version": "0.8.0", "contract_schema_version": "1.8", "config_path": "C:\\...\\matobserver.yaml",
  "summary": {"ok": 10, "warn": 1, "fail": 0, "skip": 1},
  "checks": [{"id": "D03", "name": "lsdyna_version", "status": "WARN", "detail": "버전 문자열 미확인", "data": {}}]}
 ```
@@ -296,7 +296,7 @@ API 토큰을 만든다. `--name <이름>`(기본 service, `--admin`이면 admin
 | 항목 | 규칙 |
 | --- | --- |
 | 패키지 버전 | SemVer `X.Y.Z` (`matobserver.__version__`, `pyproject.toml`) |
-| 계약 버전 | `matobserver.CONTRACT_SCHEMA_VERSION = "1.7"` (이 문서 묶음의 schema_version; 1.3 → 1.4는 2차 압축 개정, 1.4 → 1.5는 배포 개정, 1.5 → 1.6은 압축 정렬·정칙화 개정, 1.6 → 1.7은 실솔버·실데이터 대비 개정이며 모두 패키지 MINOR 상승 대상 — 예: 0.4.x → 0.5.0, 0.5.x → 0.6.0, 0.6.x → **0.7.0**). `/v1/health`의 `schema_version`, `matobserver --version`, 결과 `schema_version`이 이 값 |
+| 계약 버전 | `matobserver.CONTRACT_SCHEMA_VERSION = "1.8"` (이 문서 묶음의 schema_version; 1.3 → 1.4는 2차 압축 개정, 1.4 → 1.5는 배포 개정, 1.5 → 1.6은 압축 정렬·정칙화 개정, 1.6 → 1.7은 실솔버·실데이터 대비 개정, 1.7 → 1.8은 탄성 직접 산정 개정이며 모두 패키지 MINOR 상승 대상 — 예: 0.4.x → 0.5.0, 0.5.x → 0.6.0, 0.6.x → 0.7.0, 0.7.x → **0.8.0**). `/v1/health`의 `schema_version`, `matobserver --version`, 결과 `schema_version`이 이 값 |
 | 관계 | 계약 MINOR 상승 → 패키지 MINOR 이상 상승. 계약 MAJOR 상승 → 패키지 MAJOR 상승. 패키지 PATCH는 계약을 바꾸지 않는다. 0.x 동안에도 이 규칙을 따른다 |
 | 표기 | 릴리스 노트 머리에 「contract schema_version X.Y」 명시(릴리스 워크플로가 `CONTRACT_SCHEMA_VERSION`에서 읽음) |
 
@@ -351,6 +351,30 @@ API 토큰을 만든다. `--name <이름>`(기본 service, `--admin`이면 admin
 
 함께 볼 것: MatNexus run의 입력 데이터를 1.6과 같게 하려면 `matnexus.source_fetch: off`(데이터 경로 — 8개 규칙과 별개). `lsq` 1.1.0의 벌점 평가 격리와 고정 열 처리(plugins.md §4.1)는 끌 수 없다 — 벌점 평가가 없는 잡에서만 8개 설정으로 1.0.0과 같은 제안 수열이 된다(벌점 평가가 있는 잡은 1.6과 수치가 다를 수 있다. explicit 폴백 평가는 1.0.0과 같이 다루므로 차이를 만들지 않는다). 레지스트리를 바꿔도 결과 `traceability.plugins.optimizer.lsq`는 `1.1.0`이다.
 
+### 3.6 (1.8) 업데이트 시 설정과 1.7 결과 재현
+
+**DB 마이그레이션 1단계(필요)**: 카드별 artifact의 모듈러스 종류(result.md §6 `ArtifactRef.modulus_kind`)를 JobStore `artifacts` 표의 새 열 `modulus_kind TEXT`(NULL 허용)에 저장한다 — 지금 표에는 `slot`·`test_key` 열뿐이라 파생 규칙(파일 이름 해석 등)으로 두지 않고 열을 더한다. `user_version` 2 → 3, 마이그레이션 = `ALTER TABLE artifacts ADD COLUMN modulus_kind TEXT`(기존 행은 NULL = 단일 카드 — 1.7 이하 결과의 의미 그대로). `-Update`(§1.4)가 백업 뒤 `db migrate --no-backup`으로 자동 적용하고, 수동이면 `matobserver db migrate`(§2.3). 적용 전 DB로 0.8.0을 띄우면 doctor D06이 마이그레이션 필요를 보고한다. 0.7.x로 되돌릴 때는 `user_version` 3 DB를 열 수 없으므로 `rollback.bat`(§1.12, 업데이트 직전 백업 DB 복원)만 쓴다. **개발 clone**: `dev_update.bat`(§1.13)에는 `db migrate` 단계가 없으므로 0.8.0을 받은 뒤 `matobserver db migrate`를 수동으로 한 번 실행한다(doctor D06이 알려 준다). 그 밖의 1.8 새 결과 필드(`cards[]`, `metadata.elastic`, `per_stage.elastic_direct` — result.md §2·§4.8·§4.14)는 잡 행의 `result_json`(TEXT), phase·stage 값 `elastic_direct`는 기존 문자열 칸에 들어가 열 추가가 없다.
+
+**새 설정 키**(module-boundaries.md §6 「(1.8)」)는 설정 파일에 없으면 기본값으로 채워진다. 운영자가 볼 키:
+
+| 키 | 기본 | 뜻 |
+| --- | --- | --- |
+| `engine.elastic_method` | `direct` | 모드 A 잡은 탄성계수를 곡선에서 직접 산정하고 plastic 단계부터 FE로 맞춘다(testspec.md §8.9, 사용자 결정 2026-12-02). 모드 B·원뿔대·STP·신율계·고속 잡은 자동으로 `femu`. `femu` = 1.7 동작 |
+| `engine.elastic_direct.joint` | `off` | direct 모드에서 E를 FE로 ±2% 다시 맞추는 joint 단계. G3-17(무잡음 LS-DYNA 가상 시험) 결과로 `on`이 될 수 있다. 압축 종류가 모두 μ 식별 압축이면 그 압축 E는 설정과 무관하게 켠다. 단 `engine.stages.joint.enabled: false`면 어느 경우든 끈다 |
+| `engine.elastic_direct.on_failure` | `femu` | 직접 산정이 잡 단위로 실패하면 1.7 단계로 돌린다(경고). `error`면 잡 실패 `ELASTIC_DIRECT_FAILED` |
+| `matnexus.elastic_reference_fetch` | `true` | MatNexus 채택 처리 결과의 탄성률과 재료 선언 물성을 받아 모듈러스 종류·출처별로 결과에 기록한다(비교·경고 없음, api.md §4.5.3). 잡 생성 시 MatNexus run마다 호출이 최대 2회 늘고, 실패해도 잡은 진행한다 |
+| `testspec.compression.elastic_window` · `testspec.bending.elastic_window` | `max_slope_band` · `prop_limit` | 직접 산정 창 규칙(testspec.md §8.9.6). G4-3 실데이터로 다시 정할 수 있다 |
+
+**결과 카드**(사용자 결정 F3): direct 모드에서 굽힘 + 압축처럼 모듈러스 종류가 둘 이상인 잡은 결과 카드(`slots[].cards[]`)와 카드 artifact(`card_lsdyna`·`card_blocks_json`)가 종류마다 나온다(같은 소성 테이블, E만 다름). 1.7 필드 `card_blocks`는 요청 첫 시험 종류의 카드다. 단일 시험·단일 종류 잡은 1.7처럼 카드 1개.
+
+**1.7 결과 재현**: 아래 1개 키로 1.7과 수치·성공 여부가 같은 결과가 된다(O-54). `config_hash`·`input_hash`는 1.7과 다르다(키가 늘었으므로). 결과에는 1.8 키 `metadata.elastic`(`method: femu`, 기록용 `moduli.<k>.direct`·FE 값 `moduli.<k>.fe`), `slots[].cards`(원소 1개), `artifacts[].modulus_kind`(null), `termination.e_by_stage[].kind`(null), `traceability.matnexus.elastic_results`가 더해질 뿐 1.8 경고 4종은 나오지 않는다(수치·성공 여부 비교에서 이 키들은 뺀다 — module-boundaries.md O-54). `femu` 설정에서는 요청 `elastic.source: "matnexus_adopted"`가 400 `ELASTIC_SOURCE_UNAVAILABLE`(`method_femu`)이다 — MatNexus 채택 탄성률을 출처로 쓰려면 그 요청에 `elastic.method: "direct"`를 함께 준다. DB는 위 마이그레이션을 거친다(수치와 무관).
+
+| # | 규칙 | 1.7 값 | 둘 곳 |
+| --- | --- | --- | --- |
+| 9 | 탄성 직접 산정(testspec.md §8.9) | `engine.elastic_method: femu` | 설정 파일. 요청 `elastic.method: "femu"`도 같은 효과(그 잡만). 요청이 `"direct"`를 명시하면 설정보다 우선한다 |
+
+**1.6 결과 재현**은 §3.5의 8개 키 + 위 9번(모두 9개). 함께 볼 것: MatNexus 입력 데이터를 1.6과 같게 하려면 `matnexus.source_fetch: off`(§3.5), 대조값 조회를 끄려면 `matnexus.elastic_reference_fetch: false`(결과 수치와 무관).
+
 ## 4. 완료 기준 테스트 (Impl-Backend)
 
 [module-boundaries.md §5.4](module-boundaries.md) B-15~B-20, B-21(버전 값). (1.5) 추가:
@@ -386,3 +410,8 @@ API 토큰을 만든다. `--name <이름>`(기본 service, `--admin`이면 admin
 | 1.6 → 1.7 | 2026-12-02 | (Verifier 검토 반영) §3.5 신설: DB 마이그레이션 불필요(history `item_json`·결과 `result_json`이 TEXT JSON — 열 추가 없음), 새 설정 키 안내(`matnexus.source_fetch` 기본 `auto` 등 MatNexus 원본 조회 키, `api.inline_max_points`, `solver.lsdyna.license_wait_patterns`·`license_acquired_patterns`), 1.6 결과 재현 7개 키 전부와 둘 곳. 12-01 행의 재현 안내(1.6 값 3개를 설정 파일에 명시)는 7개 중 3개뿐이고 `fd_step_min_phys_rel`을 설정 파일 키처럼 적었으므로 같은 행을 §3.5 참조로 정정 |
 | 1.6 → 1.7 | 2026-12-02 | (2차 Verifier 검토 반영) §3.5 1.6 재현 목록에 8번 `engine.abort_consecutive_failures: 0` 추가 — 곡선 없는 평가가 5회 이어진 뒤 회복해 1.6에서 성공하던 잡이 1.7 기본값에서 실패할 수 있으므로 「성공 잡의 수치와 무관」 문구 삭제. 끌 수 없는 `lsq` 규칙에 고정 열 처리 추가 |
 | 1.6 → 1.7 | 2026-12-03 | 12-03 메인 결정: n_e 하한 4·toe_fit_min_points, 기본 20 — §3.5 새 설정 키 표에 `alignment.output_elastic_min_steps`(20, 적용값 max(설정값, 4·`toe_fit_min_points`)) 행 추가(testspec.md §5.3). 1.6 재현 8개 키는 불변(`output_rule: grid_min`이면 n_e를 쓰지 않는다) |
+| 1.7 → 1.8 | 2026-12-02 | 계약 버전 값 1.8, 패키지 0.8.0(§3.1 규칙), doctor·스모크 스크립트의 기대값. 배포 절차 변경 없음. §3.6 신설: DB 마이그레이션 불필요, 새 설정 키 안내(`engine.elastic_method` 기본 `direct`, `engine.elastic_direct.joint`·`on_failure`, `matnexus.elastic_reference_fetch`, `testspec.*.elastic_window`), 1.7 결과 재현 = `engine.elastic_method: femu`(재현 키 9번), 1.6 재현 = §3.5 8개 + 9번. **주의**: 1.8 기본값은 모드 A 잡의 결과 수치·평가 수를 바꾼다(사용자 결정 2026-12-02) |
+| 1.7 → 1.8 | 2026-12-02 | (사용자 결정 F1–F3 반영) §3.6 `matnexus.elastic_reference_fetch` 설명(종류·출처별 기록, 비교·경고 없음), 결과 카드 종류별 안내. `engine.elastic_direct.matnexus_mismatch_rel` 키는 없다 |
+| 1.7 → 1.8 | 2026-12-03 | (Verifier 검토 반영) §3.6 「DB 마이그레이션 불필요」 정정 → **1단계 필요**: `artifacts` 표에 `modulus_kind TEXT` 열 추가(기존 행 NULL = 단일 카드), `user_version` 2 → 3, `-Update` 자동 적용·0.7.x 복귀는 `rollback.bat`만. joint 설명에 `engine.stages.joint.enabled: false` 우선·무잡음 게이트, 1.7 재현 문단의 결과 필드를 현재 정의(`moduli.<k>.direct`·`fe`, 경고 4종, `cards` 1개)로 |
+| 1.7 → 1.8 | 2026-12-03 | (2차 Verifier 검토 반영) §3.6 개발 clone은 `dev_update.bat`에 migrate 단계가 없어 `matobserver db migrate` 수동 실행, 1.7 재현 문단에 더해지는 키 목록(`artifacts[].modulus_kind`·`e_by_stage[].kind`·`traceability.matnexus.elastic_results`)과 `femu` 설정 + `matnexus_adopted` = 400 안내 |
+| 1.7 → 1.8 | 2026-12-03 | (재기준) 1.7 확정본(main `dc5ba33` — 12-03 개정: `lsq` degraded 종료 시점 판정, n_e = max(`output_elastic_min_steps`, 4·`toe_fit_min_points`)·기본 20, joint 예약 참고 수치 정정, O-48 판정 결과)과 병합. 1.8 규칙·기본값 불변. §3.5(1.7, 12-03 `alignment.output_elastic_min_steps` 행)와 §3.6(1.8)은 겹치지 않아 내용 변경 없음 — 1.6 결과 재현 9키(§3.5 8개 + `engine.elastic_method: femu`)에서 n_e는 쓰이지 않는다(`output_rule: grid_min`) |

@@ -1,10 +1,12 @@
-schema_version: 1.7 · 상태: 초안(MINOR 1.7 — `InlineRun.curve_source`·점 수 상한, MatNexus `/source` 원본 직접 조회 `tests[].source_fetch`, history `stage_phase`·`run_detail`, 실행 오류 `CONSECUTIVE_RUNS_FAILED`, 400 `CURVE_TOO_MANY_POINTS`·`SOURCE_*`) · 2026-12-02
+schema_version: 1.8 · 상태: 초안(MINOR 1.8 — 선택 요청 필드 `elastic`(탄성 직접 산정 방법·창·출처), MatNexus 채택 탄성률·선언 물성 조회 §4.5.3, 결과 모듈러스 종류별 카드(E6 `slots[].cards[]`), phase·stage `elastic_direct`, 400 `ELASTIC_METHOD_UNSUPPORTED`·`ELASTIC_WINDOW_INVALID`·`ELASTIC_SOURCE_UNAVAILABLE`, 실행 오류 `ELASTIC_DIRECT_FAILED`. 1.7 항목은 그대로) · 2026-12-02 · 2026-12-03 1.7 확정본(main `dc5ba33`, 12-03 개정·구현 해석 포함) 위로 재기준
 
 # API 계약 (REST)
 
 matobserver의 외부 계약. 소비자는 MatNexus(서비스 토큰)와 관리자(관리자 토큰·CLI)다. 근거: `docs/plan.md` 「API 계약 초안」, 「레시피 구조」, 「시험 데이터 입력」, `docs/decisions.md`.
 
 (1.7) 설계 검토·사용자 결정(decisions 2026-12-01·2026-12-02) 반영: 시험 곡선 원천은 원본 — `InlineRun.curve_source` 표기와 점 수 상한(§4.5), MatNexus 곡선 조회 경로의 표기(§4.5.1), **MatNexus `/source` 원본 직접 조회**(`tests[].source_fetch`, §4.5.2), history `stage_phase`·`run_detail`(§4.11), 실행 오류 `CONSECUTIVE_RUNS_FAILED`(§7.3), 400 `CURVE_TOO_MANY_POINTS`·`SOURCE_NOT_AVAILABLE`·`SOURCE_FORMAT_UNSUPPORTED`·`SOURCE_FORMAT_MISMATCH`·`SOURCE_TOO_LARGE`(§7.4). 요청 필드는 선택 필드 추가뿐이라 1.6 요청은 그대로 받는다. 호환 주의 3건은 변경 이력 1.6 → 1.7(2026-12-02) 행.
+
+(1.8) 사용자 결정(decisions 2026-12-02 D1–D5) 반영 — 탄성 직접 산정([testspec.md §8.9](testspec.md)): 선택 요청 필드 `elastic`(§4.6.2: `method`·`window`·`user_window`·`source`), MatNexus 채택 처리 결과의 탄성률과 재료 선언 물성 조회(§4.5.3 — 종류·출처별 기록, 비교·경고 없음, 출처 선택은 같은 종류·조건부), 탄성계수는 모듈러스 종류별(굽힘·압축 각자)이고 결과 카드도 종류별(E6 `slots[].cards[]`, 1.7 `card_blocks` = 주 카드 — 사용자 결정 F1–F3), phase·`progress.stage`·history `stage` 값 `elastic_direct`(§4.9·§4.11·§5), 400 `ELASTIC_METHOD_UNSUPPORTED`·`ELASTIC_WINDOW_INVALID`·`ELASTIC_SOURCE_UNAVAILABLE`(§7.4), 실행 오류 `ELASTIC_DIRECT_FAILED`(§7.3). 1.7 요청은 그대로 받는다. **호환 주의**: 설정 기본 `engine.elastic_method = direct`라 같은 모드 A 요청의 결과 수치(E·테이블·J·평가 수)가 1.7과 다르다 — 1.7 결과는 설정 `engine.elastic_method: femu` 또는 요청 `elastic.method: "femu"`([deploy.md §3.6](deploy.md)). 변경 이력 1.7 → 1.8 행.
 
 (1.4) 2차 압축: `test_type: compression`, 형상 `cylinder`·`frustum`·`auto`, `displacement_channel: strain`, 시험별 `friction`·`run_scalars`·`extensometer`·`region_weights`, μ 식별(`friction.mode=identify`)·공유(`share_with`), 모드 B 탄소성 해제, phase `friction_check`, 400 코드 추가(§7.4). MatNexus 참조 v1.352.0.
 
@@ -20,7 +22,7 @@ matobserver의 외부 계약. 소비자는 MatNexus(서비스 토큰)와 관리�
 | 시각 | ISO 8601 UTC(`2026-11-08T03:12:00Z`) |
 | 필드 이름 | snake_case. 응답에 모르는 필드가 있으면 클라이언트는 무시해야 한다 |
 | 요청 필드 | 엄격: 정의되지 않은 필드는 400 `SCHEMA_INVALID` |
-| `schema_version` | 요청 본문(JSON)에 필수, 모든 응답 본문에 포함. 형식 `"MAJOR.MINOR"` (현재 `"1.7"`; `"1.0"`–`"1.6"` 요청도 수용. 요청 버전으로 필드 해석을 바꾸지 않는다 — 1.1–1.6과 같은 방식) |
+| `schema_version` | 요청 본문(JSON)에 필수, 모든 응답 본문에 포함. 형식 `"MAJOR.MINOR"` (현재 `"1.8"`; `"1.0"`–`"1.7"` 요청도 수용. 요청 버전으로 필드 해석을 바꾸지 않는다 — 1.1–1.6과 같은 방식) |
 | 페이지 | 목록은 `limit`(기본 `api.page_default_limit`=50, 최대 `api.page_max_limit`=500), `offset`(0부터). 응답 `{items, total, limit, offset}` (MatNexus `Page` 형과 같은 모양) |
 | 경로 비노출 | 어떤 응답에도 서버 파일 경로를 넣지 않는다. 파일은 `file_id`(입력)·`artifact_id`(출력)로만 다룬다 |
 
@@ -116,6 +118,7 @@ multipart 필드:
 | `budget` | `BudgetInput` | 아니오 | — | 해석 예산 |
 | `seed` | int ≥0 | 아니오 | — | 난수 시드. 생략 시 `engine.default_seed`. 재현성 근거 |
 | `explicit_check` | `ExplicitCheckInput` | 아니오 | — | 식별 후 explicit 재현 검사(1차 옵션, §4.6.1). 생략 시 설정 `verify.explicit_check.enabled`(기본 false) |
+| `elastic` | `ElasticRequest` | 아니오 | — | (1.8) 탄성 E를 정하는 방법·창·출처(§4.6.2). 생략 시 설정 기본(`engine.elastic_method` = `direct`, 창은 시험 종류별 기본, 출처 `computed`) |
 
 `TestInput`:
 
@@ -218,7 +221,7 @@ multipart 필드:
 | 단면 모양·단면적·규격 | `GET /api/specimens/{id}/dimensions` → `SpecimenSizesOut.cross_section`, `area`, `standard` | `specimen_meta.cross_section`, `area_m2`, `standard` |
 | 곡선 출처 | `GET /api/test-runs/{id}` → `curve_origin` | `specimen_meta.curve_origin`(없으면 `measured`) |
 | 치수 출처 | **시험 종류별 기본**(decisions 2026-11-30): `testspec.bending.dimension_source` = `specimen`(1.3 동작 — `fields[].measured ?? nominal`, 해시·결과 보존), `testspec.compression.dimension_source` = `run_effective`(`GET /api/test-runs/{id}/instrument-dimensions` → `items[].run_m`·`source` = MatNexus 실효 치수: ① 그 시험 파일이 잰 값 ② 시편 실측 ③ 규격 공칭 ④ 재료 두께). 압축에서 `source = material`(④)인 치수는 **넣지 않는다**(누락 → TestSpec `SPECIMEN_DIMENSION_MISSING`, 요청 `geometry`로 보충 가능) | `specimen_dimensions`, `specimen_meta.dimension_sources`(`{key: source}`) → 결과 `metadata.tests[].dimension_sources` |
-| 곡선 | `/curve`(1.3 그대로). v1.352의 `curve` 쿼리(곡선 키)는 쓰지 않는다(첫 곡선 = 압축·굽힘 파일의 단일 표). (1.7) `/curve`는 LTTB 축약이다(MatNexus 응답 `row_count` = 축약 전 원본 행 수): `row_count` ≤ `matnexus.curve_max_points`이면 무손실로 보고 `curve_source = original`, 넘으면 `downsampled`. 축약 곡선을 역식별 입력으로 쓰게 되면(`source_fetch = off`, 또는 `auto`에서 원본 대체 실패) 경고 `CURVE_DOWNSAMPLED_INPUT` | `specimen_meta.curve_source`, (1.7) `specimen_meta.curve_fetch = "curve"` |
+| 곡선 | `/curve`(1.3 그대로). v1.352의 `curve` 쿼리(곡선 키)는 쓰지 않는다(첫 곡선 = 압축·굽힘 파일의 단일 표). (1.7) `/curve`는 LTTB 축약이다(MatNexus 응답 `row_count` = 축약 전 원본 행 수): `row_count` ≤ `matnexus.curve_max_points`이면 무손실로 보고 `curve_source = original`, 넘으면 `downsampled`. `row_count`가 없는 응답(구버전 MatNexus 등 — 채널 쌍 응답 어디에도 정수 `row_count`가 없음)은 채널 쌍 응답 점 수의 최대가 `curve_max_points` 이상이면 `downsampled`(상한까지 찬 응답은 축약됐을 수 있으므로 보수적으로 — 1.7 구현 규칙, 1.8에서 계약에 명시). 여러 채널 쌍이면 정수 `row_count`가 있는 첫 쌍의 값을 쓴다. 축약 곡선을 역식별 입력으로 쓰게 되면(`source_fetch = off`, 또는 `auto`에서 원본 대체 실패) 경고 `CURVE_DOWNSAMPLED_INPUT` | `specimen_meta.curve_source`, (1.7) `specimen_meta.curve_fetch = "curve"` |
 | (1.7) 원본 해상도 | `/source`(원본 파일) — §4.5.2. `/curve`가 축약일 때만 부른다 | `channels`(원본 행), `specimen_meta.curve_fetch = "source"`, 대체 시 `specimen_meta.source_fallback` |
 
 - `specimen_meta`는 `fetched_hash`에 넣지 않는다(1.3 bending 결과 해시 불변). 치수 값 자체는 `fetched_hash`(specimen_dimensions 포함)로 `input_hash`에 반영되고, 치수 출처 키(`testspec.*.dimension_source`)는 `testspec.*` 섹션이라 `config_hash`에도 들어간다. `kind: auto`가 `cross_section`으로 정한 형상은 해석된 요청(`request_hash`)에 들어간다.
@@ -278,6 +281,45 @@ multipart 필드:
 
 **기존 조회와의 관계**: `/curve` 호출과 채널 쌍 규칙·치수 조회(§4.5.1)·`fetched_hash` 식은 그대로다. `/source`는 `/curve`가 축약일 때만 더해지는 호출이며, `/curve` 결과는 원본 열 대응의 기준으로도 쓰인다. 원본으로 받은 run은 채널이 원본 행 그대로라 1.6의 「쌍마다 다른 LTTB 표본 때문에 버린 채널」(`_dropped_channels`)이 생기지 않는다.
 
+#### 4.5.3 (1.8) MatNexus 채택 탄성률·선언 물성 조회
+
+사용자 결정(2026-12-02 D5): MatNexus가 처리 레시피로 낸 탄성률은 run마다 자동으로 생기지 않는다 — 사람이 처리를 돌려 결과를 저장·**채택**해야 생긴다. 채택된 값은 run의 시험 종류에 맞는 **모듈러스 종류**(굽힘 run → `flexural`, 압축 run → `compressive`)로 결과에 기록하고 다른 출처의 값과 나란히 둘 뿐 비교·경고하지 않는다(사용자 결정 F2, [testspec.md §8.9.12](testspec.md)). 요청 `elastic.source = matnexus_adopted`(§4.6.2)일 때만 아래 조건을 만족하면 **같은 종류**의 E 출처로 쓴다. MatNexus는 수정하지 않는다.
+
+**MatNexus 공개 API**(v1.352.0, 읽기 전용, `/api` 아래, 같은 `matnexus.base_url`·`matnexus.token` — 처리 결과·입력 조회도 run 열람 검사만 하므로 새 권한 불필요):
+
+| 엔드포인트 | 쓰는 응답 필드 | 용도 |
+| --- | --- | --- |
+| `GET /api/test-runs/{id}` (`TestRunDetailOut`, 1.4부터 조회) | `adopted_result_id`(채택한 처리 결과 id, 없으면 null), `curves[0].channels` | 채택 여부. null이면 아래 결과 조회를 하지 않는다 |
+| `GET /api/processing/results?test_run_id={id}` (`ProcessingResultOut[]`) | 원소마다 `id`, `is_adopted`, `stale`(원본 파일 교체·시편 치수 변경 뒤의 낡은 결과), `recipe_key`, `recipe_revision`, `steps[]`(그때 돌린 단계 그대로 — 원소 `{plugin, options}`), `scalars[]`(`{key, value, si_unit, dimension, source}`), `warnings[]`, `failures[]`, `created_at` | `is_adopted = true`인 원소(= `adopted_result_id`)의 탄성률 |
+| `GET /api/processing/inputs?test_run_id={id}` (`ProcessingScalarOut[]`) | `key`, `value`, `si_unit`, `source`. 재료 선언 물성은 `source = declared`, 키 `declared_poisson_ratio`·`declared_youngs_modulus`(MatNexus가 run의 시험 온도에 가장 가까운 선언 점을 고른 값). MatNexus는 ν를 재료 기본 칸에 두고 선언 물성 줄에서 빼므로 `declared_poisson_ratio`는 **대부분 없다** | ν 출처 둘째 순위·기록(testspec.md §8.9.4 — 1.8에서는 카드 ν가 사실상 유일 출처) |
+
+탄성률 추출(채택 결과 원소에서):
+
+| 시험 | `scalars[].key` | 방법 | 압축 변형 원천 |
+| --- | --- | --- | --- |
+| 굽힘(`flexural`) | `flexural_modulus`[Pa], 구간 `flexural_modulus_from`·`flexural_modulus_to`[1], 점 수 `flexural_modulus_points`, `flexural_modulus_r2` | `steps[]` 중 `plugin = "flexural.modulus"`의 `options.method`(없으면 MatNexus 기본 `chord`) | — |
+| 압축(`compression`) | `compressive_modulus`[Pa], `compressive_modulus_from`·`_to`·`_points`·`_r2` | `plugin = "compression.modulus"`의 `options.method`(없으면 MatNexus 기본 `secant`) | `plugin = "compression.engineering"`의 `options.source`(`strain` \| `displacement` \| `auto`, 없으면 `auto` — `auto`는 run 채널에 `strain`이 있으면 `strain`) |
+
+- 탄성률 키가 없으면(그 단계 실패·부분 결과) 그 run은 값 없음(`status: no_modulus`).
+- **조회 시점·실패**: E3 동기 검증 ⑤(§4.7, run 조회와 같은 단계)에서 모드 A 잡의 MatNexus run마다, `matnexus.elastic_reference_fetch = true`(기본)일 때 한다(방법이 `femu`여도 기록용으로 조회). 조회 실패(연결·시간 초과·4xx·5xx)는 잡을 막지 않는다 — 그 run `status: failed`, 경고 없음. 단 `elastic.source = matnexus_adopted`이면 전송 실패(연결·시간 초과·5xx)는 502 `UPSTREAM_UNAVAILABLE`, 아래 조건 위반은 400 `ELASTIC_SOURCE_UNAVAILABLE`. 호출은 run당 최대 2회 더해진다(`adopted_result_id`가 null이면 0회, 처리 입력 조회 1회).
+- **전달·기록**: Backend가 `RunRecord.specimen_meta["matnexus_elastic"] = {status, declared_status, result_id, kind, value, method, strain_from, strain_to, points, r2, stale, recipe_key, recipe_revision, warnings_count, strain_source, declared_poisson_ratio, declared_youngs_modulus}`(값 SI, 없는 값 null)를 싣는다. `status`(처리 결과 조회 기준) ∈ `ok` \| `none`(채택 없음) \| `no_modulus` \| `failed` \| `disabled`. 선언 물성(처리 입력 조회)은 따로 `declared_status` ∈ `ok` \| `none`(선언 값 없음 — ν는 대부분 이 값) \| `failed` \| `disabled` — 처리 결과는 받고 입력 조회만 실패하면 `status: ok`·`declared_status: failed`·`declared_*` null(탄성률 값은 그대로 쓴다), 그 반대도 서로 독립. `fetched_hash` 밖이다 — 대조값은 결과 수치를 바꾸지 않는다. 엔진이 결과 `metadata.elastic.moduli.<kind>.matnexus_adopted`(result.md §4.14)로 옮긴다(`kind`는 run 시험 종류의 모듈러스 종류).
+
+**출처 조건**(판정 순서: ⑧을 MatNexus 조회 **전에** 먼저 판정하고 위반이면 조회하지 않고 400 — `femu`·적용 밖·`fixed_value` 충돌이면 ⑤의 MatNexus 조회(전송 실패 502 포함)를 하지 않는다. 그다음 run마다 ①–⑦을 번호 순으로 보고 **첫 위반**을 그 run의 사유로 낸다. `elastic.source = matnexus_adopted` — 모듈러스 종류 k마다, 그 종류의 결합 대상 U_k(testspec.md §8.9.9)의 **모든 run**이 만족해야 한다. 값은 같은 종류 run의 값만 쓴다 — 굽힘 E에 압축 run 값을 쓰거나 그 반대는 없다):
+
+| # | 조건 | 위반 `reason` |
+| --- | --- | --- |
+| ① | MatNexus run(`inline_runs` 아님) | `inline_run` |
+| ② | 채택 결과가 있음 | `not_adopted` |
+| ③ | `stale = false` | `stale` |
+| ④ | 방법 ∈ {`regression`, `tangent`, `stress_window`} — `secant`(원점 할선, 고무·폼 관례 — G2 폴리머에서 −71%)와 `chord`(두 변형률 점을 잇는 현)는 제외. `chord`를 빼는 근거는 ⑤다: MatNexus는 현 결과의 점 수(`*_modulus_points`)를 항상 2로 기록하므로 현은 ⑤(점 ≥ 5)를 만족할 수 없다(두 점 보간이라 잡음에도 민감 — G2 굽힘 기본 현 6.1/12.3%, 측정). ④에 명시해 사유가 `method`로 일정하게 나오게 한다. MatNexus 굽힘 기본 방법이 `chord`이므로 굽힘 채택 값은 레시피에서 방법을 바꾼 경우에만 출처가 될 수 있다 | `method` |
+| ⑤ | 점 수 ≥ 5(MatNexus 기울기 모듈 최소 점과 같음) | `too_few_points` |
+| ⑥ | 압축은 변형 원천이 압축계(`strain`) — MatNexus 압축 처리는 크로스헤드 변위에서 장비 컴플라이언스를 빼지 않는다 | `crosshead_strain` |
+| ⑦ | 탄성률 값이 양의 유한값 | `no_modulus` |
+| ⑧ | 방법이 `direct`(요청 또는 설정 — `femu`면 E를 모든 시험이 공유해 FE로 구하므로 종류별 외부 E와 정의가 맞지 않는다)이고 직접 산정 가능 잡(모드 A, testspec.md §8.9.1 (a)–(d))이며 요청 `params.E.fixed_value`가 없음 | `method_femu` \| `not_applicable` \| `conflicts_fixed_value` |
+
+- 값: 종류 k의 E = U_k의 모든 run E_mx의 산술평균(run 수 가중). 결과 `metadata.elastic.moduli.<k>.used_source = matnexus_adopted`, 종류별 카드(result.md §2 `cards[]`), 표기 「겉보기 E(MatNexus 정의)」 — 압축 공칭 변환·마찰 미보정, 굽힘 전단 미보정(testspec.md §8.9.10).
+- 재현성: 해석된 요청(`request_hash`)에 `elastic.adopted = {run_id: {result_id, value}}`를 넣는다 — 채택 결과가 바뀌면 `input_hash`가 바뀐다.
+
 ### 4.6 `FrictionInput`, `BudgetInput`
 
 | 객체 | 필드 | 타입 | 단위 | 설명 |
@@ -307,6 +349,20 @@ multipart 필드:
 
 요청에서 `enabled=true`인데 레시피에 explicit 제어 파일이 없거나 레시피 검증에서 질량 스케일링(`WARN_MASS_SCALING`)이 기록됐으면 400 `EXPLICIT_CHECK_UNAVAILABLE`; elform이 시편 topology와 맞지 않으면 400 `EXPLICIT_CHECK_SECTION_INVALID`. 설정 기본값으로 켜진 경우에는 같은 조건에서 검사를 건너뛰고 경고 `EXPLICIT_CHECK_SKIPPED`.
 
+### 4.6.2 (1.8) `ElasticRequest` — 탄성 E를 정하는 방법
+
+탄성 직접 산정([testspec.md §8.9](testspec.md)). 모든 필드 선택이며 생략 = 설정 기본값. 해석된 값은 해석된 요청(`request_hash`)에 들어간다.
+
+| 필드 | 타입 | 기본 | 설명 |
+| --- | --- | --- | --- |
+| `method` | `"direct"` \| `"femu"` | 설정 `engine.elastic_method`(`direct`) | `direct` = 곡선에서 E를 직접 산정하고 plastic 단계부터 FE(testspec.md §8.9). `femu` = 1.7 단계(elastic 단계 FE 식별) 그대로. **명시한** `direct`가 적용 조건(모드 A·지원 형상·채널·솔버 운동학 선언·준정적, testspec.md §8.9.1)을 못 맞추면 400 `ELASTIC_METHOD_UNSUPPORTED`. 설정 기본값으로 온 `direct`는 거절하지 않고 `femu`로 돈다(결과 `metadata.elastic.not_applicable`) |
+| `window` | `"max_slope_band"` \| `"prop_limit"` \| `"iso_chord"` \| `"stress_band"` \| `"user"` | 시험 종류별 설정(`testspec.compression.elastic_window` = `max_slope_band`, `testspec.bending.elastic_window` = `prop_limit`) | 창 규칙(testspec.md §8.9.6). 주면 잡의 모든 시험에 쓴다. `femu`면 무시(대조 직접 산정에만 쓰임) |
+| `user_window` | `{strain: [lo, hi]}` \| `{stress: [lo, hi]}` \| `{displacement: [lo, hi]}` | — | `window = "user"`일 때 필수, 그 밖에는 금지. 키 하나만. 단위 1 · Pa · m(원점 이동 뒤 x'). 0 ≤ lo < hi |
+| `source` | `"computed"` \| `"matnexus_adopted"` | `computed` | E의 출처. `computed` = 직접 산정(또는 `femu` FE). `matnexus_adopted` = 모듈러스 종류마다 같은 종류의 MatNexus 채택 탄성률을 외부 고정 E로 씀(§4.5.3 출처 조건, 위반 400 `ELASTIC_SOURCE_UNAVAILABLE`). 요청 `params.E.fixed_value`가 있으면 그것이 최우선이고 `matnexus_adopted`와 함께 주면 400 `ELASTIC_SOURCE_UNAVAILABLE`(`conflicts_fixed_value`). 방법이 `femu`(요청 또는 설정)이면 `matnexus_adopted`는 400(`method_femu`) |
+
+- joint 켬·끔(testspec.md §8.9.11)은 설정 `engine.elastic_direct.joint`로만 정한다(요청 필드 없음 — G3-17 게이트로 기본값을 정하는 항목).
+- 시험별 창 지정(`tests[].elastic`)은 1.8에 없다(같은 창이 굽힘·압축에 모두 적용). 필요하면 MINOR로 추가.
+
 ### 4.7 E3 응답과 검증
 
 성공 201 `JobCreated`:
@@ -319,6 +375,8 @@ multipart 필드:
 잡 생성 전에 **동기 검증**한다(plan: 입력 검증 실패는 잡 생성 전 400). MatNexus 조회도 이 단계에서 수행하고 받은 데이터를 잡 입력 스냅샷으로 저장한다(재현성). MatNexus에 닿지 못하면 502 `UPSTREAM_UNAVAILABLE`. (1.7) ⑤에서 `/source` 원본 조회(§4.5.2)도 한다. 잡 생성 시점 경고에 `SOURCE_FETCH_FALLBACK`·`CURVE_DOWNSAMPLED_INPUT`(조회 경로)과 `BUDGET_BELOW_RECOMMENDED`(엔진 preflight, [testspec.md §8.2](testspec.md))가 더해진다 — 같은 경고는 결과 `warnings`에도 실린다.
 
 검증 순서: ① 스키마 ② 레지스트리 이름 ③ 레시피 상태·시험 종류 ④ 슬롯 대응 ⑤ 시험 데이터 조회·매핑(TestSpec) ⑥ 곡선 품질 ⑦ 형상(STP 임포트 포함) ⑧ 파라미터 범위 ⑨ 조합 호환(재료–솔버–시험) ⑩ 식별성 사전 점검. 오류는 한꺼번에 모아 `details[]`로 반환한다(⑤ 실패 시 ⑥ 이후는 건너뜀).
+
+(1.8) 탄성 직접 산정 검증 위치: `elastic.window`·`user_window` 모양은 ①(`ELASTIC_WINDOW_INVALID`), MatNexus 채택 탄성률·선언 물성 조회(§4.5.3)는 ⑤, `elastic.source = matnexus_adopted` 출처 조건은 ⑤ 직후, 명시한 `elastic.method = direct`의 적용 조건(모드 A·형상·채널·솔버 운동학 선언·준정적)은 ⑨(`ELASTIC_METHOD_UNSUPPORTED`). 직접 산정 자체(창·회귀·품질)는 잡 실행 중 엔진이 하므로 E3에서 실패하지 않는다(실패 처리는 testspec.md §8.9.8).
 
 ### 4.8 E4 `GET /v1/calibrations`
 
@@ -362,12 +420,12 @@ multipart 필드:
 | --- | --- | --- |
 | `iter` | int | 완료된 해석 평가 수(전 단계 누적, plan의 `iter`) |
 | `best_J` | number \| null | 현재 단계까지 최소 목적함수([testspec.md §8](testspec.md)) |
-| `progress.stage` | `"preprocess"` \| `"elastic"` \| (1.4) `"friction_check"` \| `"plastic"` \| `"joint"`(1.2) \| `"diagnostics"` \| `"finalize"` \| `"explicit_check"` | |
+| `progress.stage` | `"preprocess"` \| `"elastic"` \| (1.8) `"elastic_direct"`(탄성 직접 산정, FE 평가 없음) \| (1.4) `"friction_check"` \| `"plastic"` \| `"joint"`(1.2) \| `"diagnostics"` \| `"finalize"` \| `"explicit_check"` | |
 | `error` | `{code, message}` \| null | `failed`일 때만. 코드는 §7.3 |
 
 ### 4.10 E6 `GET /v1/calibrations/{job_id}/result`
 
-`succeeded`일 때만 200 `Result`([result.md](result.md) 전체 스키마). 그 외 상태는 409 `JOB_NOT_SUCCEEDED`(`details[0].status`에 현재 상태).
+`succeeded`일 때만 200 `Result`([result.md](result.md) 전체 스키마). (1.8) 결과 카드는 슬롯마다 `cards[]`(모듈러스 종류별 — direct 모드 다중 종류 잡이면 여러 개, 그 밖 1개)이고, 1.7 필드 `slots[].card_blocks`는 **주 카드**(요청 첫 시험 종류)다 — 1.7 클라이언트는 그대로 읽는다(result.md §2). 그 외 상태는 409 `JOB_NOT_SUCCEEDED`(`details[0].status`에 현재 상태).
 
 ### 4.11 E7 `GET /v1/calibrations/{job_id}/history` — `HistoryItem`
 
@@ -376,7 +434,7 @@ multipart 필드:
 | 필드 | 타입 | 단위 | 설명 |
 | --- | --- | --- | --- |
 | `eval_index` | int | — | 0부터, 잡 내 고유 |
-| `stage` | `"elastic"` \| (1.4) `"friction_check"`(예산 포함, [testspec.md §8.4](testspec.md)) \| `"plastic"` \| `"joint"`(1.2, 예산 포함) \| `"diagnostics"` \| `"roundtrip"` \| `"explicit_check"` | — | explicit_check 평가는 예산 밖 |
+| `stage` | `"elastic"` \| (1.8) `"elastic_direct"`(탄성 전용 direct 잡의 최적점 기록 평가 1건만, 예산 밖 — [testspec.md §8.9.2](testspec.md)) \| (1.4) `"friction_check"`(예산 포함, [testspec.md §8.4](testspec.md)) \| `"plastic"` \| `"joint"`(1.2, 예산 포함) \| `"diagnostics"` \| `"roundtrip"` \| `"explicit_check"` | — | explicit_check 평가는 예산 밖 |
 | `theta` | object `{"{slot}.{param}" \| "_test.{test_key}.{param}": number}` | SI | 이 평가의 전체 θ(고정값 제외). 재료·비재료 이름 공간은 [plugins.md §3](plugins.md) R1·R9 |
 | `J` | number \| null | 1 | 결합 목적함수. 실패 시 페널티 값 |
 | `J_components` | object | 1 | `{test_key: {response_key: {elastic, plastic, shortfall, scalar}}}`. (1.4) 스칼라 응답(`barrel_diameter`)은 `scalar`만 채운다 |
@@ -414,7 +472,7 @@ Backend 취소 처리 규칙(1.1): 엔진은 `CancelToken`을 확인하면 예�
 | `failed` | 예 | §7.3 실행 오류. 해석 개별 실패는 페널티로 처리하고 잡을 실패시키지 않는다 |
 | `cancelled` | 예 | 취소 완료 |
 
-- `phase`(running 하위 표시, 상태 아님): `preprocess` → `elastic` → (1.4) `friction_check`(μ 식별 시험이 있을 때) → `plastic`(탄성 전용 잡은 생략) → `joint`(1.2, 공동 재정밀화, testspec.md §8.2) → `diagnostics` → `finalize`(결과 테이블 확정·왕복 검사) → `explicit_check`(옵션, 왕복 검사 이후) → 결과 저장. 상태 enum은 plan 그대로 5개로 고정하고 세부는 `phase`로만 늘린다.
+- `phase`(running 하위 표시, 상태 아님): `preprocess` → `elastic`((1.8) direct 모드는 `elastic_direct` — FE 평가 없이 곡선에서 E 산정, [testspec.md §8.9](testspec.md)) → (1.4) `friction_check`(μ 식별 시험이 있을 때) → `plastic`(탄성 전용 잡은 생략) → `joint`(1.2, 공동 재정밀화, testspec.md §8.2) → `diagnostics` → `finalize`(결과 테이블 확정·왕복 검사) → `explicit_check`(옵션, 왕복 검사 이후) → 결과 저장. 상태 enum은 plan 그대로 5개로 고정하고 세부는 `phase`로만 늘린다.
 - 워커 재시작 시 `running`으로 남은 잡은 `failed`(`WORKER_LOST`)로 바꾼다. 재개(restore)는 1차 범위 밖이며 최적화기 `state()/restore()` 계약으로 확장 지점만 둔다.
 
 ## 6. artifact 규칙
@@ -473,6 +531,7 @@ Backend 취소 처리 규칙(1.1): 엔진은 `CancelToken`을 확인하면 예�
 | `BUDGET_EXHAUSTED_NO_VALID` | 예산 소진까지 유효 평가 0건 |
 | `WALL_TIME_EXCEEDED_NO_VALID` | 시간 초과까지 유효 평가 0건 (유효 평가가 있으면 그 최적점으로 `succeeded` + 경고) |
 | `CONSECUTIVE_RUNS_FAILED` | (1.7) 곡선 없는 평가가 연속 `engine.abort_consecutive_failures`(5)회([testspec.md §8.8](testspec.md)). 라이선스·배치 환경 장애로 예산 전체를 시간 초과로 태우는 것을 막는다. history는 보존. `error.message`의 케이스별 종료 상태·문구는 history `run_detail`과 같은 가림 규칙(절대 경로를 `<path>`로 가리고 문구 240자, §4.11)을 거친다 |
+| `ELASTIC_DIRECT_FAILED` | (1.8) 탄성 직접 산정이 잡 단위로 실패했고(결합 대상 시험 없음·E 범위 밖, [testspec.md §8.9.8](testspec.md)) 설정 `engine.elastic_direct.on_failure = error`. 기본 `femu`면 실패하지 않고 1.7 단계로 돈다(경고 `ELASTIC_DIRECT_FALLBACK`) |
 | `WORKER_LOST` | 워커 비정상 종료 |
 | `INTERNAL_ERROR` | 기타 |
 
@@ -527,6 +586,9 @@ Backend 취소 처리 규칙(1.1): 엔진은 `CancelToken`을 확인하면 예�
 | | `FRICTION_IDENTIFY_UNSUPPORTED` | μ를 내지 않는 시험(굽힘)에 `friction.mode=identify` |
 | | `COMPLIANCE_IDENTIFY_UNSUPPORTED` | (1.4) `tests[].compliance.mode=identify`인데 압축이 아님·크로스헤드가 아님·identify 슬롯 E가 고정되지 않음 |
 | | `FRICTION_SHARE_INVALID` | (1.4) `share_with` 대상 없음·압축 아님·자기 참조·사슬·대상이 fixed, `share_with`와 `mode`·값 동시 사용, 최상위 `friction`에 `share_with` |
+| (1.8) 탄성 직접 산정 | `ELASTIC_METHOD_UNSUPPORTED` | 요청이 `elastic.method = "direct"`를 명시했는데 적용 조건([testspec.md §8.9.1](testspec.md) (a)–(d))을 못 맞춤. context `{reason, test_key}` — `reason` ∈ `mode_b` \| `geometry` \| `channel` \| `test_type` \| `dynamic` \| `kinematics_undeclared`(`test_key`는 시험 사유일 때만, 아니면 null) |
+| | `ELASTIC_WINDOW_INVALID` | `elastic.window = "user"`인데 `user_window` 없음, `window ≠ "user"`인데 `user_window` 있음, `user_window` 키가 0개·2개 이상, lo ≥ hi·음수·비유한. context `{reason}` — `missing_user_window` \| `unexpected_user_window` \| `axis` \| `range` |
+| | `ELASTIC_SOURCE_UNAVAILABLE` | `elastic.source = "matnexus_adopted"`인데 출처 조건(§4.5.3 ①–⑧) 위반. ①–⑦은 run마다 1건(`details[].run_id`), ⑧은 잡 단위 1건(run_id 없음). context `{reason, result_id, method, points, strain_source}`(해당 없는 키는 null) |
 | 예산 | `BUDGET_EXCEEDS_LIMIT` | |
 | explicit 검사 | `EXPLICIT_CHECK_UNAVAILABLE`, `EXPLICIT_CHECK_SECTION_INVALID` | §4.6.1 |
 | 식별성 | `IDENTIFIABILITY_UNDERDETERMINED` | 사전 점검 실패(`identifiability.precheck_mode=reject`일 때). [testspec.md §9](testspec.md) |
@@ -586,6 +648,7 @@ verifying ──(검증 PASS)──→ active ──(retire)──→ retired
 - 서버는 `schema_version` MINOR ≤ 자신의 MINOR인 요청을 받는다. 결과는 생성 당시 `schema_version`으로 저장·반환한다(이전 결과를 재작성하지 않음).
 - 2차·n차 추가는 이 표의 MINOR 범위로만 한다(결정 2026-10-24).
 - (1.7) 기본값이 1.6과 다른 선택 필드(예: `source_fetch` 기본 `auto`), 새 거절(예: `CURVE_TOO_MANY_POINTS`), 같은 요청의 잡 결과 변경(수치·성공/실패)은 사용자 결정과 변경 이력의 「호환 주의」를 함께 두는 조건으로 MINOR에서 한다.
+- (1.8) 같은 규칙으로: 설정 기본 `engine.elastic_method = direct`(사용자 결정 D2)가 모드 A 잡의 결과 수치·평가 수를 바꾸고, direct 모드 결과에는 `termination.per_stage.elastic`·`residuals.J_stage.elastic` 키가 없고 `per_stage.elastic_direct`가 있다(result.md §4.3·§4.8 — 키는 단계가 돈 경우에만 있는 1.4 `friction_check` 규칙과 같음). 결과 `termination.final_stage`·`reason` 등 고정 enum에는 값을 더하지 않는다(탄성 전용 direct 잡의 `final_stage`는 `elastic`). direct 모드에서는 요청 `params.E.initial`이 쓰이지 않고, 모듈러스 종류가 둘 이상인 잡은 history `theta`·`uncertainty.statistics`의 E 키가 `"{slot}.E.{k}"`이며 `termination.e_by_stage[]`가 슬롯당 종류 수만큼 늘어난다(변경 이력 1.7 → 1.8 호환 주의 ⑤–⑦).
 
 ## 10. 가정·미결
 
@@ -606,6 +669,8 @@ verifying ──(검증 PASS)──→ active ──(retire)──→ retired
 | A-11 | (1.7) 시험 곡선 원천은 원본(사용자 결정 2026-12-01). 원본 입력 경로는 `inline_runs`(§4.5)와 MatNexus `/source` 직접 조회(§4.5.2, 사용자 결정 2026-12-02). G4 통과 기준은 matobserver API 직접 제출 + 결과 수동 반입(MatNexus 무수정) | 확정 |
 | A-12 | (1.7) 연속 실패 차단은 잡 `failed`로 끝낸다(사용자 결정 2026-12-02). 「중지 후 마무리」 엔드포인트와 차단 시 유효 최적점 마무리는 이후 버전(testspec.md T-20) | 확정(실패 종료) / 미결(마무리) |
 | A-13 | (1.7) `source_fetch` 기본값 `auto`(설정 `matnexus.source_fetch`): 1.6 요청 중 MatNexus 행 수 > 5000인 run은 원본으로 받아 결과가 달라진다. 1.6 입력을 유지하려면 `off`. `auto`는 원본 내용 실패와 `/source` 전송 실패(E1) 모두 `/curve`로 대체하고 경고를 남겨 잡을 막지 않는다 — `require`만 400/502 | 확정(2026-12-02 사용자 결정: 기본 `auto`, E1 전송 실패 대체) |
+| A-14 | (1.8) 탄성 직접 산정이 모드 A 기본(`engine.elastic_method = direct`), `femu` = 1.7 비트 동일, 모드 B·frustum·stp·신율계·고속은 `femu`(사용자 결정 2026-12-02 D1·D2). 요청은 선택 필드 `elastic`만 추가 | 확정 |
+| A-15 | (1.8) MatNexus 채택 탄성률은 모듈러스 종류·출처별 기록(비교·경고 없음, 사용자 결정 F2), 출처 선택은 같은 종류·조건부(§4.5.3, D5 — `chord`·`secant` 제외, `femu`와 함께 불가). 재료 선언 ν는 MatNexus 기본 칸에 있어 처리 입력의 `declared_poisson_ratio`가 대부분 없다 — ν는 카드 값. MatNexus가 run마다 E를 자동으로 내지 않으므로 대조값이 없는 run이 흔하다고 본다. 처리 결과·입력 조회는 공개 API만 쓰고 MatNexus는 수정하지 않는다 | 확정 |
 
 ## 변경 이력
 
@@ -628,3 +693,8 @@ verifying ──(검증 PASS)──→ active ──(retire)──→ retired
 | 1.6 → 1.7 | 2026-12-02 | (Verifier 검토·사용자 결정 반영) MatNexus `/source` 원본 직접 조회: 선택 요청 필드 `TestInput.source_fetch`(`auto`\|`require`\|`off`, 약식 포함), §4.5.2(공개 API 형태·인증·지원 형식·크기·조회 절차·대체 규칙), §4.5.1 `/curve` 축약 판정을 응답 `row_count` 기준으로, 400 `SOURCE_NOT_AVAILABLE`·`SOURCE_FORMAT_UNSUPPORTED`·`SOURCE_FORMAT_MISMATCH`·`SOURCE_TOO_LARGE`, 경고 `SOURCE_FETCH_FALLBACK`, §4.7 E3 경고, A-5 갱신·A-11 확정·A-12 확정(실패 종료)·A-13. **호환 주의 3건**: ① 채널당 20만 점을 넘는 inline run은 1.6에서 받았으나 1.7은 400 `CURVE_TOO_MANY_POINTS`. ② `source_fetch` 기본 `auto` — MatNexus 행 수가 `curve_max_points`를 넘는 run은 1.6(LTTB 5000점)과 달리 원본으로 받아 채널 값·`fetched_hash`·`input_hash`·결과 수치가 바뀐다(1.6 입력 유지: 설정 `matnexus.source_fetch: off` 또는 요청 `"off"`). 원본을 받는 run마다 E3 동기 응답이 최대 `matnexus.source_timeout_s`(120 s)만큼 늦어진다. ③ 설정 `engine.stages.joint.max_evaluations`를 적지 않은 설치는 null의 의미가 ceil(0.2·N)에서 max(ceil(0.2·N), 3·(d_j + 1))로 바뀐다(명시값은 1.6 그대로, testspec.md §8.2) |
 | 1.6 → 1.7 | 2026-12-02 | (2차 Verifier 검토·사용자 결정 E1 반영) **호환 주의 ④**: 연속 실패 차단(§7.3 `CONSECUTIVE_RUNS_FAILED`, 기본 `engine.abort_consecutive_failures` 5)으로 곡선 없는 평가가 5회 이어진 뒤 회복해 1.6에서 `succeeded`로 끝나던 잡이 1.7에서 `failed`로 끝날 수 있다(1.6 동작: 설정 `engine.abort_consecutive_failures: 0`, deploy.md §3.5 8번). **호환 주의 ⑤**(E1): `source_fetch = auto`에서 `/curve`는 받았는데 `/source` 전송만 실패(연결 오류·시간 초과·5xx)하면 1.7 초안의 502 대신 `/curve`로 대체하고 경고 `SOURCE_FETCH_FALLBACK`(`reason: UPSTREAM_UNAVAILABLE`)을 낸다 — `require`만 502(§4.5.2·§7.2). §4.5.2 표 읽기 규칙을 MatNexus 파서 동작에 맞춤(표 시작 = 연속 두 수치 줄, 칸 수가 같은 줄은 끝까지 표, 수로 읽히지 않는 칸은 결측, 단위 한 겹 괄호·`sec`, 인코딩 UTF-8 → CP949 → CP1252), 받는 중 바이트 상한, 필수 채널 정의(§4.5.2 6), 대조 허용치 = 절대 + 상대 결합, `candidates`·`source_filename`(basename) 정의, §7.1 `details[].context`, A-13 확정 |
 | 1.6 → 1.7 | 2026-12-02 | (3차 Verifier 검토 반영) 12-01 행 호환 주의(수치 변경) 목록에 §5.2 직선성 가드·§5.4 R 보정, 호환 주의 ②에 E3 응답 지연(run마다 최대 `source_timeout_s`), §9 1.7 MINOR 조건 한 줄, §7.3 가림 표기 `<path>`로 통일. §4.5.2: 단위 표를 MatNexus 환산 단위로 한정(`in`·`lbf`·`mN`·`m/m` 삭제)·대소문자 무시 범위, `nan`·`inf`·`1_000` 주, `source_sha256` null이면 대조 생략, `row_count` 실패 `candidates = []`, 전송 실패 context의 `http_status`는 `http_5xx`일 때만, 메시지에 base_url·응답 본문 금지 |
+| 1.7 → 1.8 | 2026-12-02 | §1 현재 `schema_version` 값 1.8("1.0"–"1.7" 요청도 수용). 탄성 직접 산정(사용자 결정 D1–D5, testspec.md §8.9): 선택 요청 필드 `elastic`(§4.2·§4.6.2 `ElasticRequest`: `method`·`window`·`user_window`·`source`), MatNexus 채택 탄성률·선언 물성 조회(§4.5.3 — `GET /api/processing/results`·`/api/processing/inputs`, 대조값 기본, 출처 조건 ①–⑧), §4.7 검증 위치, `progress.stage`·history `stage`·`phase` 값 `elastic_direct`(확장 가능 enum), 실행 오류 `ELASTIC_DIRECT_FAILED`(§7.3, `on_failure = error`일 때만), 400 `ELASTIC_METHOD_UNSUPPORTED`·`ELASTIC_WINDOW_INVALID`·`ELASTIC_SOURCE_UNAVAILABLE`(§7.4), §9 주, A-14·A-15. **호환 주의 3건**: ① 설정 기본 `engine.elastic_method = direct` — 같은 모드 A 요청의 결과 수치(E·테이블·J)와 평가 수가 1.7과 다르다(1.7 결과: 설정 `engine.elastic_method: femu` 또는 요청 `elastic.method: "femu"`, deploy.md §3.6). ② direct 모드 결과에는 `termination.per_stage.elastic`·`residuals.J_stage.elastic`이 없고 `per_stage.elastic_direct`·`metadata.elastic`이 있다(result.md). ③ 모드 A MatNexus run마다 E3 동기 검증에서 MatNexus 호출이 최대 2회 늘어난다(대조값 조회 — 끄려면 `matnexus.elastic_reference_fetch: false`, 조회 실패는 잡을 막지 않음) |
+| 1.7 → 1.8 | 2026-12-02 | (사용자 결정 F1–F3 반영) §4.5.3 MatNexus 채택 탄성률은 모듈러스 종류(굽힘 run → `flexural`, 압축 run → `compressive`)·출처별 기록만(3% 경고 삭제), 출처 조건은 종류마다·같은 종류 값만, §4.6.2 `source` 종류별, §4.10 E6 `slots[].cards[]`(종류별 카드)·`card_blocks` = 주 카드, A-15. **호환 주의 ④**: direct 모드에서 굽힘 + 압축처럼 모듈러스 종류가 둘 이상인 잡은 카드가 종류마다 나오고(`cards[]`, artifact `card_lsdyna`·`card_blocks_json`도 종류마다 — `modulus_kind`), 1.7 필드 `card_blocks`·`identified_params.E`는 요청 첫 시험 종류의 카드다 — 1.7에서 같은 요청의 단일 카드(공유 E)와 E 값이 다르다. 단일 종류 잡은 카드 1개(1.7과 같은 모양) |
+| 1.7 → 1.8 | 2026-12-03 | (Verifier 검토 반영) §4.5.3 출처 조건 ④에서 `chord` 제외(MatNexus 현은 점 수 2로 기록 — ⑤에도 걸림, 잡음 민감), ⑧ `method_femu`(`femu` + `matnexus_adopted` = 400), `declared_status`(처리 입력 조회 상태를 처리 결과와 분리), `declared_poisson_ratio` 대부분 없음(A-15), §4.6.2 `source`, §9 주. **호환 주의 ⑤**: direct 모드에서 요청 `params.E.initial`은 무시된다(결과 `identified_params.E.initial` = 직접 산정 E — testspec.md §8.9.10). **⑥** 모듈러스 종류가 둘 이상인 direct 잡은 history `theta`·결과 `uncertainty.statistics`의 E 키가 `"{slot}.E.{k}"`(예: `body.E.flexural`)이다(1.7은 `"{slot}.E"` 하나 — 단일 종류 잡은 그대로). **⑦** `termination.e_by_stage[]`가 슬롯당 모듈러스 종류 수만큼 원소를 가진다(원소에 `kind`) |
+| 1.7 → 1.8 | 2026-12-03 | (2차 Verifier 검토 반영) §4.5.3 출처 조건 판정 순서: ⑧을 조회 전에 판정(위반이면 외부 호출 없이 400 — `femu` + `matnexus_adopted`는 502보다 400이 먼저), ①–⑦은 번호 순 첫 위반이 사유, ④ `chord` 제외 근거를 ⑤(점 수 항상 2)로 정정 |
+| 1.7 → 1.8 | 2026-12-03 | (재기준) 1.7 확정본(main `dc5ba33` — 12-03 개정: `lsq` degraded 종료 시점 판정, n_e = max(`output_elastic_min_steps`, 4·`toe_fit_min_points`)·기본 20, joint 예약 참고 수치 정정, O-48 판정 결과)과 병합. 1.8 규칙·기본값 불변. §4.5.1 `/curve` 축약 판정: 응답에 `row_count`가 없으면 채널 쌍 응답 점 수의 최대 ≥ `matnexus.curve_max_points`이면 `downsampled`, 여러 쌍이면 정수 `row_count`가 있는 첫 쌍의 값(1.7 독립 Verifier 비차단 권고 ② — 1.7 구현 `matnexus/client.py` 규칙을 계약에 명시) |
