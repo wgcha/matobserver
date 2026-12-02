@@ -13,13 +13,19 @@ max(0, F₁ − k₀·|x₁ − x₀|)으로 판정한다(압축은 탄성 기�
 
 (1.6) `max_slope` 기울기는 엔진 `engine.alignment.max_slope_fit`(창 폭 w = min(max(frac·L_s, w_n), 0.25·L_s), 대역 0.7)을
 곡선 자신에 적용한다. 창 폭 상한에 걸리면 경고 코드 없이 check `detail`에 적는다.
+
+(1.7) 같은 엔진 함수가 testspec.md §5.2 「맞춤 구간 직선성 검사와 탐색 영역 축소」(ρ·축소, `max_slope_search_max_iter`)를
+그 곡선 자신에 적용한다(시험측 w가 없으므로 시험측 규칙 — 해석측 한정·R 보정 없음, 잡음 비 R은 해석 곡선에 쓰지 않는다).
+축소가 일어났거나(`search_reductions ≥ 1`) 끝까지 직선이 아니면(`nonlinear`) check `detail`에
+`search_reductions=<n>, rho=<ρ>`를 적는다(경고 코드 없음, 판정 기준 불변 — recipe.md §7.2). `max_slope_fit`은 엔진과 같은
+(k₀, b, x_fit_lo, x_fit_hi)에 `search_reductions`·`rho`·`nonlinear`를 더한 이름 붙은 튜플을 돌려준다(O-41 (h)).
 """
 
 from __future__ import annotations
 
 import dataclasses
 from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Mapping, NamedTuple, Sequence
 
 import numpy as np
 
@@ -97,19 +103,54 @@ def _max_slope_result(x: np.ndarray, y: np.ndarray, cfg: Config) -> Any:
     return r
 
 
-def max_slope_fit(x: np.ndarray, y: np.ndarray, cfg: Config) -> tuple[float, float, float, float] | None:
-    """testspec.md §5.2 `max_slope` ①–④ → (k₀, b, x_fit_lo, x_fit_hi). 맞춤 원본 점 < toe_fit_min_points 이면 None.
-    (1.6) 창 폭 w = min(max(frac·L_s, w_n), 0.25·L_s) — 엔진과 같은 함수."""
+class MaxSlopeCheck(NamedTuple):
+    """verify `max_slope_fit` 결과. 앞 네 칸은 1.4–1.6과 같은 (k₀, b, x_fit_lo, x_fit_hi) — 위치 접근 호환."""
+
+    k: float
+    b: float
+    x_fit_lo: float
+    x_fit_hi: float
+    search_reductions: int = 0  # (1.7) 탐색 영역 축소 횟수 (testspec.md §5.2)
+    rho: float | None = None  # (1.7) 최종 맞춤 직선성 지표 ρ (검사 끔·점 부족이면 None)
+    nonlinear: bool = False  # (1.7) 미해소 — 마지막 성공 맞춤
+
+
+def max_slope_fit(x: np.ndarray, y: np.ndarray, cfg: Config) -> MaxSlopeCheck | None:
+    """testspec.md §5.2 `max_slope` ①–④ → (k₀, b, x_fit_lo, x_fit_hi, search_reductions, rho, nonlinear).
+    맞춤 원본 점 < toe_fit_min_points 이면 None. (1.6) 창 폭 w = min(max(frac·L_s, w_n), 0.25·L_s), (1.7) 직선성 검사·탐색
+    영역 축소 — 엔진과 같은 함수(O-41 (h): 엔진과 같은 k₀·x_fit_hi·축소 횟수)."""
     r = _max_slope_result(x, y, cfg)
-    return None if r is None else (float(r.k), float(r.b), float(r.x_fit_lo), float(r.x_fit_hi))
+    if r is None:
+        return None
+    return MaxSlopeCheck(float(r.k), float(r.b), float(r.x_fit_lo), float(r.x_fit_hi), int(r.search_reductions),
+                         None if r.rho is None else float(r.rho), bool(r.nonlinear))
 
 
 def max_slope_cap_note(x: np.ndarray, y: np.ndarray, cfg: Config) -> str | None:
     """(1.6) 창 폭 상한(w_n > 0.25·L_s)에 걸리면 check `detail`에 붙일 문구(경고 코드 없음, recipe.md §7.2)."""
-    r = _max_slope_result(x, y, cfg)
+    return _cap_note(_max_slope_result(x, y, cfg))
+
+
+def _cap_note(r: Any) -> str | None:
     if r is None or not r.capped:
         return None
     return f"max_slope window capped at 0.25*L_s (w = {r.w:.3e} m, w_n = {r.w_n:.3e} m)"
+
+
+def _search_note(r: Any) -> str | None:
+    """(1.7) 축소가 일어났거나 끝까지 직선이 아니면 `search_reductions`·`rho` 문구(recipe.md §7.2)."""
+    if r is None or not (int(r.search_reductions) >= 1 or bool(r.nonlinear)):
+        return None
+    rho = "n/a" if r.rho is None else f"{float(r.rho):.4g}"
+    head = "max_slope fit region not linear (unresolved)" if r.nonlinear else "max_slope search region reduced"
+    return f"{head} (search_reductions={int(r.search_reductions)}, rho={rho})"
+
+
+def max_slope_note(x: np.ndarray, y: np.ndarray, cfg: Config) -> str | None:
+    """check `detail`에 붙일 `max_slope` 문구: (1.6) 창 폭 상한 + (1.7) 탐색 영역 축소·미해소. 없으면 None."""
+    r = _max_slope_result(x, y, cfg)
+    notes = [n for n in (_cap_note(r), _search_note(r)) if n]
+    return "; ".join(notes) or None
 
 
 def fitted_slope(x: np.ndarray, y: np.ndarray, cfg: Config, method: str = "force_window") -> float | None:
@@ -214,7 +255,7 @@ def check_units(curve: CurveData | None, k_th: float | None, kind: str, cfg: Con
     else:
         lo, hi = 0.1, 10.0
     result = "pass" if lo <= ratio <= hi else "fail"
-    note = max_slope_cap_note(lx, ly, cfg) if method == "max_slope" else None
+    note = max_slope_note(lx, ly, cfg) if method == "max_slope" else None
     detail = f"k_sim/k_th in [{lo:g}, {hi:g}]" + (f"; {note}" if note else "")
     return _check(E.VERIFY_UNITS, result, detail, value=float(ratio), threshold=float(hi))
 
@@ -235,7 +276,7 @@ def check_penetration(curve: CurveData | None, penetration_m: float | None, cfg:
             if method == "max_slope":  # (1.4) 탄성 직선 예측 초과분만 초기 관통 하중으로 본다
                 lx, ly = loading_segment(curve.x, curve.y, float(cfg.get("alignment.unload_tol_rel")))
                 k0 = fitted_slope(lx, ly, cfg, method)
-                note = max_slope_cap_note(lx, ly, cfg)
+                note = max_slope_note(lx, ly, cfg)
                 if k0 is not None and k0 > 0:
                     f1 = max(0.0, f1 - k0 * abs(float(curve.x[1]) - float(curve.x[0])))
             ratio = f1 / fpk
@@ -263,7 +304,12 @@ def check_mesh_convergence(curves: Sequence[tuple[float, CurveData]], quantities
     if len(curves) < 2:
         return _check(E.VERIFY_MESH_CONVERGENCE, "skipped", "fewer than 2 mesh sizes")
     q = [curve_quantities(c, cfg, method) for _, c in curves]
-    notes = [n for n in ((max_slope_cap_note(v["_x"], v["_y"], cfg) if method == "max_slope" else None) for v in q) if n]
+    notes = []
+    if method == "max_slope":  # 창 폭 상한·(1.7) 탐색 영역 축소 문구 — 메시 크기 배율별
+        for (f, _), v in zip(curves, q):
+            n = max_slope_note(v["_x"], v["_y"], cfg)
+            if n:
+                notes.append(f"size factor {f:g}: {n}")
     if any(v["x_max"] is None for v in q):
         return _check(E.VERIFY_MESH_CONVERGENCE, "fail", "a mesh-size run has no loading curve")
     x_end = min(float(v["x_max"]) for v in q)  # type: ignore[arg-type]
@@ -286,7 +332,7 @@ def check_mesh_convergence(curves: Sequence[tuple[float, CurveData]], quantities
             worst = max(worst, rel)
             if rel > tol:
                 problems.append(f"{name}: {rel:.3g} between size factors {f0:g} and {f1:g}")
-    return _check(E.VERIFY_MESH_CONVERGENCE, "fail" if problems else "pass", "; ".join(problems + notes[:1]) or None,
+    return _check(E.VERIFY_MESH_CONVERGENCE, "fail" if problems else "pass", "; ".join(problems + notes) or None,
                   value=float(worst), threshold=tol)
 
 

@@ -43,6 +43,7 @@ class InlineRun(_Req):
     specimen_ref: StrictStr | None = None
     scalars: dict[StrictStr, Number] | None = None  # (1.4) run 스칼라 측정값(SI), 예: barrel_diameter
     specimen_meta: "SpecimenMeta | None" = None  # (1.4) MatNexus 어휘 시편·곡선 메타
+    curve_source: Literal["original", "downsampled"] | None = None  # (1.7) 곡선 표본 원천 표기(생략 = 모름), api.md §4.5
 
 
 class SpecimenMeta(_Req):
@@ -136,6 +137,7 @@ class TestInput(_Req):
     extensometer: Extensometer | None = None  # (1.4) 압축 strain 채널의 신율계
     compliance: ComplianceInput | None = None  # (1.4)
     region_weights: RegionWeights | None = None  # (1.4)
+    source_fetch: Literal["auto", "require", "off"] | None = None  # (1.7) MatNexus 원본 /source 조회(api.md §4.5.2), 생략 = 설정
 
     @field_validator("region_weights")
     @classmethod
@@ -147,7 +149,8 @@ class TestInput(_Req):
 
 #: 단일 시험 약식으로 최상위에 둘 수 있는 TestInput 필드 (test_key 제외: 약식은 자동 t1)
 SHORTHAND_FIELDS = ("test_type", "recipe", "geometry", "test_run_ids", "inline_runs", "displacement_channel",
-                    "recipe_params", "user_window", "weight", "run_scalars", "extensometer", "compliance", "region_weights")
+                    "recipe_params", "user_window", "weight", "run_scalars", "extensometer", "compliance", "region_weights",
+                    "source_fetch")
 
 
 # ---------------------------------------------------------------------- 요청: 재료

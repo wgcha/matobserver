@@ -1,4 +1,9 @@
-"""InlineRun(MatNexus 밖 시험 데이터, api.md §4.5) -> RunRecord 정규화."""
+"""InlineRun(MatNexus 밖 시험 데이터, api.md §4.5) -> RunRecord 정규화.
+
+(1.7) `curve_source`(`original`|`downsampled`|생략 = None)는 `specimen_meta.curve_source` 로만 옮긴다(`fetched_hash` 밖, 수치 규칙 무관).
+채널당 점 수 상한(`api.inline_max_points`, 400 `CURVE_TOO_MANY_POINTS`)은 검증 ⑤ 가 이 함수를 부르기 전에 판정한다 — 상한 이하 run 은
+점을 줄이지 않고 그대로 싣는다(testspec.md §5.5 「재표본은 엔진만」).
+"""
 
 from __future__ import annotations
 
@@ -69,6 +74,7 @@ def normalize_inline_run(run: Mapping[str, Any]) -> RunRecord:
         "standard": None,
         "curve_origin": in_meta.get("curve_origin") or "measured",
         "dimension_sources": {k: "request" for k in dims},
+        "curve_source": run.get("curve_source"),  # (1.7) inline 은 curve_fetch 키 없음
     }
     hash_body: dict[str, Any] = {"test_type_key": run["test_type_key"], "channels": channels, "specimen_dimensions": dims}
     if scalars:  # 스칼라가 없으면 1.3 해시와 같다

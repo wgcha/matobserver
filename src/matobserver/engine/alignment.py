@@ -6,6 +6,8 @@
 * `prepare_test(x, y, response, cfg, ...)` → `AlignedTest` (시험측 1–6단계, 잡 시작 시 1회)
 * `align_sim(test, sim, cfg)` → `AlignedPair` (해석측 1·3·6단계 + 8단계, 매 평가)
 * `output_intervals(...)` (7단계), `compliance_correct(...)` (1단계 c, 시험측에서만 1회)
+* (1.7) `output_dx(test, cfg)`·`elastic_min_steps(cfg)` (7단계 `region` 규칙), `noise_ratio`·`noise_divisor`·
+  `noise_sigma_block` (§5.4), `max_slope_fit`(§5.2 직선성 검사·축소 포함 — verify 레시피 검사가 같은 함수를 쓴다)
 
 (1.4) 3단계 토우 맞춤 방법 `toe_method`(§5.2: `force_window` = 1.3 규칙 비트 동일, `max_slope` = 가장 가파른 처음 직선 구간),
 4단계 상한 `x_cap`(압축 공칭 변형률 상한 → `COMPRESSION_STRAIN_LIMITED`, `cut_by`), run별 `x_final`(1단계 결과 마지막 점,
@@ -15,13 +17,19 @@
 `max_slope` 창 폭 w = min(max(frac·L_s, w_n), 0.25·L_s), w_n = (σ̂·√(12·Δx̄)/(τ·k_sec))^(2/3)(§5.2 「창 폭」), 상한이면 시험측만
 경고 `ALIGN_TOE_WINDOW_CAPPED`. 해석측은 시험측 절대 w를 그대로 쓴다.
 
+(1.7) §5.2 맞춤 구간 직선성 지표 ρ = k_b/k_a와 탐색 영역 축소(시험측·레시피 검사만, `max_slope_search_max_iter = 0`이면
+검사 끔 = 1.6 비트 동일, 경고 `ALIGN_TOE_SEARCH_REDUCED`·`ALIGN_TOE_FIT_NONLINEAR`), 시험측이 축소된 run의 해석측 탐색 한정
+(x ≤ x_srch + max(x₀,exp, 0)). §5.4 잡음 백색성 비 R = σ̂_d/σ̂_b(곡선 전체, 시험측)와 R > `noise_ratio_max`일 때 σ̂ ← σ̂_d/R
+(경고 `CURVE_NOISE_NOT_WHITE`). §5.3 출력 간격 `region` 규칙(`output_dx`·`elastic_min_steps`)과 스텝 수 상한
+(`output_intervals`의 `info`).
+
 수치는 SI. `cfg`는 `Config`(점 표기 `get`) 또는 점 표기 키 매핑. 없는 키는 testspec.md 기본값.
 """
 
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Mapping, Sequence
 
 import numpy as np
@@ -58,6 +66,16 @@ DEFAULTS: dict[str, Any] = {
     "alignment.max_slope_window_frac": 0.02,
     "alignment.max_slope_band": 0.7,  # (1.6) 1.4–1.5: 0.9
     "alignment.max_slope_slope_tol": 0.03,  # (1.6) τ
+    # (1.7) testspec.md §5.2 직선성 검사·탐색 영역 축소, §5.4 잡음 백색성 비, §5.3 출력 간격
+    "alignment.max_slope_knee_tol": 0.25,
+    "alignment.max_slope_search_shrink": 0.5,
+    "alignment.max_slope_search_max_iter": 8,
+    "alignment.noise_block_points": 8,
+    "alignment.noise_min_blocks": 32,
+    "alignment.noise_ratio_max": 1.5,
+    "alignment.output_rule": "region",
+    "alignment.output_elastic_min_steps": 20,  # (12-03 메인 결정) 1.7 초안 12
+    "alignment.output_max_steps": None,
     "objective.scalar_floor": 1e-12,
     "objective.scalar_baseline_floor_rel": 0.01,
     "objective.failed_run_J": 10.0,
@@ -198,6 +216,7 @@ class OriginAligned:
     x_fit_hi: float | None = None  # (1.4) max_slope 맞춤 구간 끝(원점 이동 후 좌표)
     window_w: float | None = None  # (1.6) max_slope 창 폭 w [m]
     window_capped: bool = False  # (1.6) w_n > 0.25·L_s (시험측만 경고)
+    ms_fit: "MaxSlopeFit | None" = None  # (1.7) max_slope 맞춤 전체 결과(탐색 영역·ρ·축소 횟수)
 
 
 def _fit_line(x: np.ndarray, y: np.ndarray, F_peak: float, i_peak: int, lo: float, hi: float) -> tuple[float, float, int]:
@@ -222,39 +241,120 @@ class MaxSlopeFit:
     w: float | None = None  # (1.6) 쓴 창 폭 [m]
     w_n: float | None = None  # (1.6) 잡음 연동 폭 (해석측·주어진 w면 None)
     capped: bool = False  # (1.6) w_n > 0.25·L_s → w = 0.25·L_s
+    # (1.7) §5.2 직선성 검사·탐색 영역 축소
+    x_search_hi: float | None = None  # 최종 탐색 영역 끝 x_end(입력 좌표 = 원점 이동 전). 축소 없으면 x_half(해석측 한정이면 한정 끝)
+    search_ratio: float | None = None  # 최종 L_s / 처음 L_s (1 = 축소 없음)
+    search_reductions: int = 0  # 축소 횟수
+    rho: float | None = None  # 최종 맞춤의 직선성 지표 ρ = k_b/k_a (검사 끔·해석측·점 부족이면 None)
+    nonlinear: bool = False  # 미해소(ALIGN_TOE_FIT_NONLINEAR) — 마지막 성공 맞춤을 돌려준다
 
 
 def noise_sigma(y: np.ndarray) -> float:
-    """MAD 잡음 추정 σ̂ = 1.4826·median(|Δy − median(Δy)|)/√2 (testspec.md §8.4 「잡음 기준」, §5.2 창 폭)."""
+    """MAD 잡음 추정 σ̂ = 1.4826·median(|Δy − median(Δy)|)/√2 (testspec.md §8.4 「잡음 기준」, §5.2 창 폭, §5.4 σ̂_d)."""
     dy = np.diff(np.asarray(y, dtype=float))
     if dy.size < 1:
         return 0.0
     return 1.4826 * float(np.median(np.abs(dy - np.median(dy)))) / math.sqrt(2.0)
 
 
-def max_slope_window(x: np.ndarray, y: np.ndarray, ih: int, F_peak: float, cfg: Any) -> tuple[float, float, bool]:
+def noise_sigma_block(y: np.ndarray, m: int) -> float:
+    """(1.7) testspec.md §5.4 블록 평균 추정 σ̂_b = √m·1.4826·median(|ΔȲ − median(ΔȲ)|)/√2. Ȳ = 앞에서부터 연속 m점씩 묶은
+    블록 평균(남는 끝 점은 버림). 블록 < 2개면 0."""
+    y = np.asarray(y, dtype=float)
+    m = int(m)
+    nb = len(y) // m if m >= 1 else 0
+    if nb < 2:
+        return 0.0
+    yb = y[: nb * m].reshape(nb, m).mean(axis=1)
+    d = np.diff(yb)
+    return math.sqrt(m) * 1.4826 * float(np.median(np.abs(d - np.median(d)))) / math.sqrt(2.0)
+
+
+def noise_ratio(y: np.ndarray, cfg: Any) -> float | None:
+    """(1.7) testspec.md §5.4 잡음 백색성 비 R = σ̂_d(Y_all)/σ̂_b(Y_all) (Y_all = 1단계 후 하중 구간 전체 원본 점의 하중).
+    블록 수 ⌊n/m⌋ < `noise_min_blocks`이거나 σ̂_d = 0 또는 σ̂_b = 0이면 None(보정·경고 없음)."""
+    y = np.asarray(y, dtype=float)
+    m = int(cget(cfg, "alignment.noise_block_points"))
+    if m < 1 or len(y) // m < int(cget(cfg, "alignment.noise_min_blocks")):
+        return None
+    sd = noise_sigma(y)
+    sb = noise_sigma_block(y, m)
+    if not (sd > 0 and sb > 0):
+        return None
+    return float(sd / sb)
+
+
+def noise_divisor(R: float | None, cfg: Any) -> float | None:
+    """(1.7) §5.4 판정: R > `noise_ratio_max`(비백색, 축약 의심)이면 σ̂ 보정 나눗수 R, 아니면 None(1.6과 같은 σ̂).
+    R < 1(평활·무잡음)은 판정하지 않는다(임계 ≥ 1이라 자동)."""
+    if R is None or not math.isfinite(R):
+        return None
+    return float(R) if R > float(cget(cfg, "alignment.noise_ratio_max")) else None
+
+
+def max_slope_window(x: np.ndarray, y: np.ndarray, ih: int, F_peak: float, cfg: Any, *, F_end: float | None = None,
+                     noise_div: float | None = None) -> tuple[float, float, bool]:
     """(1.6) testspec.md §5.2 「창 폭」: w = min(max(frac·L_s, w_n), 0.25·L_s), w_n = (σ̂·√(12·Δx̄)/(τ·k_sec))^(2/3),
-    k_sec = 0.5·F_peak/L_s. σ̂·Δx̄는 탐색 영역 [x_s, x_half]의 원본 점(인덱스 0..ih). 반환 (w, w_n, capped)."""
+    k_sec = 0.5·F_peak/L_s. σ̂·Δx̄는 탐색 영역 [x_s, x_half]의 원본 점(인덱스 0..ih). 반환 (w, w_n, capped).
+
+    (1.7) 탐색 영역 일반화: `ih` = 영역 끝 원본 점 인덱스, `F_end` = 끝 하중(없으면 0.5·F_peak = 1.6), k_sec = F_end/L_s.
+    `noise_div`(§5.4 R 보정)가 있으면 σ̂ ← σ̂_d/R."""
     x_s, x_half = float(x[0]), float(x[ih])
     L_s = x_half - x_s
     frac = float(cget(cfg, "alignment.max_slope_window_frac"))
     tau = float(cget(cfg, "alignment.max_slope_slope_tol"))
     sig = noise_sigma(y[: ih + 1]) if ih >= 2 else 0.0
+    if noise_div is not None:
+        sig = sig / float(noise_div)
     dx_bar = L_s / ih if ih >= 1 else 0.0
-    k_sec = 0.5 * F_peak / L_s
+    if F_end is None:
+        F_end = 0.5 * F_peak
+    k_sec = F_end / L_s
     w_n = (sig * math.sqrt(12.0 * dx_bar) / (tau * k_sec)) ** (2.0 / 3.0) if (sig > 0 and tau > 0 and k_sec > 0) else 0.0
     cap = 0.25 * L_s
     w = min(max(frac * L_s, w_n), cap)
     return float(w), float(w_n), bool(w_n > cap)
 
 
-def max_slope_fit(x: np.ndarray, y: np.ndarray, F_peak: float, cfg: Any, *, w_abs: float | None = None) -> MaxSlopeFit:
+def _fit_rho(x: np.ndarray, y: np.ndarray, fit: MaxSlopeFit, i_end: int) -> float | None:
+    """(1.7) §5.2 직선성 지표 ρ = k_b/k_a: 맞춤 구간 [x_fit_lo, x_fit_hi]의 원본 점(인덱스 ≤ i_end — 맞춤과 같은 점)을 중점
+    x_m에서 나눈 앞쪽(x ≤ x_m)·뒤쪽(x > x_m) 최소제곱 기울기의 비. 각 쪽 점 < 3개이거나 k_a ≤ 0이면 None(검사 생략)."""
+    if fit.x_fit_lo is None or fit.x_fit_hi is None or not math.isfinite(fit.k):
+        return None
+    idx = np.arange(len(x)) <= i_end
+    xm = 0.5 * (fit.x_fit_lo + fit.x_fit_hi)
+    a = (x >= fit.x_fit_lo) & (x <= xm) & idx
+    b = (x > xm) & (x <= fit.x_fit_hi) & idx
+    if int(np.sum(a)) < 3 or int(np.sum(b)) < 3:
+        return None
+    ka = float(np.polyfit(x[a], y[a], 1)[0])
+    kb = float(np.polyfit(x[b], y[b], 1)[0])
+    if not ka > 0:
+        return None
+    return float(kb / ka)
+
+
+def _fit_usable(fit: MaxSlopeFit, cfg: Any) -> bool:
+    """맞춤 성공(3단계 기준과 같음): 원본 점 ≥ `toe_fit_min_points`, 기울기 유한·양수."""
+    return fit.npts >= int(cget(cfg, "alignment.toe_fit_min_points")) and math.isfinite(fit.k) and fit.k > 0
+
+
+def max_slope_fit(x: np.ndarray, y: np.ndarray, F_peak: float, cfg: Any, *, w_abs: float | None = None,
+                  noise_div: float | None = None, x_limit: float | None = None) -> MaxSlopeFit:
     """testspec.md §5.2 `max_slope`: ① 0.5·F_peak 처음 도달점 x_half까지의 하중 구간 [x_s, x_half]를 presample 균일 x로
     재표본(L_s = x_half − x_s) ② 폭 w 이동 창 최소제곱 기울기(창 평균 하중 < contact_force_ratio·F_peak 제외)
     ③ argmax 창을 포함하고 k ≥ band·k_max인 연속 창 ④ (1.6 R4) 그 창들의 중심 합집합 [x_fit_lo, x_fit_hi](x_fit_lo는
     첫 창이 첫 유효 창이면 그 창 시작점) 안의 원본 점으로 y = k₀x + b.
 
-    (1.6) w: `w_abs`가 없으면(시험측·레시피 검사) 그 곡선의 잡음 연동 폭(`max_slope_window`), 있으면(해석측) 그 절대 폭."""
+    (1.6) w: `w_abs`가 없으면(시험측·레시피 검사) 그 곡선의 잡음 연동 폭(`max_slope_window`), 있으면(해석측) 그 절대 폭.
+
+    (1.7) 「맞춤 구간 직선성 검사와 탐색 영역 축소」 — `w_abs`가 없을 때(시험측·레시피 검사)만, `max_slope_search_max_iter`
+    ≥ 1이면: ρ < 1 − knee_tol이면 x_end ← min(x_fit_hi + w/2, x_s + η·L_s)(새 끝 = x ≤ x_end인 마지막 원본 점,
+    F_end = 그 점까지 원본 하중 최대)로 줄여 ①–④·창 폭을 다시 계산한다. 미해소(새 영역 원본 점 < `min_raw_points`,
+    새 영역 맞춤 실패, `max_iter`회 뒤에도 ρ < 1 − knee_tol)면 마지막 성공 맞춤 + `nonlinear`. `max_iter = 0`이면 ρ 계산도
+    하지 않는다(1.6 비트 동일). `noise_div`: §5.4 σ̂ 보정 나눗수(시험측 R, 레시피 검사는 None).
+    `x_limit`(해석측, 시험측 축소 run): 탐색 영역을 원 x ≤ x_limit인 점으로 한정(그 점 < 3개이거나 한정 끝이 x_half
+    뒤면 한정 안 함). 직선성 검사는 하지 않는다."""
     nan = MaxSlopeFit(math.nan, math.nan, 0)
     if F_peak <= 0 or len(x) < 3:
         return nan
@@ -262,15 +362,60 @@ def max_slope_fit(x: np.ndarray, y: np.ndarray, F_peak: float, cfg: Any, *, w_ab
     if reach.size == 0:
         return nan
     ih = int(reach[0])
+    i_end, F_end = ih, 0.5 * F_peak
+    if w_abs is not None and x_limit is not None:
+        i_lim = int(np.searchsorted(x, float(x_limit), side="right")) - 1
+        if 2 <= i_lim < ih:
+            i_end, F_end = i_lim, float(np.max(y[: i_lim + 1]))
+    fit = _max_slope_region(x, y, F_peak, cfg, i_end, F_end, w_abs=w_abs, noise_div=noise_div)
+    x_s = float(x[0])
+    L0 = float(x[ih]) - x_s
+    max_iter = int(cget(cfg, "alignment.max_slope_search_max_iter"))
+    if w_abs is not None or max_iter <= 0 or not (L0 > 0):
+        if not (L0 > 0) or ih < 1:
+            return fit
+        return replace(fit, x_search_hi=float(x[i_end]), search_ratio=(float(x[i_end]) - x_s) / L0)
+    knee = float(cget(cfg, "alignment.max_slope_knee_tol"))
+    eta = float(cget(cfg, "alignment.max_slope_search_shrink"))
+    min_raw = int(cget(cfg, "alignment.min_raw_points"))
+    rho = _fit_rho(x, y, fit, i_end)
+    red = 0
+    nonlinear = False
+    while rho is not None and rho < 1.0 - knee:
+        if red >= max_iter:
+            nonlinear = True
+            break
+        L_s = float(x[i_end]) - x_s
+        x_new = min(float(fit.x_fit_hi) + 0.5 * float(fit.w), x_s + eta * L_s)  # type: ignore[arg-type]
+        i_new = int(np.searchsorted(x, x_new, side="right")) - 1
+        if i_new + 1 < min_raw or i_new >= i_end or i_new < 1:
+            nonlinear = True
+            break
+        F_new = float(np.max(y[: i_new + 1]))
+        f2 = _max_slope_region(x, y, F_peak, cfg, i_new, F_new, w_abs=None, noise_div=noise_div)
+        if not _fit_usable(f2, cfg):
+            nonlinear = True
+            break
+        fit, i_end = f2, i_new
+        rho = _fit_rho(x, y, fit, i_end)
+        red += 1
+    return replace(fit, x_search_hi=float(x[i_end]), search_ratio=(float(x[i_end]) - x_s) / L0, search_reductions=red,
+                   rho=rho, nonlinear=nonlinear)
+
+
+def _max_slope_region(x: np.ndarray, y: np.ndarray, F_peak: float, cfg: Any, ih: int, F_end: float, *,
+                      w_abs: float | None, noise_div: float | None) -> MaxSlopeFit:
+    """§5.2 ①–④를 탐색 영역 [x_s, x[ih]](끝 하중 F_end)에서 1회. ih = 0.5·F_peak 도달점·F_end = 0.5·F_peak이면 1.6과 같은
+    연산(비트 동일). 창 유효 문턱(contact_force_ratio·F_peak)은 곡선 전체 F_peak."""
     x_start, x_half = float(x[0]), float(x[ih])
     span = x_half - x_start
     if not span > 0 or ih < 1:
-        return nan
+        return MaxSlopeFit(math.nan, math.nan, 0)
     n = max(10, int(cget(cfg, "alignment.filter.presample_points")))
     band = float(cget(cfg, "alignment.max_slope_band"))
     ratio = float(cget(cfg, "alignment.contact_force_ratio"))
     if w_abs is None:
-        w, w_n, capped = max_slope_window(x, y, ih, F_peak, cfg)
+        w, w_n, capped = max_slope_window(x, y, ih, F_peak, cfg, F_end=F_end, noise_div=noise_div)
     else:
         w, w_n, capped = float(w_abs), None, False
     u = np.linspace(0.0, span, n)
@@ -325,11 +470,14 @@ def _toe_method(cfg: Any, response: Any = None) -> str:
 
 
 def origin_align(x: np.ndarray, y: np.ndarray, cfg: Any, *, quasi_static: bool = True, strict: bool = True,
-                 toe_method: str = "force_window", w_abs: float | None = None) -> OriginAligned:
+                 toe_method: str = "force_window", w_abs: float | None = None, noise_div: float | None = None,
+                 x_limit: float | None = None) -> OriginAligned:
     """3단계. strict=False(해석측)면 맞춤 실패 시 접촉점 기준으로 대체하고 오류를 내지 않는다.
-    (1.6) `w_abs`: `max_slope` 해석측 창 폭(시험측 w)."""
+    (1.6) `w_abs`: `max_slope` 해석측 창 폭(시험측 w).
+    (1.7) `max_slope`만: `noise_div` = §5.4 σ̂ 보정 나눗수(시험측), `x_limit` = 해석측 탐색 한정(시험측 축소 run, §5.2)."""
     if toe_method == "max_slope":
-        return _origin_align_max_slope(x, y, cfg, quasi_static=quasi_static, strict=strict, w_abs=w_abs)
+        return _origin_align_max_slope(x, y, cfg, quasi_static=quasi_static, strict=strict, w_abs=w_abs,
+                                       noise_div=noise_div, x_limit=x_limit)
     x = np.asarray(x, dtype=float)
     y = np.asarray(y, dtype=float)
     issues: list[Issue] = []
@@ -367,7 +515,8 @@ def origin_align(x: np.ndarray, y: np.ndarray, cfg: Any, *, quasi_static: bool =
 
 
 def _origin_align_max_slope(x: np.ndarray, y: np.ndarray, cfg: Any, *, quasi_static: bool, strict: bool,
-                            w_abs: float | None = None) -> OriginAligned:
+                            w_abs: float | None = None, noise_div: float | None = None,
+                            x_limit: float | None = None) -> OriginAligned:
     x = np.asarray(x, dtype=float)
     y = np.asarray(y, dtype=float)
     issues: list[Issue] = []
@@ -384,7 +533,7 @@ def _origin_align_max_slope(x: np.ndarray, y: np.ndarray, cfg: Any, *, quasi_sta
             issues.append(_issue(E.CURVE_NO_CONTACT, "접촉 시작 판정 실패(하중이 0 이하)"))
         return OriginAligned(x, y, 0.0, None, max(Fp, 0.0), p, 0, tuple(issues))
     ic = int(above[0])
-    fit = max_slope_fit(x, y, Fp, cfg, w_abs=w_abs)
+    fit = max_slope_fit(x, y, Fp, cfg, w_abs=w_abs, noise_div=noise_div, x_limit=x_limit)
     k, b, npts, x_hi = fit.k, fit.b, fit.npts, fit.x_fit_hi
     min_pts = int(cget(cfg, "alignment.toe_fit_min_points"))
     fit_ok = npts >= min_pts and math.isfinite(k) and k > 0
@@ -402,7 +551,7 @@ def _origin_align_max_slope(x: np.ndarray, y: np.ndarray, cfg: Any, *, quasi_sta
     ip = int(np.argmax(ys))
     return OriginAligned(xs, ys, float(x0), (k if fit_ok else None), Fp, ip, npts, tuple(issues),
                          x_fit_hi=(float(x_hi - x0) if (x_hi is not None and fit_ok) else None),
-                         window_w=fit.w, window_capped=fit.capped)
+                         window_w=fit.w, window_capped=fit.capped, ms_fit=fit)
 
 
 # --------------------------------------------------------------------------------------
@@ -478,6 +627,15 @@ class AlignedTest:
     x_final: float | None = None  # (1.4) 1단계 결과 마지막 점 x (보정·정렬·원점 이동 후, 절단 전) — §8 final_x
     cut_by: str | None = None  # (1.4) X_u를 정한 규칙: data_end | failure | user_window | max_nominal_strain
     x_toe_window_m: float | None = None  # (1.6) max_slope 시험측 창 폭 w [m] (해석측이 그대로 씀, result.md window.x_toe_window_m)
+    # (1.7) §5.2 직선성 검사·탐색 영역 축소 (max_slope만, 아니면 None) — result.md window.x_toe_search_hi·toe_search_reductions
+    x_toe_search_hi: float | None = None  # x_srch = 최종 탐색 끝 x_end − x₀ (축소 없으면 x_half − x₀, 원점 이동 후 좌표)
+    toe_search_reductions: int | None = None  # 탐색 영역 축소 횟수 (0 = 1.6과 같은 맞춤)
+    toe_search_ratio: float | None = None  # 최종 L_s / 처음 L_s (경고 ALIGN_TOE_SEARCH_REDUCED context search_ratio)
+    toe_fit_rho: float | None = None  # 최종 맞춤 직선성 지표 ρ (검사 끔·점 부족이면 None)
+    toe_fit_nonlinear: bool = False  # 미해소(ALIGN_TOE_FIT_NONLINEAR)
+    # (1.7) §5.4 잡음 백색성 비 — result.md window.noise_ratio
+    noise_ratio: float | None = None  # R = σ̂_d/σ̂_b (곡선 전체, 계산 못 하면 None)
+    noise_corrected: bool = False  # R > noise_ratio_max → §5.2 σ̂·§8.4 σ̂_r을 R로 나눔(CURVE_NOISE_NOT_WHITE)
 
     @property
     def grid_dx_min(self) -> float:
@@ -486,6 +644,14 @@ class AlignedTest:
         d = np.diff(self.grid)
         d = d[d > 0]
         return float(np.min(d)) if d.size else float("inf")
+
+    @property
+    def sim_search_limit(self) -> float | None:
+        """(1.7) §5.2 「해석측」: 시험측이 축소된 run(축소 ≥ 1)의 해석측 탐색 한정 끝(해석 원 x 좌표) = x_srch + max(x₀,exp, 0).
+        축소가 없으면 None(한정 없음)."""
+        if not self.toe_search_reductions or self.x_toe_search_hi is None:
+            return None
+        return float(self.x_toe_search_hi) + max(float(self.x0), 0.0)
 
     @property
     def ok(self) -> bool:
@@ -512,15 +678,41 @@ def prepare_test(x: np.ndarray, y: np.ndarray, response: ResponseDef | None, cfg
     warns: list[Issue] = []
     norm = normalize(x, y, cfg, compliance_m_per_n=compliance_m_per_n, is_test=True)
     warns.extend(norm.issues)
+    # (1.7) §5.4 잡음 백색성 비 R (곡선 전체 = 1단계 후 하중 구간 원본 점), R > noise_ratio_max면 σ̂ 보정
+    R = noise_ratio(norm.y, cfg)
+    ndiv = noise_divisor(R, cfg)
+    if ndiv is not None:
+        warns.append(_issue(E.CURVE_NOISE_NOT_WHITE, f"잡음 백색성 비 R = {R:.3g} > {cget(cfg, 'alignment.noise_ratio_max')}"
+                                                     " (축약·재표본 곡선 의심 — 원본 제출 권고, σ̂를 R로 보정)",
+                            "warning", noise_ratio=float(R)))  # type: ignore[arg-type]
+    nz = {"noise_ratio": R, "noise_corrected": ndiv is not None}
     min_raw = int(cget(cfg, "alignment.min_raw_points"))
     if len(norm.x) < min_raw:
         issues.append(_issue(E.CURVE_TOO_FEW_POINTS, f"정규화 후 점 {len(norm.x)} < {min_raw}"))
     if norm.loading_fraction < float(cget(cfg, "alignment.min_loading_fraction")):
         issues.append(_issue(E.CURVE_NOT_MONOTONIC,
                              f"단조 하중 구간 비율 {norm.loading_fraction:.3g} < {cget(cfg, 'alignment.min_loading_fraction')}"))
-    oa = origin_align(norm.x, norm.y, cfg, quasi_static=quasi_static, strict=True, toe_method=tm)
+    oa = origin_align(norm.x, norm.y, cfg, quasi_static=quasi_static, strict=True, toe_method=tm, noise_div=ndiv)
     issues.extend(oa.issues)
     w_toe = oa.window_w if tm == "max_slope" else None
+    srch: dict[str, Any] = {}
+    if tm == "max_slope" and oa.ms_fit is not None:
+        f = oa.ms_fit
+        # (1.7) §5.2 직선성 검사·축소 경고 (시험측). 상한 경고는 최종 영역 기준(oa.window_capped = 최종 맞춤)
+        if f.search_reductions >= 1:
+            warns.append(_issue(E.ALIGN_TOE_SEARCH_REDUCED,
+                                f"max_slope 맞춤 구간에 꺾임(ρ < 1 − knee_tol) — 탐색 영역을 {f.search_reductions}회 줄여 다시 맞춤 "
+                                f"(L_s 비 {f.search_ratio:.3g}; 탄성 구간이 짧은 재료·대변형 곡선, E는 판정 기준 밖)", "warning",
+                                reductions=int(f.search_reductions), search_ratio=float(f.search_ratio)))  # type: ignore[arg-type]
+        if f.nonlinear:
+            warns.append(_issue(E.ALIGN_TOE_FIT_NONLINEAR,
+                                f"max_slope 탐색 영역을 줄여도 맞춤 구간이 직선이 아님(ρ = {f.rho:.3g}) — 마지막 성공 맞춤 사용, "
+                                "k₀·x₀·탄성 구간 경계 신뢰 불가", "warning",
+                                rho=(float(f.rho) if f.rho is not None else None)))  # type: ignore[arg-type]
+        fit_ok = oa.k0 is not None
+        srch = {"x_toe_search_hi": (float(f.x_search_hi - oa.x0) if (fit_ok and f.x_search_hi is not None) else None),
+                "toe_search_reductions": int(f.search_reductions), "toe_search_ratio": f.search_ratio,
+                "toe_fit_rho": f.rho, "toe_fit_nonlinear": bool(f.nonlinear)}
     if tm == "max_slope" and oa.window_capped:
         warns.append(_issue(E.ALIGN_TOE_WINDOW_CAPPED, f"max_slope 잡음 연동 창 폭이 탐색 폭의 1/4을 넘어 w = {w_toe:.4g} m로 자름 "
                                                        "(k₀·원점 신뢰도 낮음)", "warning"))
@@ -530,7 +722,7 @@ def prepare_test(x: np.ndarray, y: np.ndarray, response: ResponseDef | None, cfg
     if issues:
         return AlignedTest(rkey, axis, oa.x, oa.y, oa.x0, oa.k0, oa.F_peak, 0.0, 0.0, 0.0, 0.0, empty,
                            np.array([], dtype=object), empty, 0, 0, 0, tuple(issues), tuple(warns), toe_method=tm,
-                           x_toe_window_m=w_toe)
+                           x_toe_window_m=w_toe, **srch, **nz)
     xs, ys = oa.x, oa.y
     Fp = float(ys[oa.i_peak])
     # 4단계 비교 구간
@@ -556,7 +748,7 @@ def prepare_test(x: np.ndarray, y: np.ndarray, response: ResponseDef | None, cfg
     elif X_u < float(xs[-1]):
         cut_by = "failure" if X_u == x_fail else "user_window"
     extra = {"toe_method": tm, "x_toe_fit_hi": oa.x_fit_hi, "x_final": float(xs[-1]), "cut_by": cut_by,
-             "x_toe_window_m": w_toe}
+             "x_toe_window_m": w_toe, **srch, **nz}
     if not X_u > X_l:
         issues.append(_issue(E.CURVE_NOT_MONOTONIC, f"비교 구간이 비어 있음 [{X_l}, {X_u}]"))
         return AlignedTest(rkey, axis, xs, ys, oa.x0, oa.k0, Fp, X_l, X_u, x_fail, X_u, empty,
@@ -641,7 +833,9 @@ def align_sim(test: AlignedTest, sim: CurveData | None, cfg: Any, *, quasi_stati
     (1.6 계약 §5.2) `elastic_only`(탄성 단계 = 탄성 전용 카드, Ω1만 비교)이고 `toe_method = max_slope`이면 해석측 토우 탐색은
     시험 Ω1 상한(x_e + max(x₀,0)) 안의 해석 점으로만 한다 — 탄성 전용 카드로 소성 구간까지 민 곡선은 기하 강화로 기울기가
     계속 커져 「가장 가파른 직선 구간」이 탄성 구간 밖에서 잡히기 때문. 원점 이동량은 전체 해석 곡선에 같게 적용한다.
-    (1.6 R4) `elastic_only`면 비교 라벨은 `elastic_stage_region`(Ω1 중 x ≤ x_toe_fit_hi만)."""
+    (1.6 R4) `elastic_only`면 비교 라벨은 `elastic_stage_region`(Ω1 중 x ≤ x_toe_fit_hi만).
+    (1.7 §5.2 「해석측」) 시험측이 축소된 run(`test.sim_search_limit`)이면 해석측 탐색 영역을 원 x ≤ x_srch + max(x₀,exp, 0)
+    인 점으로 한정한다(직선성 검사·축소·경고 없음, 시험측 w 그대로)."""
     grid = test.grid
     nanv = np.full(len(grid), np.nan)
     region = elastic_stage_region(test, cfg) if elastic_only else test.region
@@ -651,12 +845,15 @@ def align_sim(test: AlignedTest, sim: CurveData | None, cfg: Any, *, quasi_stati
     # (1.6) 해석측 C 식별: 1단계 (d) 다음에 x_sim + C·F_sim, 안정 정렬 (normalize)
     norm = normalize(sim.x, sim.y, cfg, is_test=False, sim_compliance=sim_compliance)
     w_abs = test.x_toe_window_m if test.toe_method == "max_slope" else None  # (1.6) 시험측 절대 창 폭
+    # (1.7 §5.2 「해석측」) 시험측이 축소된 run이면 해석 탐색 영역을 원 x ≤ x_srch + max(x₀,exp, 0)로 한정(직선성 검사 없음).
+    # elastic 단계 한정(x_e 기준)과 함께면 잘린 곡선 위에서 다시 한정하므로 더 좁은 쪽이 된다.
+    x_lim = test.sim_search_limit if test.toe_method == "max_slope" else None
     if elastic_only and test.toe_method == "max_slope" and len(norm.x) > 2:
         xlim = float(test.x_e) + max(float(test.x0), 0.0)
         m = norm.x <= xlim
         if int(np.sum(m)) >= 3:
             oa_s = origin_align(norm.x[m], norm.y[m], cfg, quasi_static=quasi_static, strict=False, toe_method="max_slope",
-                                w_abs=w_abs)
+                                w_abs=w_abs, x_limit=x_lim)
             xs = norm.x - oa_s.x0
             keep = xs > 0
             xs = np.concatenate([[0.0], xs[keep]])
@@ -665,10 +862,10 @@ def align_sim(test: AlignedTest, sim: CurveData | None, cfg: Any, *, quasi_stati
                                x_fit_hi=oa_s.x_fit_hi)
         else:
             oa = origin_align(norm.x, norm.y, cfg, quasi_static=quasi_static, strict=False, toe_method=test.toe_method,
-                              w_abs=w_abs)
+                              w_abs=w_abs, x_limit=x_lim)
     else:
         oa = origin_align(norm.x, norm.y, cfg, quasi_static=quasi_static, strict=False, toe_method=test.toe_method,
-                          w_abs=w_abs)
+                          w_abs=w_abs, x_limit=x_lim)
     if len(oa.x) < 2:
         return AlignedPair(grid, test.f_exp, nanv, region, 1.0, np.zeros(len(grid), dtype=bool),
                            test.X_l, test.X_u, test.x_e, 0.0, test.k0, None)
@@ -699,8 +896,57 @@ def align_pair(exp: CurveData, sim: CurveData, response: ResponseDef, cfg: Any, 
 # --------------------------------------------------------------------------------------
 # 7단계 출력 간격
 # --------------------------------------------------------------------------------------
-def output_intervals(dx_min: float, mo_dend: float, mo_tend: float, cfg: Any, *, axis: str = "displacement") -> dict[str, float]:
-    """mo_dtout, mo_dtplt, mo_dtmax (SI s). 변위 기준축: dt_out = Δx_min / (v·k), v = mo_dend/mo_tend."""
+def elastic_min_steps(cfg: Any) -> int:
+    """(1.7) testspec.md §5.3 탄성 구간 출력 스텝 수 n_e **적용값** = max(`output_elastic_min_steps`, 4·`toe_fit_min_points`)
+    (해석측 토우 맞춤이 원본 점 `toe_fit_min_points`개 이상을 요구하고, `elastic` 단계 해석측 `max_slope` 탐색은 x ≤ x_e로
+    한정돼 x_half ≈ x_e/2·창 중심 맞춤 구간이 Ω1의 절반 남짓이므로 4배 — 12-03 메인 결정, 1.7 초안은 2·toe_fit_min_points + 2.
+    설정값이 작으면 올려 쓰고 오류 없음)."""
+    return max(int(cget(cfg, "alignment.output_elastic_min_steps")), 4 * int(cget(cfg, "alignment.toe_fit_min_points")))
+
+
+def output_dx(test: AlignedTest, cfg: Any) -> float:
+    """(1.7) testspec.md §5 7단계·§5.3: run·응답 하나의 출력 기준 간격 Δx_ref(기준축 단위). 출력 간격 Δx_out = Δx_ref/k
+    (k = `output_oversample`)이고, 케이스 값 min over run·응답을 `output_intervals(dx_min=…)`에 넘기면 dt_out = Δx_ref/(v·k)
+    (시간 기준축은 Δx_ref/k)가 된다 — 1.6 `grid_dx_min`과 같은 자리.
+
+    `alignment.output_rule`:
+      * `grid_min`(1.0–1.6): `grid_dx_min`(Ω1·Ω2 격자 간격 최소, 비트 동일).
+      * `region`(1.7 기본): Δx_Ω2 = Ω2 격자 간격(x_e와 Ω2 격자점의 이웃 간격 최소 = (X_u − x_e)/N2),
+        Ω1·Ω2 모두 있으면(x_e − X_l > 0, N2 > 0) min(Δx_Ω2, k·(x_e − X_l)/n_e) — Δx_out = min(Δx_Ω2/k, (x_e − X_l)/n_e),
+        Ω1이 빈 구간(x_e ≤ X_l)이면 Δx_Ω2(0 간격 방지), Ω2 = ∅이면 `grid_dx_min`(= Δx_Ω1, 1.6과 같음).
+        n_e = `elastic_min_steps`(적용값). Δx_Ω2 항이 정해질 때 dt_out은 1.6 식(Δx_Ω2/(v·k))과 비트 동일.
+    격자가 없으면 inf."""
+    rule = str(cget(cfg, "alignment.output_rule") or "region")
+    if rule == "grid_min":
+        return test.grid_dx_min
+    if rule != "region":
+        raise ValueError(f"unknown alignment.output_rule {rule!r}")
+    grid = np.asarray(test.grid, dtype=float)
+    if len(grid) < 2:
+        return float("inf")
+    pl = np.asarray(test.region) == "plastic"
+    if not np.any(pl):
+        return test.grid_dx_min  # Ω2 = ∅: 1.6과 같음
+    d2 = np.diff(np.concatenate([[float(test.x_e)], grid[pl]]))
+    d2 = d2[d2 > 0]
+    if not d2.size:
+        return test.grid_dx_min
+    dx2 = float(np.min(d2))
+    L1 = float(test.x_e) - float(test.X_l)
+    if not L1 > 0:
+        return dx2  # Ω1 빈 구간
+    k = float(cget(cfg, "alignment.output_oversample"))
+    return min(dx2, k * L1 / float(elastic_min_steps(cfg)))
+
+
+def output_intervals(dx_min: float, mo_dend: float, mo_tend: float, cfg: Any, *, axis: str = "displacement",
+                     info: dict[str, Any] | None = None) -> dict[str, float]:
+    """mo_dtout, mo_dtplt, mo_dtmax (SI s). 변위 기준축: dt_out = Δx_min / (v·k), v = mo_dend/mo_tend.
+
+    (1.7) `dx_min`은 케이스의 min over run·응답 `output_dx`(규칙 `region`) 또는 `grid_dx_min`(1.6). 스텝 수 상한
+    `alignment.output_max_steps`(null = 없음): n_step = mo_tend/dt_out > 상한이면 dt_out = mo_tend/상한(경고
+    `OUTPUT_INTERVAL_CAPPED`는 호출자가 `info`로 낸다). `info`(선택)에 `steps_requested`·`steps_applied`(= 결과
+    `cases[].output_steps`, mo_tend/dt_out 반올림)·`capped`를 적는다. 반환 dict는 1.6과 같은 세 키뿐."""
     k = float(cget(cfg, "alignment.output_oversample"))
     if axis == "time":
         dt_out = dx_min / k
@@ -708,5 +954,13 @@ def output_intervals(dx_min: float, mo_dend: float, mo_tend: float, cfg: Any, *,
         v = mo_dend / mo_tend
         dt_out = dx_min / (v * k)
     dt_out = min(dt_out, mo_tend)
+    n_req = mo_tend / dt_out if dt_out > 0 else math.inf
+    cap = cget(cfg, "alignment.output_max_steps")
+    capped = cap is not None and n_req > float(cap)
+    if capped:
+        dt_out = mo_tend / float(cap)
+    if info is not None:
+        info.update({"steps_requested": (int(round(n_req)) if math.isfinite(n_req) else None),
+                     "steps_applied": int(round(mo_tend / dt_out)) if dt_out > 0 else None, "capped": bool(capped)})
     frames = max(1, int(cget(cfg, "solver.d3plot_frames")))
     return {"mo_dtout": float(dt_out), "mo_dtplt": float(mo_tend / frames), "mo_dtmax": float(dt_out)}

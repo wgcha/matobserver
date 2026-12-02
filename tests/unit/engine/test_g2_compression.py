@@ -9,6 +9,10 @@ MatNexus `curve_max_points` 5000점(기본), 2000점 변형을 함께 판정(O-3
 
 판정 수치 추적: 분포 시험은 `-s`에서 `G2-압축 판정 …` 한 줄(항목마다 값/기준(여유 %))을 낸다. O-24·O-27 분포는
 `mat024_coeff`·`mat024_table` 둘 다(「O-23 기준」), O-25 (a)는 J/J(참값) ≤1.2 포함, O-28 판정 코드는 `preflight`로 본다.
+
+(1.7, O-48) 1.7 기본 설정으로 판정한다. O-23·O-24에 E 기준(사용자 결정 2026-12-02): 잡음 0.5% 13시드 |E| 5000점 중앙값
+≤0.75%·최대 ≤1.5%, 2000점 변형 중앙값 ≤0.75%·최대 ≤2.0%. O-25 (a)는 두 층(시드별 판정 + (a) 집합 5개 이상일 때 중앙값 ≤3%,
+미만이면 기록만). O-28은 plastic 2구간(testspec.md §8.7)으로 strict xfail 해제(O-45 (a), 기준 불변) + `max_slope` 창 폭 변형.
 """
 
 from __future__ import annotations
@@ -22,10 +26,11 @@ import cmp_g2 as G
 
 MU3 = tuple(G.F["o24"]["mu_true"])
 NPTS = (G.RAW_POINTS, 2000)
+# (1.7) O-23·O-24 E 기준(점 수별, module-boundaries.md §5.3 O-23·O-24·O-48): (중앙값, 최대)
+E_LIM = {G.RAW_POINTS: (0.0075, 0.015), 2000: (0.0075, 0.020)}
 # (1.6 R4) 계약 §5.2 ④ 창 중심 합집합·§5.1 x_e 하한 x_fit_hi + w·elastic 단계 비교 x ≤ x_fit_hi − x₀로 기본 설정 통과.
 # O-24 배럴링 잡음은 곡선 잡음과 독립 흐름(default_rng([seed, 1]), 계약 §5.3 주, 2026-12-01 사용자 결정).
-# O-28 테이블만 사유를 적은 strict xfail로 좁힌다 — 같은 시험의 E 오차는 통과 판정을 유지한다.
-XFAIL_O28 = "별도 과제(원인: 탄성 단계 무잡음 참값 J≠0으로 plastic 단계 국소해 정체) — 2026-12-01 사용자 결정"
+# (1.7) O-28 테이블 strict xfail 해제 — plastic 2구간(O-45 (a)).
 
 
 MODELS = ("mat024_coeff", "mat024_table")
@@ -72,9 +77,15 @@ def test_o23_distribution(model, hd, n):
             for s in G.SEEDS]
     tab = np.array([r["tab_err"] for r in rows])
     ratio = np.array([r["J"] / r["J_true"] for r in rows])
-    _summ(f"O-23 {model} h/D={hd} n={n}", E=np.abs([r["E_err"] for r in rows]), tab=tab, ratio=ratio)
+    E = np.abs([r["E_err"] for r in rows])
+    em, ex = E_LIM[n]
+    _summ(f"O-23 {model} h/D={hd} n={n}", E=E, tab=tab, ratio=ratio)
+    _judge(f"O-23 {model} h/D={hd} n={n} E최대시드={G.SEEDS[int(np.argmax(E))]}", ("E_med", np.median(E), em),
+           ("E_max", E.max(), ex), ("tab_med", np.median(tab), 0.03), ("tab_max", tab.max(), 0.05),
+           ("ratio_max", ratio.max(), 1.2))
     assert np.median(tab) <= 0.03 and tab.max() <= 0.05, tab
     assert np.all(ratio <= 1.2), ratio
+    assert np.median(E) <= em and E.max() <= ex, E  # (1.7) O-23 E 기준
 
 
 # ---------------------------------------------------------------- O-24 μ 식별 + 배럴링
@@ -104,12 +115,16 @@ def test_o24_distribution(mu, model, n):
     tab = np.array([r["tab_err"] for r in rows])
     dmu = np.array([r["mu_err"] for r in rows])
     ratio = np.array([r["J"] / r["J_true"] for r in rows])
-    _summ(f"O-24 {model} mu={mu} n={n}", tab=tab, dmu=dmu, ratio=ratio)
-    _judge(f"O-24 {model} mu={mu} n={n}", ("tab_med", np.median(tab), 0.03), ("tab_max", tab.max(), 0.05),
+    E = np.abs([r["E_err"] for r in rows])
+    em, ex = E_LIM[n]
+    _summ(f"O-24 {model} mu={mu} n={n}", E=E, tab=tab, dmu=dmu, ratio=ratio)
+    _judge(f"O-24 {model} mu={mu} n={n} E최대시드={G.SEEDS[int(np.argmax(E))]}", ("E_med", np.median(E), em),
+           ("E_max", E.max(), ex), ("tab_med", np.median(tab), 0.03), ("tab_max", tab.max(), 0.05),
            ("ratio_max", ratio.max(), 1.2))
     assert np.median(tab) <= 0.03 and tab.max() <= 0.05, tab
     assert np.all(ratio <= 1.2), ratio
     assert all(r["decision"] == "identify" for r in rows)
+    assert np.median(E) <= em and E.max() <= ex, E  # (1.7) O-24 E 기준(O-23 E 기준, μ_true별)
 
 
 @pytest.mark.slow
@@ -131,9 +146,9 @@ def _o25_flagged(r) -> bool:
 
 
 def _o25_good(r) -> bool:
-    """(a) 시드 단위: 테이블 O-23 노이즈 기준(최대 ≤5%, J/J(참값) ≤1.2) + |Δμ| ≤0.04. J비는 `J_true`가 있을 때만
-    (무잡음은 J(참값) = 0이라 비가 정의되지 않는다). O-23의 「중앙값 ≤3%」는 시드 분포 기준이라 시드 단위 판정에는
-    넣지 않고 (a) 시드 집합의 중앙값을 요약 줄에 기록만 한다."""
+    """(a) 시드별 판정(1.7 문구 확정): 테이블 노드 오차 ≤5%, J/J(참값) ≤1.2, |Δμ| ≤0.04. J비는 `J_true`가 있을 때만
+    (무잡음은 J(참값) = 0이라 비가 정의되지 않는다). 중앙값은 한 시드로 정의되지 않아 시드별 조건에 넣지 않는다 —
+    (a) 집합 분포 판정(중앙값 ≤3%, 집합 5개 이상일 때만)은 `test_o25_distribution`."""
     ok = r["tab_err"] <= 0.05 and r["mu_err"] <= 0.04
     if "J_true" in r:
         ok = ok and r["J"] / r["J_true"] <= 1.2
@@ -172,6 +187,9 @@ def test_o25_distribution(n):
     assert not bad, bad
     assert not silent, silent  # 테이블 최대 오차 > 5%인데 (b)가 없는 시드 = 실패
     assert all(r["friction_diag"] is not None for r in rows)  # 시드별 |corr|·VIF·R² 기록
+    # (1.7) (a) 분포 판정: (a)에 든 시드 집합의 테이블 중앙값 ≤3% — 집합 5개 이상일 때만(미만은 위 줄에 기록만, 비면 해당 없음)
+    if len(a) >= 5:
+        assert np.median([r["tab_err"] for r in a]) <= 0.03, [r["tab_err"] for r in a]
 
 
 # ---------------------------------------------------------------- O-27 굽힘 + 압축 동시 피팅
@@ -216,21 +234,36 @@ def _o28(tmp_path_factory):
 
 @pytest.mark.slow
 def test_o28_mode_b_plastic(tmp_path_factory):
-    """E 오차(통과 판정 유지). 테이블 오차는 `test_o28_mode_b_plastic_table`(보류)."""
+    """E 오차 ≤2%(슬롯별). 테이블 오차는 `test_o28_mode_b_plastic_table`."""
     r = _o28(tmp_path_factory)
     print("\nG2-압축 O-28", {s: r[s] for s in ("a", "b")})
     _judge("O-28", *[(f"E_{s}", abs(r[s]["E_err"]), 0.02) for s in ("a", "b")],
-           *[(f"tab_{s}(xfail)", r[s]["tab_err"], 0.05) for s in ("a", "b")])
+           *[(f"tab_{s}", r[s]["tab_err"], 0.05) for s in ("a", "b")])
     for s in ("a", "b"):
         assert abs(r[s]["E_err"]) <= 0.02, r[s]
 
 
 @pytest.mark.slow
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=XFAIL_O28)
 def test_o28_mode_b_plastic_table(tmp_path_factory):
+    """(1.7) O-45 (a): plastic 2구간으로 테이블 ≤5%(슬롯 유효 범위, 기준 불변 — 개정 시 측정 0.03/0.23–0.28%). 1.6은
+    a 9.0%·b 24%로 strict xfail이었다. 결과에 2구간 기록(`phases`, 1구간 고정 a.eps0·b.eps0)."""
     r = _o28(tmp_path_factory)
     for s in ("a", "b"):
         assert r[s]["tab_err"] <= 0.05, r[s]
+    ph = r["res"]["metadata"]["termination"]["per_stage"]["plastic"]["phases"]
+    assert [p["fixed_params"] for p in ph] == [["a.eps0", "b.eps0"], []]
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("frac", [0.019, 0.021, 0.025, 0.03])
+def test_o28_window_frac_variants(frac):
+    """(1.7) O-45 (a): `max_slope` 창 폭 변형에서도 기준 충족(슬롯별 E ≤2%, 테이블 ≤5%) — 1.6은 값에 따라 통과·실패 교대
+    (개정 시 측정 0.04/0.30·0.03/0.05·0.03/0.34·0.05/0.45%)."""
+    r = G.run_o28(cfg={"alignment.max_slope_window_frac": frac})
+    _judge(f"O-28 frac={frac}", *[(f"E_{s}", abs(r[s]["E_err"]), 0.02) for s in ("a", "b")],
+           *[(f"tab_{s}", r[s]["tab_err"], 0.05) for s in ("a", "b")])
+    for s in ("a", "b"):
+        assert abs(r[s]["E_err"]) <= 0.02 and r[s]["tab_err"] <= 0.05, (frac, r[s])
 
 
 @pytest.mark.parametrize("only", ["bending", "compression"])

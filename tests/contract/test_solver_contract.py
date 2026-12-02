@@ -1,4 +1,4 @@
-"""SolverAdapter 계약 테스트 S1–S18 (plugins.md §5.2). 소유: Impl-Solver.
+"""SolverAdapter 계약 테스트 S1–S19 (plugins.md §5.2). 소유: Impl-Solver.
 
 레지스트리의 `enabled: true` solver 전부에 대해 매개변수화된다(conftest `plugin_name`). 구현별 차이(가짜 실행 환경,
 고장 주입, 생성 재료 파일 읽기)는 아래 `Harness`가 맡고 판정은 공통이다.
@@ -9,6 +9,8 @@
   구현이 레지스트리에 없으면 매개변수화되지 않는다.
 * (1.4) S14–S18: 압축 픽스처 레시피(compression-axisym, compression-eighth). core 1.4 타입(`MeshResult.model_dimension`
   등)이 아직 없으면 tests 스텁(solver_support `*14`)으로 `lsdyna`만 돌리고, 다른 구현은 core 반영 후 판정한다.
+* (1.7) S19 라이선스 대기 분류는 `lsdyna`만(plugins.md §4.2 「대리모델 솔버는 해당 없음」): 가짜 배치 스크립트 동작
+  `license_wait`(대기 문구만 쓰고 시간 초과까지 머묾, 선택: 획득 문구·binout 1단계). 문구·패턴은 시험 전용(G3-16 전).
 """
 
 from __future__ import annotations
@@ -116,6 +118,11 @@ class Harness:
     def symmetry_source(self) -> None:
         pytest.skip("no raw-result symmetry check for this adapter")
 
+    # ---- (1.7) ----
+    def license_wait_run(self, sub: str, behavior: dict, *, wait_patterns=(), acquired_patterns=(), timeout_s: float,
+                         max_wait_s: float):
+        pytest.skip("license wait classification applies to lsdyna only (plugins.md §4.2)")
+
     #: S15 「배율만 다른 두 매니페스트」를 같은 원시 결과의 재추출로 비교할 수 있는가(LS-DYNA: binout 은 매니페스트와 무관).
     #: 해석적 대리모델은 매니페스트 배율로 원시값을 만들므로(전체 응답 = 원시 × 배율이 항등) 해당 없음.
     raw_output_rescaled = False
@@ -204,6 +211,20 @@ class LsDynaHarness(Harness):
         none = a.extract(dataclasses.replace(prep, case=stp), st).curves["force_disp"]
         np.testing.assert_allclose(none.y * case.manifest["symmetry"]["force_scale"], quarter.y, rtol=1e-12)
         np.testing.assert_allclose(none.x, quarter.x, rtol=0, atol=1e-15)
+
+    def license_wait_run(self, sub, behavior, *, wait_patterns=(), acquired_patterns=(), timeout_s, max_wait_s):
+        """(1.7) S19: 대기·획득 패턴을 설정한 어댑터로 가짜 배치 스크립트 `behavior` 실행 → (RunStatus, 시도 횟수, 소요)."""
+        cfg = ss.fake_config(**{"solver.lsdyna.license_wait_patterns": list(wait_patterns),
+                                "solver.lsdyna.license_acquired_patterns": list(acquired_patterns),
+                                "solver.license_retry.max_wait_s": max_wait_s})
+        a = self.make_plugin({"config": cfg})
+        ss.set_behavior(self.mp, self.tmp, behavior)
+        prep = a.prepare(self.case(sub=sub), _mat(), self.tmp / f"{sub}_run")
+        t0 = time.monotonic()
+        st = a.run(prep, 1, timeout_s, Never())
+        took = time.monotonic() - t0
+        log = prep.workdir / "mo_run.log"
+        return st, took, (log.read_text() if log.is_file() else "")
 
     def check_override_deck(self, prepared):
         from matobserver.deck import kfile
@@ -615,3 +636,47 @@ def test_s18_symmetry_source_mesh_and_field_percentile(h14):
                                                               case.output.dt_max_s, ()))
     assert a.extract(dataclasses.replace(prep, case=off), st).field_percentile == {}
     h14.reference_field_percentile()
+
+
+# ======================================================================================
+# (1.7) S19 라이선스 대기 분류 (plugins.md §4.2, testspec.md §8.8, module-boundaries.md S-22)
+# ======================================================================================
+_S19_TIMEOUT = 1.0  # 시도당 실행 시간 상한 (가짜 스크립트 기동 ≈0.1 s 뒤 대기 문구)
+
+
+def test_s19_license_wait_retry_then_license_timeout(h):
+    """대기 문구만 쓰고 시간 초과까지 머무는 배치 + `license_wait_patterns`에 그 문구 → TIMEOUT이 아니라 대기:
+    재시도(interval 0.1 s) 후 누적(시도 경과 합)이 max_wait_s(1.6 s)를 넘으면 LICENSE_TIMEOUT, license_waits ≥ 1,
+    termination_message에 분류 근거 문구."""
+    st, took, _ = h.license_wait_run("s19w", {"implicit": "license_wait"}, wait_patterns=[ss.LICENSE_WAIT_PATTERN],
+                                     acquired_patterns=[ss.LICENSE_ACQUIRED_PATTERN], timeout_s=_S19_TIMEOUT,
+                                     max_wait_s=1.6)
+    assert st.state is RunState.LICENSE_TIMEOUT and st.license_waits >= 1, st
+    assert st.state is not RunState.TIMEOUT
+    assert "license wait" in st.termination_message and "license tokens in use" in st.termination_message
+    # 시도 1(≈1.05 s) + interval 0.1 ≤ 1.6 → 재시도, 시도 2 뒤 누적 > 1.6 → LICENSE_TIMEOUT (느린 기계면 시도 1에서 끝)
+    assert st.license_waits <= 2 and took <= 2 * (_S19_TIMEOUT + h.grace_s) + 0.1 + 2.0
+
+
+@pytest.mark.parametrize("variant", ["no_patterns", "output", "acquired"])
+def test_s19_not_license_wait_is_timeout(h, variant):
+    """1.6 동작(TIMEOUT): 패턴이 비었거나(기본), binout 출력이 1건이라도 있거나, 대기 문구 뒤에 획득 문구가 있으면."""
+    beh = {"implicit": "license_wait"}
+    pats = [ss.LICENSE_WAIT_PATTERN]
+    if variant == "no_patterns":
+        pats = []
+    elif variant == "output":
+        beh["partial_output"] = True
+    else:
+        beh["acquired_message"] = True
+    st, took, log = h.license_wait_run(f"s19{variant}", beh, wait_patterns=pats,
+                                       acquired_patterns=[ss.LICENSE_ACQUIRED_PATTERN], timeout_s=_S19_TIMEOUT,
+                                       max_wait_s=600.0)
+    assert st.state is RunState.TIMEOUT and st.license_waits == 0, st
+    assert "license tokens in use" in log  # 대기 문구는 로그에 있었다
+    if variant == "no_patterns":
+        assert st.termination_message == f"timeout after {_S19_TIMEOUT:g} s"  # 1.6과 같은 판정·문구
+    else:
+        assert "not classified as license wait" in st.termination_message
+        assert ("1 output step" if variant == "output" else "license acquired") in st.termination_message
+    assert took <= _S19_TIMEOUT + h.grace_s + 1.0

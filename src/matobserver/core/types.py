@@ -244,6 +244,7 @@ class EvalOutcome:
 class StopSignal:
     stop: bool
     reason: Literal["converged", "exhausted", "none"]
+    detail: str = ""  # (1.7) 최적화기가 정하는 세부 사유(확장 가능 문자열). 엔진은 해석하지 않고 결과에 기록만 한다
 
 
 @runtime_checkable
@@ -260,6 +261,8 @@ class Optimizer(Protocol):
     def best(self) -> tuple[Theta, float] | None: ...
     def state(self) -> dict[str, Any]: ...  # JSON 직렬화 가능
     def restore(self, state: Mapping[str, Any]) -> None: ...
+    # (1.7, 선택) def diagnostics(self) -> Mapping[str, Any]: ...  JSON 직렬화 가능한 단계 통계. 없으면 엔진은 {}로 본다
+    # (Protocol 멤버로 두지 않는다 — 1.6 플러그인이 isinstance(Optimizer) 를 그대로 통과하도록. 엔진은 getattr 로 확인)
 
 
 # ======================================================================================
@@ -504,6 +507,8 @@ class MaterialCapabilities:
     produces_table: bool
     rate_dependent: bool  # 1차 모두 False
     family: str = "j2_plasticity"  # (1.4) plugins.md §4.3.1
+    plastic_phase1_fixed: tuple[str, ...] = ()  # (1.7) plastic 단계 1구간에서 초기값으로 고정할 지역 변수 이름(testspec.md §8.7).
+    # 빈 튜플이면 2구간을 쓰지 않는다. 옵션(경화식)에 따라 달라질 수 있다
 
 
 @runtime_checkable

@@ -1,4 +1,11 @@
-"""결과 확정 단계: 슬롯 카드(result.md §2·§3), 왕복 검사(§4.9), explicit 재현 검사(§4.12), 메타데이터(§4), artifact(§6)."""
+"""결과 확정 단계: 슬롯 카드(result.md §2·§3), 왕복 검사(§4.9), explicit 재현 검사(§4.12), 메타데이터(§4), artifact(§6).
+
+(1.7) result.md §4.1 `window.x_toe_search_hi`(run 평균)·`toe_search_reductions`(run 최대)·`noise_ratio`(run 평균),
+`runs[].curve_source`·`curve_fetch`, `cases[].output_steps`; §4.8 단계 세부 필드(`reason_detail`·`optimizer_stats`·
+`evaluations_failed/penalized/fallback`·`best_objective_sq`·`phases`·`reserved_evaluations`)와 `budget_recommended`;
+§4.10 경고 `SOURCE_FETCH_FALLBACK`(context = `specimen_meta.source_fallback`, run_id 최상위)·`CURVE_DOWNSAMPLED_INPUT`·
+`OPTIMIZER_STOP_DEGRADED`.
+"""
 
 from __future__ import annotations
 
@@ -399,6 +406,8 @@ def finalize(*, prep: Prepared, ev: Evaluator, services: Any, results: list, the
             if float(co.extracted.energy["ke_ie_ratio_max"]) > ke_max:
                 warnings.append(warn(E.KE_RATIO_HIGH, f"{co.case_id}: KE/IE {co.extracted.energy['ke_ie_ratio_max']:.3g}",
                                      test_key=co.test_key))
+    warnings.extend(_curve_source_warnings(prep))
+    warnings.extend(degraded_warnings(results))
     elapsed = time.monotonic() - t_start
     if any(r.reason == "wall_time" for r in results):
         warnings.append(warn(E.WALL_TIME_REACHED, "budget.max_wall_time_s 도달: 그때까지의 최적점 사용"))
@@ -567,10 +576,12 @@ def _test_summary(tc: TestCtx, tparams: Mapping[str, float], tol_b: float, prep:
         "geometry": geom,
         "displacement_channel": tc.x_quantity,
         "runs": [{"run_id": rc.run.run_id, "specimen_id": rc.run.specimen_id, "case_id": rc.case_id,
-                  "source_sha256": rc.run.source_sha256, "conditions": dict(rc.run.conditions)} for rc in tc.runs],
+                  "source_sha256": rc.run.source_sha256, "conditions": dict(rc.run.conditions),
+                  **_run_source(rc)} for rc in tc.runs],
         "cases": [{"case_id": c.case_id, "run_ids": c.run_ids,
                    "element_count": (c.mesh.element_count if c.mesh else None),
-                   "symmetry": (c.mesh.symmetry if c.mesh else None)} for c in tc.cases],
+                   "symmetry": (c.mesh.symmetry if c.mesh else None),
+                   "output_steps": c.output_steps} for c in tc.cases],
         "window": {"axis": tc.x_quantity, "x_min": min((a.X_l for a in ats), default=None),
                    "x_max": max((a.X_u for a in ats), default=None),
                    "x_elastic_end": (float(np.mean([a.x_e for a in ats])) if ats else None),
@@ -578,6 +589,7 @@ def _test_summary(tc: TestCtx, tparams: Mapping[str, float], tol_b: float, prep:
                                     if any(a.x_toe_fit_hi is not None for a in ats) else None),
                    "x_toe_window_m": (float(np.mean([a.x_toe_window_m for a in ats if a.x_toe_window_m is not None]))
                                       if any(a.x_toe_window_m is not None for a in ats) else None),  # (1.6)
+                   **_window_17(ats),
                    "x_final": (xfin or None),
                    "cut_by": (max(set(cuts), key=cuts.count) if cuts else None)},
         "identified_params": idp,
@@ -593,6 +605,65 @@ def _test_summary(tc: TestCtx, tparams: Mapping[str, float], tol_b: float, prep:
         from .context import region_weights_applied
 
         out["region_weights_applied"] = region_weights_applied(tc, cfg)
+    return out
+
+
+def _window_17(ats: Sequence[Any]) -> dict[str, Any]:
+    """(1.7, result.md §4.1) max_slope 탐색 영역 끝 x_srch(run 평균)·축소 횟수(run 최대), 잡음 백색성 비 R(run 평균, R 없는 run
+    제외). max_slope가 아니면 앞 둘은 null, R이 하나도 없으면 null."""
+    ms = [a for a in ats if getattr(a, "toe_method", None) == "max_slope"]
+    xs = [float(a.x_toe_search_hi) for a in ms if a.x_toe_search_hi is not None]
+    red = [int(a.toe_search_reductions) for a in ms if a.toe_search_reductions is not None]
+    nr = [float(a.noise_ratio) for a in ats if a.noise_ratio is not None]
+    return {"x_toe_search_hi": (float(np.mean(xs)) if xs else None), "toe_search_reductions": (max(red) if red else None),
+            "noise_ratio": (float(np.mean(nr)) if nr else None)}
+
+
+def _run_source(rc: Any) -> dict[str, Any]:
+    """(1.7, result.md §4.1) `runs[].curve_source`(original|downsampled|null)·`curve_fetch`(source|curve, inline은 null)."""
+    meta = dict(getattr(rc.run, "specimen_meta", None) or {})
+    return {"curve_source": meta.get("curve_source"), "curve_fetch": meta.get("curve_fetch")}
+
+
+def _curve_source_warnings(prep: Prepared) -> list[dict[str, Any]]:
+    """(1.7, result.md §4.10) RunRecord.specimen_meta → 결과 경고. `source_fallback`이 있으면 `SOURCE_FETCH_FALLBACK`
+    (context = 그 객체 그대로, test_key·run_id 최상위), `curve_source = downsampled`면 `CURVE_DOWNSAMPLED_INPUT`."""
+    out: list[dict[str, Any]] = []
+    for tc in prep.tests:
+        for rc in tc.runs:
+            meta = dict(getattr(rc.run, "specimen_meta", None) or {})
+            fb = meta.get("source_fallback")
+            if fb:
+                ctx = {k: v for k, v in dict(fb).items() if k not in ("test_key", "run_id", "slot", "param")}
+                w = warn(E.SOURCE_FETCH_FALLBACK, f"MatNexus 원본 곡선을 쓰지 못해 /curve 축약 곡선으로 대체함 "
+                                                  f"(사유 {ctx.get('reason')}, {ctx.get('cause')})",
+                         test_key=tc.key, run_id=rc.run.run_id)
+                w["context"] = ctx
+                out.append(w)
+            if meta.get("curve_source") == "downsampled":
+                w = warn(E.CURVE_DOWNSAMPLED_INPUT, "입력 곡선이 축약·재표본된 곡선(curve_source = downsampled) — 장비 원본 "
+                                                    "곡선 제출 권고", test_key=tc.key, run_id=rc.run.run_id)
+                out.append(w)  # 정의된 context 키 없음(result.md §4.10) — E3 응답 경고와 같은 형식
+    return out
+
+
+DEGRADED_KEYS = ("frozen_columns", "frozen_stalls", "scalar_fallbacks", "rejected_trials")
+
+
+def degraded_warnings(results: Sequence[Any]) -> list[dict[str, Any]]:
+    """(1.7, testspec.md §8.8) 최적화기 정지로 끝난 단계(converged 또는 예산·정체와 겹친 정지)의 `optimizer_stats.degraded`가
+    참이면 `OPTIMIZER_STOP_DEGRADED`(context {stage, reason_detail, frozen_columns, frozen_stalls, scalar_fallbacks,
+    rejected_trials}). plastic 2구간은 단계 값(2구간 최적화기)으로 판정."""
+    out: list[dict[str, Any]] = []
+    for r in results:
+        stats = dict(getattr(r, "optimizer_stats", None) or {})
+        if not (getattr(r, "opt_stopped", False) and stats.get("degraded") is True):
+            continue
+        detail = getattr(r, "reason_detail", "") or r.reason
+        w = warn(E.OPTIMIZER_STOP_DEGRADED, f"{r.stage}: 최적화기가 오염된 평가 때문에 일부 변수를 움직이지 못한 채 정지"
+                                             f"(reason_detail={detail}) — 진짜 정류점이 아닐 수 있음")
+        w["context"] = {"stage": r.stage, "reason_detail": detail, **{k: stats.get(k) for k in DEGRADED_KEYS}}
+        out.append(w)
     return out
 
 
@@ -780,6 +851,14 @@ def _aspect(kind: str, dims: Mapping[str, float]) -> float | None:
     return None
 
 
+def _stage_phi(rec: Any) -> float | None:
+    if rec is None:
+        return None
+    from .run import phi
+
+    return float(phi(rec))
+
+
 def _termination(results: list, elapsed: float, prep: Prepared | None = None) -> dict[str, Any]:
     per = {}
     for r in results:
@@ -787,6 +866,16 @@ def _termination(results: list, elapsed: float, prep: Prepared | None = None) ->
                         "best_eval_index": (r.best.eval_index if r.best is not None else None)}
         if r.stage == "joint":
             per[r.stage]["accepted"] = bool(r.accepted)
+        # (1.7) result.md §4.8 단계 세부 필드
+        per[r.stage].update({
+            "reason_detail": (getattr(r, "reason_detail", "") or r.reason),
+            "optimizer_stats": clean(dict(getattr(r, "optimizer_stats", None) or {})),
+            "evaluations_failed": int(r.failed), "evaluations_penalized": int(getattr(r, "penalized", 0)),
+            "evaluations_fallback": int(getattr(r, "fallback", 0)), "best_objective_sq": _stage_phi(r.best)})
+        if getattr(r, "phases", None) is not None:
+            per[r.stage]["phases"] = clean(list(r.phases))
+        if r.stage == "joint":
+            per[r.stage]["reserved_evaluations"] = getattr(r, "reserved_evaluations", None)
     by = {r.stage: r for r in results}
     final_stage = "elastic"
     if "plastic" in by and by["plastic"].best is not None:
@@ -813,7 +902,8 @@ def _termination(results: list, elapsed: float, prep: Prepared | None = None) ->
         per["friction_check"] = {"evaluations": n_fc, "tests": sorted(prep.friction_checks)}
     return {"reason": reason, "evaluations": int(sum(r.evaluations for r in results)) + n_fc,
             "evaluations_failed": int(sum(r.failed for r in results)), "wall_time_s": float(elapsed), "per_stage": per,
-            "final_stage": final_stage, "e_by_stage": e_by_stage}
+            "final_stage": final_stage, "e_by_stage": e_by_stage,
+            "budget_recommended": (prep.budget_recommended if prep is not None else None)}
 
 
 def _rate(prep: Prepared, warnings: list[dict[str, Any]]) -> dict[str, Any]:

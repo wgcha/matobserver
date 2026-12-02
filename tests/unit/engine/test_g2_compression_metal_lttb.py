@@ -26,6 +26,14 @@
   w ≤ x_y인 조합은 음성 대조(`test_align_window_within_yield`)로 따로 둔다.
 
 측정값(2026-12-01, main 07dede4, 정렬 시드 1–5·식별 시드 1–3)은 각 xfail 사유와 `-s` 출력에 있다.
+
+(1.7, 계약 testspec.md §5.2 직선성 검사·탐색 영역 축소, §5.4 R 보정 — 묶음 A) 정렬 단계 항목 중 새 규칙으로 이 파일 기준을
+통과하게 된 것은 xfail을 걷어냈다(기준 수치는 그대로). 1.7 측정(정렬 시드 1–5, 무잡음 같은 규칙 k₀ 대비):
+금속형·공칭 0.4·잡음 0.5% raw +0.37%/1.09%·lttb +0.45%/1.07%(축소 1회, |x₀| ≤ 0.007·x_y), 잡음 0.1% lttb +0.18%/0.31%(R 보정으로
+축소 없음), 보정 후 σ̂/σ 중앙값 polymer 0.4 lttb 0.98·0.1 lttb 1.15·metal 0.4 lttb 0.95·0.1 lttb 0.90, 창 폭이 항복 변위를 넘던
+금속형 0.4 세 경로는 전 시드 `ALIGN_TOE_SEARCH_REDUCED`. 남은 정렬 xfail은 metal-0.4-uniform(−0.91%/2.03% — 이 파일 기준
+중앙 ≤0.5%·최대 ≤1.5% 미달, 「범위 밖, 경고 있음」. 계약 O-41 (c)의 uniform 기준 최대 ≤3%는
+`test_alignment_17.py`가 판정)뿐이다. 계약 O-41·O-42 판정은 `test_alignment_17.py`, 전체 식별(slow) xfail은 묶음 C 이후 F에서 정리.
 """
 
 from __future__ import annotations
@@ -91,7 +99,9 @@ def test_align_noise_free(material, strain):
     assert abs(r["x0_over_xy"]) <= 0.05 and r["w_over_xy"] <= 1.0 and not r["issues"], r
 
 
-_M04 = "H1: 금속형(σy/E 0.28%)·공칭 0.4·잡음 0.5% — 잡음 연동 창 폭 w가 항복 변위를 넘는다(w/x_y {w}). 측정 k₀ 중앙값 {k}"
+_M04U = ("범위 밖, 경고 있음(1.7 O-41): 금속형·공칭 0.4·잡음 0.5% 균일 5000점 — 탐색 영역 축소 1회(ALIGN_TOE_SEARCH_REDUCED·"
+         "ALIGN_TOE_WINDOW_CAPPED)로 k₀ 편차 중앙 −0.91%·최대 2.03%(1.6: −51.9%), 이 파일 기준(중앙 ≤0.5%·최대 ≤1.5%) 미달. "
+         "계약 O-41 (c) uniform 기준(최대 ≤3%)은 test_alignment_17.py가 판정")
 ALIGN_CASES = [
     pytest.param("polymer", 0.4, "uniform", id="polymer-0.4-uniform"),
     pytest.param("polymer", 0.4, "lttb", id="polymer-0.4-lttb"),
@@ -100,11 +110,10 @@ ALIGN_CASES = [
     pytest.param("metal", 0.1, "uniform", id="metal-0.1-uniform"),  # 대조: 공칭 0.1로 자르면 금속형도 정상
     pytest.param("metal", 0.1, "lttb", id="metal-0.1-lttb"),
     pytest.param("metal", 0.1, "raw", id="metal-0.1-raw"),
-    pytest.param("metal", 0.4, "uniform", id="metal-0.4-uniform", marks=_xf(_M04.format(w="3.9", k="-51.8%, x₀ -0.55·x_y"))),
-    pytest.param("metal", 0.4, "lttb", id="metal-0.4-lttb", marks=_xf(_M04.format(w="6.9", k="-77.0%, x₀ -2.16·x_y")
-                                                                    + " (H2: σ̂ 2.4배로 창이 더 넓다)")),
-    pytest.param("metal", 0.4, "raw", id="metal-0.4-raw", marks=_xf(_M04.format(w="2.4", k="-18.7%, x₀ -0.09·x_y")
-                                                                  + " — 원본 해상도(/source)로도 해소되지 않는다")),
+    pytest.param("metal", 0.4, "uniform", id="metal-0.4-uniform", marks=_xf(_M04U)),
+    # (1.7) 1.6 측정: lttb k₀ −77.0%(w/x_y 6.9), raw −18.7%(w/x_y 2.4) → 축소 1회 + R 보정으로 통과(모듈 docstring 수치)
+    pytest.param("metal", 0.4, "lttb", id="metal-0.4-lttb"),
+    pytest.param("metal", 0.4, "raw", id="metal-0.4-raw"),
 ]
 
 
@@ -122,54 +131,57 @@ def test_align_k0_x0(material, strain, path):
 
 @pytest.mark.parametrize("path", [
     pytest.param("uniform", id="uniform"),
-    pytest.param("lttb", id="lttb", marks=_xf("H1·H2: 금속형·공칭 0.4·잡음 0.1% LTTB 경로 — 측정 k₀ 중앙값 -19.6%(균일 5000점은 정상)")),
+    pytest.param("lttb", id="lttb"),  # (1.7) 1.6 측정 k₀ −19.6% → §5.4 R 보정으로 +0.18%/0.31%(축소 없음)
 ])
 def test_align_k0_metal_low_noise(path):
-    """잡음 0.1%: 균일 5000점은 정상, LTTB는 σ̂ 과대로 창이 항복을 넘는다(H1 표 3행)."""
+    """잡음 0.1%: 균일 5000점은 정상. LTTB는 1.6에서 σ̂ 과대로 창이 항복을 넘었고(H1 표 3행) 1.7 R 보정으로 정상."""
     dev = _k0_dev("metal", 0.4, path, 0.001)
     _summ(f"정렬 metal 0.4 {path} 잡음 0.1%", k0_dev=dev)
     assert np.median(np.abs(dev)) <= 0.005 and np.abs(dev).max() <= 0.015, dev
 
 
-_SILENT = "H1: 창 폭이 항복 변위를 넘어도(w/x_y {w}) ALIGN_TOE_WINDOW_CAPPED·정렬 이슈가 없다(상한 0.25·L_s만 검사) — 1.7 가드 대상"
+#: (1.7) 「조용히 틀린 k₀ 없음」의 표시: 이슈 또는 아래 경고(testspec.md §5.2)
+_FLAGS = {"ALIGN_TOE_WINDOW_CAPPED", "ALIGN_TOE_SEARCH_REDUCED", "ALIGN_TOE_FIT_NONLINEAR"}
 
 
 def _window_line(material, strain, path, rows):
-    print(f"\nG2-압축 확장 창 {material} {strain} {path}: w/x_y {[round(r['w_over_xy'], 2) for r in rows]} "
-          f"capped {sum(r['capped'] for r in rows)}/{len(rows)}")
+    print(f"\nG2-압축 확장 창 {material} {strain} {path}: w/x_y 처음 {[round(r['w0_over_xy'], 2) for r in rows]} "
+          f"최종 {[round(r['w_over_xy'], 2) for r in rows]} capped {sum(r['capped'] for r in rows)}/{len(rows)} "
+          f"축소 {[r['reductions'] for r in rows]}")
 
 
 @pytest.mark.parametrize("material,strain,path,capped", [
     pytest.param("polymer", 0.4, "raw", False, id="polymer-0.4-raw"),  # w/x_y 0.33
-    pytest.param("polymer", 0.4, "lttb", False, id="polymer-0.4-lttb"),  # w/x_y 0.93–0.96 (σ̂ 2.4배로 항복 직전까지 넓어짐)
-    pytest.param("metal", 0.1, "lttb", True, id="metal-0.1-lttb"),  # w/x_y 0.23, w_n > 0.25·L_s → 기존 상한 경고 5/5
+    pytest.param("polymer", 0.4, "lttb", False, id="polymer-0.4-lttb"),  # w/x_y 1.6: 0.93–0.96(σ̂ 2.4배) → 1.7 R 보정 0.49–0.54
+    # w/x_y 0.18–0.20. 1.6은 σ̂ 2.3배로 w_n > 0.25·L_s(상한 경고 5/5)였고, 1.7 R 보정 σ̂로는 상한 아래(경고 0/5)
+    pytest.param("metal", 0.1, "lttb", False, id="metal-0.1-lttb"),
 ])
 def test_align_window_within_yield(material, strain, path, capped):
-    """음성 대조: 창 폭이 항복 변위 안(w ≤ x_y)인 조합. 정렬 이슈가 없고, 상한 경고는 기존 규칙(w_n > 0.25·L_s)대로만
-    난다 — 폴리머는 경고 없음, 금속·공칭 0.1 LTTB는 전 시드 경고."""
+    """음성 대조: 창 폭이 항복 변위 안(w ≤ x_y)인 조합. 정렬 이슈·축소가 없고, 상한 경고는 기존 규칙(w_n > 0.25·L_s,
+    1.7은 §5.4 보정 σ̂)대로만 난다."""
     rows = _align_rows(material, strain, path)
     _window_line(material, strain, path, rows)
     assert all(r["w_over_xy"] <= 1.0 for r in rows), [r["w_over_xy"] for r in rows]
     assert not any(r["issues"] for r in rows), rows
+    assert all(r["reductions"] == 0 for r in rows), rows
     assert [r["capped"] for r in rows] == [capped] * len(rows), rows
 
 
 @pytest.mark.parametrize("material,strain,path", [
-    pytest.param("metal", 0.4, "uniform", id="metal-0.4-uniform", marks=_xf(_SILENT.format(w="3.7–4.0"))),
-    pytest.param("metal", 0.4, "lttb", id="metal-0.4-lttb", marks=_xf(_SILENT.format(w="6.7–6.9"))),
-    pytest.param("metal", 0.4, "raw", id="metal-0.4-raw", marks=_xf(_SILENT.format(w="2.4–2.5"))),
+    # 1.6: 창 폭 w/x_y 3.7–4.0·6.7–6.9·2.4–2.5인데 경고·이슈 없음(xfail). 1.7: 전 시드 축소 1회 + ALIGN_TOE_SEARCH_REDUCED
+    pytest.param("metal", 0.4, "uniform", id="metal-0.4-uniform"),
+    pytest.param("metal", 0.4, "lttb", id="metal-0.4-lttb"),
+    pytest.param("metal", 0.4, "raw", id="metal-0.4-raw"),
 ])
 def test_align_window_beyond_yield_is_flagged(material, strain, path):
-    """창 폭 w가 항복 변위 x_y를 넘으면 경고나 이슈가 있어야 한다(조용히 틀린 k₀ 금지). 전 시드가 w > x_y인 조합만 둔다."""
+    """창 폭 w가 항복 변위 x_y를 넘으면 경고나 이슈가 있어야 한다(조용히 틀린 k₀ 금지). 전제는 처음 탐색 영역의 창 폭
+    (직선성 검사가 없으면 쓰였을 폭, §5.4 보정 σ̂) — 전 시드가 w > x_y인 조합만 둔다."""
     rows = _align_rows(material, strain, path)
     _window_line(material, strain, path, rows)
-    if not all(r["w_over_xy"] > 1.0 for r in rows):  # 전제가 깨지면 XFAIL로 숨기지 않고 실패(Failed는 AssertionError가 아님)
-        pytest.fail(f"전제 w > x_y 불성립: {[r['w_over_xy'] for r in rows]}")
-    silent = [(s, r["w_over_xy"]) for s, r in zip(ALIGN_SEEDS, rows) if not (r["capped"] or r["issues"])]
+    if not all(r["w0_over_xy"] > 1.0 for r in rows):  # 전제가 깨지면 실패(Failed는 AssertionError가 아님)
+        pytest.fail(f"전제 w > x_y 불성립: {[r['w0_over_xy'] for r in rows]}")
+    silent = [(s, r["w0_over_xy"]) for s, r in zip(ALIGN_SEEDS, rows) if not (r["issues"] or _FLAGS & set(r["warnings"]))]
     assert not silent, silent
-
-
-_SIG = "H2: LTTB는 버킷마다 잡음 극값을 골라 이웃 차분 MAD σ̂가 과대 — 측정 σ̂/σ 중앙값 {r}(원시 2만점 → 5천점)"
 
 
 @pytest.mark.parametrize("material,strain,path", [
@@ -178,15 +190,18 @@ _SIG = "H2: LTTB는 버킷마다 잡음 극값을 골라 이웃 차분 MAD σ̂�
     pytest.param("metal", 0.4, "uniform", id="metal-0.4-uniform"),
     pytest.param("metal", 0.4, "raw", id="metal-0.4-raw"),
     pytest.param("metal", 0.1, "uniform", id="metal-0.1-uniform"),
-    pytest.param("polymer", 0.4, "lttb", id="polymer-0.4-lttb", marks=_xf(_SIG.format(r="2.39"))),
-    pytest.param("polymer", 0.1, "lttb", id="polymer-0.1-lttb", marks=_xf(_SIG.format(r="2.41"))),
-    pytest.param("metal", 0.4, "lttb", id="metal-0.4-lttb", marks=_xf(_SIG.format(r="2.40"))),
-    pytest.param("metal", 0.1, "lttb", id="metal-0.1-lttb", marks=_xf(_SIG.format(r="2.33"))),
+    # (1.7) 1.6 측정 σ̂/σ 중앙값 2.39·2.41·2.40·2.33(H2, xfail) → §5.4 σ̂_d/R 보정 0.98·1.15·0.95·0.90
+    pytest.param("polymer", 0.4, "lttb", id="polymer-0.4-lttb"),
+    pytest.param("polymer", 0.1, "lttb", id="polymer-0.1-lttb"),
+    pytest.param("metal", 0.4, "lttb", id="metal-0.4-lttb"),
+    pytest.param("metal", 0.1, "lttb", id="metal-0.1-lttb"),
 ])
 def test_noise_sigma_ratio(material, strain, path):
-    """탐색 영역 [x_s, x_half]의 σ̂(창 폭 w_n·μ 민감도 임계의 입력) / 실제 가한 σ."""
-    ratio = np.array([r["sigma_ratio"] for r in _align_rows(material, strain, path)])
-    _summ(f"σ̂/σ {material} {strain} {path}", ratio=ratio)
+    """탐색 영역 [x_s, x_half]의 σ̂(창 폭 w_n·μ 민감도 임계의 입력, 1.7은 §5.4 보정 후) / 실제 가한 σ."""
+    rows = _align_rows(material, strain, path)
+    ratio = np.array([r["sigma_ratio"] for r in rows])
+    _summ(f"σ̂/σ {material} {strain} {path}", ratio=ratio,
+          before=np.array([r["sigma_ratio_raw"] for r in rows]))
     assert 0.8 <= np.median(ratio) <= 1.25, ratio
 
 
@@ -196,8 +211,9 @@ def _ident_rows(material, strain, path):
     return tuple(L.run_ident(material, strain, NOISE, s, path) for s in IDENT_SEEDS)
 
 
-_IE = "H1: 금속형·공칭 0.4 {p} — 정렬 k₀ 편향이 탄성 단계 E로 그대로 간다. 측정 E 오차 중앙값 {e}(시드 1–3)"
-_IT = "H1: 금속형·공칭 0.4 {p} — E 편향으로 J/J(참값) {j}(기준 ≤1.2), 테이블 노드 오차 중앙/최대 {t}%(시드 1–3)"
+_IE = ("범위 밖, 경고 있음(1.7 O-41, E는 O-23 E 기준 준용 — 판정 기준 밖): 금속형·공칭 0.4 {p} — 탐색 영역 축소 1회"
+       "(ALIGN_TOE_SEARCH_REDUCED)로 1.6의 E 오차 {e16}가 시드 1–3 중앙 {e}·최대 {m}로 줄었으나 이 파일 기준 |E| ≤1.5% 미달"
+       "(1.7 기본 설정 — 묶음 C 규칙·출력 간격 n_e 20(12-03 메인 결정) 포함 — 측정)")
 IDENT_OK = [
     pytest.param("polymer", 0.4, "lttb", id="polymer-0.4-lttb"),
     pytest.param("polymer", 0.4, "raw", id="polymer-0.4-raw"),  # 사용자 결정의 지원 조합(폴리머 + /source)
@@ -208,9 +224,12 @@ IDENT_OK = [
 
 @pytest.mark.slow
 @pytest.mark.parametrize("material,strain,path", IDENT_OK + [
-    pytest.param("metal", 0.4, "uniform", id="metal-0.4-uniform", marks=_xf(_IE.format(p="균일 5000점", e="-49.0%"))),
-    pytest.param("metal", 0.4, "lttb", id="metal-0.4-lttb", marks=_xf(_IE.format(p="LTTB 2만→5천점", e="-77.7%"))),
-    pytest.param("metal", 0.4, "raw", id="metal-0.4-raw", marks=_xf(_IE.format(p="원시 2만점", e="-16.4%"))),
+    pytest.param("metal", 0.4, "uniform", id="metal-0.4-uniform",
+                 marks=_xf(_IE.format(p="균일 5000점", e16="−49.0%", e="+0.26%", m="2.24%"))),
+    pytest.param("metal", 0.4, "lttb", id="metal-0.4-lttb",
+                 marks=_xf(_IE.format(p="LTTB 2만→5천점", e16="−77.7%", e="+0.53%", m="2.22%"))),
+    # (1.7) 1.6 E 오차 중앙값 −16.4%(xfail) → 축소 1회로 중앙 −0.12%·최대 0.70%(시드 1–3, 묶음 A 측정)
+    pytest.param("metal", 0.4, "raw", id="metal-0.4-raw"),
 ])
 def test_ident_youngs_modulus_seeds_1_3(material, strain, path):
     """시드 1–3 한정, 이 파일 한정 기준 |E| ≤1.5%(계약 기준 아님). 13시드에서는 polymer-0.4-lttb가 최대 2.46%로
@@ -225,9 +244,13 @@ def test_ident_youngs_modulus_seeds_1_3(material, strain, path):
 
 @pytest.mark.slow
 @pytest.mark.parametrize("material,strain,path", IDENT_OK + [
-    pytest.param("metal", 0.4, "uniform", id="metal-0.4-uniform", marks=_xf(_IT.format(p="균일 5000점", j="3.0–4.3", t="2.9/3.2"))),
-    pytest.param("metal", 0.4, "lttb", id="metal-0.4-lttb", marks=_xf(_IT.format(p="LTTB 2만→5천점", j="5.8–6.2", t="12.0/12.7"))),
-    pytest.param("metal", 0.4, "raw", id="metal-0.4-raw", marks=_xf(_IT.format(p="원시 2만점", j="1.7–2.0", t="3.1/5.2"))),
+    # (1.7) 1.6(xfail): J/J(참값) 3.0–4.3·5.8–6.2·1.7–2.0, 테이블 중앙/최대 2.9/3.2·12.0/12.7·3.1/5.2%(시드 1–3).
+    # 축소 1회(+ lttb R 보정)로 J/J(참값) ≤1.035·≤1.005·≤1.035, 테이블 1.50/1.87·1.44/2.97·1.25/1.93%(묶음 A 측정,
+    # 묶음 C 규칙 적용 전). 묶음 C(1.7 기본, 출력 간격 n_e 20): J/J(참값) ≤1.037·≤1.002·≤1.033, 테이블 1.63/1.92·
+    # 1.44/2.85·1.48/1.88%. n_e 12(1.7 초안)에서는 uniform·lttb가 |E| −17 ~ −18%·J/J(참값) 3.3–4.9로 실패 → 12-03 메인 결정
+    pytest.param("metal", 0.4, "uniform", id="metal-0.4-uniform"),
+    pytest.param("metal", 0.4, "lttb", id="metal-0.4-lttb"),
+    pytest.param("metal", 0.4, "raw", id="metal-0.4-raw"),
 ])
 def test_ident_table_seeds_1_3(material, strain, path):
     """O-23 기준 수치를 시드 1–3에 적용(O-23 본 판정은 시드 1–13)."""

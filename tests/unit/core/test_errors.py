@@ -70,9 +70,32 @@ def test_upload_error_code_defined_in_api_4_1(api_text):
 def test_warning_codes_match_result_4_10():
     text = (CONTRACTS / "result.md").read_text(encoding="utf-8")
     sec = _section(text, "### 4.10 `Warning`", "### 4.11")
-    # 1차 경고 코드 문장에서 `{code, ...}` 설명 이후의 코드만 모은다
-    sentence = sec.split("1차 경고 코드:", 1)[1]
-    assert set(CODE_RE.findall(sentence)) == set(E.WARNING_CODES)
+    # 1차 경고 코드 문장(「1차 경고 코드:」 ~ 「새 코드는 MINOR에서 추가」)의 코드 + (1.4)·(1.6)·(1.7) 추가 표의 코드 열.
+    # (1.7) 표의 조건 열은 다른 코드(예: SOURCE_FETCH_FALLBACK 의 reason 값 SOURCE_*·UPSTREAM_UNAVAILABLE)를 인용하므로 제외한다.
+    sentence = sec.split("1차 경고 코드:", 1)[1].split("새 코드는 MINOR에서 추가", 1)[0]
+    doc = set(CODE_RE.findall(sentence)) | _table_codes(sec, 0)
+    assert doc == set(E.WARNING_CODES)
+
+
+def test_warning_codes_1_7_table():
+    """result.md §4.10 「(1.7) 추가 경고 코드」 표 = WARNING_CODES_1_7 (8종, SOURCE_FETCH_FALLBACK 포함)."""
+    text = (CONTRACTS / "result.md").read_text(encoding="utf-8")
+    sec = _section(text, "(1.7) 추가 경고 코드:", "### 4.11")
+    assert _table_codes(sec, 0) == set(E.WARNING_CODES_1_7)
+    assert len(E.WARNING_CODES_1_7) == 8 and E.SOURCE_FETCH_FALLBACK in E.WARNING_CODES_1_7
+    assert E.WARNING_CODES_1_7 <= E.WARNING_CODES
+
+
+def test_codes_1_7():
+    """(1.7) 오류 코드: 잡 실행 CONSECUTIVE_RUNS_FAILED(api.md §7.3), 400 CURVE_TOO_MANY_POINTS·SOURCE_* 4종(§7.4)."""
+    assert E.CONSECUTIVE_RUNS_FAILED in E.JOB_ERROR_CODES
+    assert E.EngineFailure(E.CONSECUTIVE_RUNS_FAILED, "x").code == "CONSECUTIVE_RUNS_FAILED"
+    assert {E.CURVE_TOO_MANY_POINTS} | E.SOURCE_CONTENT_CODES <= E.VALIDATION_CODES
+    assert E.SOURCE_CONTENT_CODES == {"SOURCE_NOT_AVAILABLE", "SOURCE_FORMAT_UNSUPPORTED", "SOURCE_FORMAT_MISMATCH",
+                                      "SOURCE_TOO_LARGE"}
+    # SOURCE_FETCH_FALLBACK 의 reason 값 = 원본 내용 코드 4종 + 전송 실패 UPSTREAM_UNAVAILABLE (result.md §4.10)
+    assert (E.SOURCE_CONTENT_CODES | {E.UPSTREAM_UNAVAILABLE}) <= E.ALL_ERROR_CODES
+    assert not (E.WARNING_CODES & E.ALL_ERROR_CODES)
 
 
 # ---- recipe.md §7.1 / §7.2 ----

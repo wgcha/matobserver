@@ -28,11 +28,12 @@ EXPECTED_KEYS = {
     "paths": ["data_dir", "work_dir"],
     "jobstore": ["sqlite_path"],
     "api": ["host", "port", "page_default_limit", "page_max_limit", "idempotency_ttl_s",
-            "max_tests_per_job", "max_runs_per_test", "max_slots"],
+            "max_tests_per_job", "max_runs_per_test", "max_slots", "inline_max_points"],
     "auth": ["service_tokens", "admin_tokens"],
     "files": ["max_bytes"],
     "artifacts": ["retention_days"],
-    "matnexus": ["base_url", "token", "timeout_s", "curve_max_points", "probe_path"],
+    "matnexus": ["base_url", "token", "timeout_s", "curve_max_points", "probe_path", "source_fetch", "source_max_bytes",
+                 "source_max_points", "source_timeout_s", "source_match_rel_tol"],
     "worker": ["cancel_poll_s", "heartbeat_s"],
     "runtime": ["pid_dir"],
     "logging": ["dir", "max_bytes", "backups"],
@@ -46,7 +47,7 @@ EXPECTED_KEYS = {
                "d3plot_frames", "implicit.t_end_s", "explicit.loading_velocity_m_s", "explicit.max_ke_ratio",
                "license_retry.interval_s", "license_retry.max_wait_s"],
     "solver.lsdyna": ["executable", "version_command", "batch_command", "batch_env", "script", "mode", "ncpu", "precision", "termination_patterns",
-                      "license_error_patterns", "version_pattern"],
+                      "license_error_patterns", "version_pattern", "license_wait_patterns", "license_acquired_patterns"],
     "mesh": ["max_elements", "min_scaled_jacobian", "max_aspect_ratio", "volume_rel_tol_parametric",
              "volume_rel_tol_stp", "gmsh_threads", "jig.rigid_E_pa", "jig.rigid_poisson",
              "jig.rigid_density_kg_m3", "jig.platen_size_factor"],
@@ -54,7 +55,10 @@ EXPECTED_KEYS = {
     "engine": ["default_solver", "default_plasticity_mode", "default_seed", "stages.elastic.optimizer",
                "stages.plastic.optimizer", "stages.joint.enabled", "stages.joint.optimizer", "stages.joint.max_evaluations", "stages.joint.e_bound_rel", "elastic_stage.optimizer", "plastic_stage.optimizer", "stagnation.k", "stagnation.rel_tol", "abort_if_initial_all_failed",
                "stages.friction_check.enabled", "multi_test.rate_ratio_warn", "multi_test.temperature_tol_k",
-               "multi_test.zero_uncalibrated_compression_elastic"],
+               "multi_test.zero_uncalibrated_compression_elastic",
+               "selection_objective", "stages.joint.min_iterations", "stages.plastic.two_phase.enabled",
+               "stages.plastic.two_phase.min_plastic_slots", "stages.plastic.two_phase.first_fraction",
+               "abort_consecutive_failures"],
     "budget": ["default_max_evaluations", "max_evaluations_limit", "default_max_wall_time_s"],
     "alignment": ["unload_tol_rel", "dedup_tol_rel", "min_raw_points", "min_loading_fraction",
                   "contact_force_ratio", "toe_correction", "toe_fit_lo", "toe_fit_hi", "toe_fit_min_points",
@@ -62,7 +66,9 @@ EXPECTED_KEYS = {
                   "elastic_min_points", "plastic_min_points", "filter.kind", "filter.presample_points",
                   "filter.window", "filter.cfc_class", "output_oversample",
                   "elastic_dev_tol", "elastic_min_raw_points", "toe_method", "max_slope_window_frac", "max_slope_band",
-                  "max_slope_slope_tol"],
+                  "max_slope_slope_tol", "max_slope_knee_tol", "max_slope_search_shrink", "max_slope_search_max_iter",
+                  "noise_block_points", "noise_min_blocks", "noise_ratio_max", "output_rule", "output_elastic_min_steps",
+                  "output_max_steps"],
     "objective": ["region_weights", "shortfall_penalty", "failed_run_J", "scalar_floor", "similarity", "scalar_baseline_floor_rel"],
     "cases": ["dimension_merge_rel_tol"],
     "identifiability": ["precheck_mode", "min_points_per_param", "post_fit", "fd_step_rel", "max_extra_evals",
@@ -203,7 +209,11 @@ def _doc_keys() -> set[str]:
         section = cells[0].strip("`")
         # `\|` (표 안의 이스케이프된 파이프) 때문에 분할이 어긋날 수 있어 키 열은 원문에서 다시 잘라낸다
         key_cell = re.sub(r"\\\|", "/", line.strip().strip("|")).split("|")[1]
-        key_cell = re.sub(r"\(`[^`]*`\)", "", key_cell)  # `key`(`값`) 의 값 토큰은 키가 아니다
+        # `key`(`값`)·`key`(기본 … `값` …, (1.7) …) 의 괄호 안 토큰은 키가 아니다. 1.7 행은 괄호 안에 백틱 값·중첩 괄호가 있어
+        # 균형 괄호를 안쪽부터 모두 지운다(키는 괄호 밖에만 있다 — `(1.7) \`key\``처럼 괄호 표식이 키 앞에 와도 키는 남는다).
+        prev = None
+        while prev != key_cell:
+            prev, key_cell = key_cell, re.sub(r"\([^()]*\)", "", key_cell)
         for tok in re.findall(r"`([^`]+)`", key_cell):
             tok = tok.replace("[]", "")
             if not re.match(r"^[A-Za-z_][A-Za-z0-9_.{},]*$", tok):

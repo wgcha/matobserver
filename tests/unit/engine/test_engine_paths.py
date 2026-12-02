@@ -281,7 +281,9 @@ def test_o20_joint_stage(tmp_path):
     stages = [h["stage"] for h in svc.evals if h["stage"] != "diagnostics"]
     assert "joint" in term["per_stage"] and stages.index("joint") > stages.index("plastic")
     assert term["evaluations"] == len(stages) <= 60  # 예산 포함
-    assert term["per_stage"]["joint"]["evaluations"] <= 12  # ceil(0.2·60) 예약 상한
+    # (1.7) 예약 = max(ceil(0.2·60), 3·(d_j + 1)) = max(12, 3·(1 + 3 + 1)) = 15 (testspec.md §8.2 예약 하한)
+    assert term["per_stage"]["joint"]["reserved_evaluations"] == 15
+    assert term["per_stage"]["joint"]["evaluations"] <= 15
     eb = term["e_by_stage"][0]
     E1 = eb["elastic"]
     for h in svc.evals:

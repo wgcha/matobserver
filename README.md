@@ -4,21 +4,24 @@ MatNexus용 재료 역공학(FEMU) 엔진. 시험 하중–변위 곡선에 LS-D
 
 ## 현재 상태
 
-패키지 0.6.0 · 계약 schema 1.6 (2026-12-01)
+패키지 0.7.0 · 계약 schema 1.7 (2026-12-03)
 
 | 단계 | 내용 | 상태 |
 | --- | --- | --- |
 | 1차 3점굽힘 | 구현, G2(대리모델 가상 역식별) | 통과 |
 | 2차 압축 | 구현(원기둥·육면체, 마찰 μ 식별), G2-압축(기본 설정) | 통과 |
+| 계약 1.7 | 실솔버·실데이터 대비: 출력 간격 `region`, `max_slope` 직선성 가드, 잡음 비 R 보정, `lsq` 1.1.0, 선택 목적 Φ, joint 예산 하한, 모드 B plastic 2구간, 연속 실패 차단, 라이선스 대기 분류, MatNexus `/source` 원본 직접 조회. G2 전 항목을 1.7 기본 설정으로 재판정 | 통과(O-48, 원인 분리 미발동) |
 | G3 | 실제 LS-DYNA 실행 확인(사내 Windows PC) | 다음 단계 — [docs/lsdyna-checklist.md](docs/lsdyna-checklist.md) |
-| G4 | 실시험 곡선 식별, MatNexus 연동 | G3 이후 — [docs/matnexus-integration.md](docs/matnexus-integration.md) |
+| G4 | 실시험 곡선 식별, MatNexus 연동(직접 제출 + 수동 반입, G4-1·G4-2) | G3 이후 — [docs/matnexus-integration.md](docs/matnexus-integration.md) |
+| 계약 1.8 | 탄성 직접 산정·시험 종류별 E·카드(패키지 0.8.0) | 확정, 1.7 구현·v0.7.0 뒤 구현 |
 
 지원 범위와 알려진 한계:
 
 - 지금까지의 검증은 대리모델(해석식)과 가우시안 잡음 기준이다. 실제 솔버에서의 동작은 G3에서 확인한다.
-- **압축은 폴리머형 재료(σy/E ≈ 1.8%)만 검증됐다.** 금속형(σy/E ≈ 0.3%)은 대변형 압축에서 초기 기울기 맞춤이 경고 없이 틀릴 수 있어 지원 범위 밖이다(계약 1.7에서 가드·경고 후 확장).
-- 시험 곡선은 원본 해상도를 쓴다. MatNexus `/curve`는 LTTB 축약이라 잡음 추정이 과대해지므로 G4에서는 `/source` 원본을 쓴다.
-- 모드 B(다중 슬롯) 테이블 식별 1건은 알려진 미해결 과제다(strict xfail).
+- **압축은 폴리머형 재료(σy/E ≈ 1.8%)만 검증됐다.** 금속형(σy/E ≈ 0.3%)은 지원 범위 밖이다. 1.7은 초기 기울기 맞춤 구간의 꺾임을 감지해 탐색 영역을 줄이고 경고 `ALIGN_TOE_SEARCH_REDUCED`를 붙인다 — 테이블·J는 기준 안으로 들어오지만 E는 기준 밖이라, 이 경고가 붙은 결과의 E는 쓰지 않는다.
+- 1.7 기본값은 1.6과 다른 수치 규칙을 켠다(같은 요청도 결과가 조금 다르다). 1.6 결과 재현 설정은 [deploy.md](docs/contracts/deploy.md) §3.5.
+- 시험 곡선은 원본 해상도를 쓴다. MatNexus run을 주면 `/curve`가 축약(행 수 > 5000)일 때 matobserver가 `/source` 원본 파일을 직접 받는다(`source_fetch` 기본 `auto` — 못 받으면 `/curve`로 대체하고 경고). inline 제출은 재표본 없이 원본을 넣는다. 절차는 [docs/matnexus-integration.md](docs/matnexus-integration.md) §3.1.
+- 모드 B(다중 슬롯) 테이블 식별은 1.7 plastic 2구간으로 기준을 통과한다(O-28). 남은 xfail 3건은 금속형 균일 5000점·LTTB 경로(범위 밖, 경고 있음)다.
 - 결정의 근거와 날짜는 [docs/decisions.md](docs/decisions.md)에 있다.
 
 ## 문서

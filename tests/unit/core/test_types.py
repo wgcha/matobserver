@@ -39,7 +39,7 @@ FIELDS = {
     "ResponseWindow": ["x_min", "x_max", "split", "region_weights", "toe_method"],
     "ResponseDef": ["response_key", "kind", "test_channel", "axis", "extractor", "weight", "window", "evaluate_at", "scalar_baseline"],
     "EvalOutcome": ["J", "penalized", "components"],
-    "StopSignal": ["stop", "reason"],
+    "StopSignal": ["stop", "reason", "detail"],
     "SlotBinding": ["slot", "part_ids", "mid", "secid", "section", "lcid"],
     "OutputRequest": ["dt_out_s", "dt_plot_s", "dt_max_s", "history_nodes", "field_percentile"],
     "SimulationCase": ["case_id", "test_key", "recipe_ref", "recipe_dir", "manifest", "params_si",
@@ -53,7 +53,8 @@ FIELDS = {
     "SolverCapabilities": ["analysis_modes", "extractors", "material_keywords", "extension_keys",
                            "unit_system", "supports_overrides", "card_format", "model_dimensions", "material_families"],
     "RunOverrides": ["section_by_slot", "forbid_mass_scaling", "engine_params_si"],
-    "MaterialCapabilities": ["solvers", "solver_keyword", "stages", "produces_table", "rate_dependent", "family"],
+    "MaterialCapabilities": ["solvers", "solver_keyword", "stages", "produces_table", "rate_dependent", "family",
+                             "plastic_phase1_fixed"],
     "ReferencePointRequest": ["name", "locate", "kind"],
     "GeometrySpec": ["kind", "dimensions", "layers", "stack_axis", "stp_path", "placement",
                      "region_part_ids", "reference_points"],
@@ -113,6 +114,22 @@ def test_core_14_defaults_keep_13_semantics():
     assert nm.family == "j2_plasticity" and nm.blocks == {}
     assert set(nm.to_card_blocks()) == {"elastic", "table", "rate_table"}  # M4 불변
     assert T.ResponseWindow(None, None, "auto", None).toe_method is None
+
+
+def test_core_17_defaults_keep_16_semantics():
+    """(1.7) plugins.md §4.1·§4.3: 새 필드는 기본값이 1.6 동작 — 1.6 플러그인이 위치 인자로 만든 값이 그대로 유효하다."""
+    s = T.StopSignal(True, "converged")  # 1.6 플러그인 호출 형태
+    assert s.detail == "" and (s.stop, s.reason) == (True, "converged")
+    assert T.StopSignal(True, "exhausted", "frozen").detail == "frozen"
+    assert T.StopSignal(stop=False, reason="none") == T.StopSignal(False, "none", "")
+    caps = T.MaterialCapabilities(frozenset({"lsdyna"}), {"lsdyna": "MAT_024"}, frozenset({"elastic", "plastic"}), True, False)
+    assert caps.family == "j2_plasticity" and caps.plastic_phase1_fixed == ()
+    caps2 = T.MaterialCapabilities(frozenset({"lsdyna"}), {"lsdyna": "MAT_024"}, frozenset({"plastic"}), True, False,
+                                   plastic_phase1_fixed=("eps0",))
+    assert caps2.plastic_phase1_fixed == ("eps0",)
+    # diagnostics() 는 선택 메서드: Optimizer Protocol 멤버가 아니다(1.6 플러그인이 isinstance 를 통과해야 한다)
+    from matobserver.core.registry import required_members
+    assert "diagnostics" not in set(required_members(T.Optimizer)[1])
 
 
 def test_defaults_match_contract():

@@ -9,6 +9,10 @@
 
 `KEY_SPECS`가 §6 표의 전 키와 기본값의 단일 출처다. `config/matobserver.example.yaml`은 이 표와 같은 값을 담는다
 (단위 테스트가 일치를 검사한다). 기본값은 각 계약 문서 표의 괄호 값이며, 계약에 값이 없는 키는 `doc`에 "계약 값 없음"으로 표시했다.
+
+(1.7) 범위 검사(module-boundaries.md B-39): `KeySpec.gt`·`ge`·`lt`·`le`(수치 키), `regex_items`(정규식 목록 키). 범위 밖 값은
+파일·환경변수·`with_overrides` 어느 경로든 `ConfigError`(설정 로드 오류). `config_hash`(engine/finalize.py)는 접두 `alignment.`·
+`engine.` 등으로 하위집합을 고르므로 1.7 새 `alignment.*`·`engine.*` 키가 자동으로 들어가고 `api.*`·`solver.lsdyna.*`·`matnexus.*`는 밖이다.
 """
 
 from __future__ import annotations
@@ -68,6 +72,11 @@ class KeySpec:
     types: tuple[type, ...] | None = None  # None이면 기본값 타입에서 추론
     choices: tuple[Any, ...] | None = None
     gt: float | None = None  # 수치 하한(배타): 값 > gt 이어야 한다
+    # (1.7) 범위 검사(module-boundaries.md B-39). 수치 값에만 적용하고 null 허용 키의 null은 검사하지 않는다.
+    ge: float | None = None  # 수치 하한(포함): 값 >= ge
+    lt: float | None = None  # 수치 상한(배타): 값 < lt
+    le: float | None = None  # 수치 상한(포함): 값 <= le
+    regex_items: bool = False  # (1.7) 값이 정규식 문자열 목록(원소가 str이고 re.compile 가능)
 
     def accepted_types(self) -> tuple[type, ...]:
         if self.types is not None:
@@ -89,8 +98,9 @@ class KeySpec:
 
 
 def _k(key: str, default: Any, doc: str, *, types: tuple[type, ...] | None = None,
-       choices: tuple[Any, ...] | None = None, gt: float | None = None) -> KeySpec:
-    return KeySpec(key, default, doc, types, choices, gt)
+       choices: tuple[Any, ...] | None = None, gt: float | None = None, ge: float | None = None,
+       lt: float | None = None, le: float | None = None, regex_items: bool = False) -> KeySpec:
+    return KeySpec(key, default, doc, types, choices, gt, ge, lt, le, regex_items)
 
 
 _PLACEHOLDER = "미결(U-2): 자리표시값, plan 해석 예산 결정 대기"
@@ -110,6 +120,8 @@ KEY_SPECS: Final[tuple[KeySpec, ...]] = (
     _k("api.max_tests_per_job", 8, "api.md §4.2 tests 1..N"),
     _k("api.max_runs_per_test", 20, "api.md §4.2 시험당 run 1..N"),
     _k("api.max_slots", 8, "api.md §4.3 slots 1..N"),
+    _k("api.inline_max_points", 200000,
+       "api.md §4.5(1.7): inline run 채널당 점 수 상한, 초과 400 CURVE_TOO_MANY_POINTS (1.6은 상한 없음)"),
     _k("auth.service_tokens", [], "api.md §2: [{name, sha256}] (평문 저장 금지)"),
     _k("auth.admin_tokens", [], "api.md §2: [{name, sha256}] (서비스 범위 + /v1/admin/*)"),
     _k("files.max_bytes", 209715200, "api.md §4.1: 업로드 파일 최대 크기(기본 200 MiB)"),
@@ -120,6 +132,15 @@ KEY_SPECS: Final[tuple[KeySpec, ...]] = (
     _k("matnexus.timeout_s", 30.0, f"api.md §2 ({_NO_VALUE})", types=_NUM),
     _k("matnexus.curve_max_points", 5000, "result.md §4.11 예시 traceability.matnexus.curve_max_points"),
     _k("matnexus.probe_path", "/api/test-runs?limit=1", "deploy.md §2.2 D09(1.3): doctor 연결·토큰 확인용 GET 경로"),
+    _k("matnexus.source_fetch", "auto",
+       "api.md §4.2·§4.5.2(1.7): /curve 가 축약인 run 의 원본 /source 조회 (off = 1.6). 요청 tests[].source_fetch 가 우선",
+       choices=("auto", "require", "off")),
+    _k("matnexus.source_max_bytes", 52428800, "api.md §4.5.2(1.7): 원본 파일 바이트 상한(50 MiB) -> SOURCE_TOO_LARGE",
+       gt=0),
+    _k("matnexus.source_max_points", 200000, "api.md §4.5.2(1.7): 원본 표 행 수 상한 -> SOURCE_TOO_LARGE", gt=0),
+    _k("matnexus.source_timeout_s", 120, "api.md §4.5.2(1.7): /source 받기 시간 상한(s)", types=_NUM, gt=0),
+    _k("matnexus.source_match_rel_tol", 1e-6,
+       "testspec.md §5.5(1.7): /source 열 대조 허용치 r (절대항 r*S_c 와 결합), 범위 (0, 1e-3]", types=_NUM, gt=0, le=1e-3),
     _k("worker.cancel_poll_s", 5, "api.md §4.12: 워커 취소 폴링(s)", types=_NUM),
     _k("worker.heartbeat_s", 10, "deploy.md §2.1(1.3): 워커 하트비트 주기(s)", types=_NUM),
     # ---- runtime · logging · doctor (deploy.md §1.8, §2) ----
@@ -179,6 +200,11 @@ KEY_SPECS: Final[tuple[KeySpec, ...]] = (
        r"(?:(?P<mode>(?i:smp|mpp))\s+(?P<prec>[sd])\s+)?(?P<ver>R\d+(?:\.\d+)*[^\s|]*)",
        "d3hsp/messag에서 버전 문자열을 뽑는 정규식. 이름 그룹 ver/mode/prec (\"mpp d R16.1.0\" -> \"R16.1.0 MPP d\") "
        f"({_NO_VALUE})"),
+    _k("solver.lsdyna.license_wait_patterns", [],
+       "plugins.md §4.2(1.7): 라이선스 대기 문구 정규식 목록. 비면 분류 없음(1.6). 문구는 G3-16 확인 뒤 사내 설정에만",
+       regex_items=True),
+    _k("solver.lsdyna.license_acquired_patterns", [],
+       "plugins.md §4.2(1.7): 라이선스 획득 문구 정규식 목록. 로그에 있으면 대기로 분류하지 않음", regex_items=True),
     # ---- mesh · geometry ----
     _k("mesh.max_elements", 200000, f"plugins.md §4.4 MeshOptions.max_elements ({_NO_VALUE})"),
     _k("mesh.min_scaled_jacobian", 0.2, "plugins.md §5.4 G2", types=_NUM),
@@ -200,8 +226,22 @@ KEY_SPECS: Final[tuple[KeySpec, ...]] = (
     _k("engine.stages.plastic.optimizer", "lsq", "plugins.md §4.1(1.1): 탄소성 단계 기본 최적화기 (1.0 은 bo)"),
     _k("engine.stages.joint.enabled", True, "plugins.md §4.1(1.2): 공동 재정밀화 단계 사용", types=(bool,)),
     _k("engine.stages.joint.optimizer", "lsq", "plugins.md §4.1(1.2): joint 단계 최적화기"),
-    _k("engine.stages.joint.max_evaluations", None, "plugins.md §4.1(1.2): joint 상한 (null -> ceil(0.2*N))", types=_INT_OR_NONE),
+    _k("engine.stages.joint.max_evaluations", None,
+       "plugins.md §4.1(1.2): joint 상한 (null -> (1.7) max(ceil(0.2*N), min_iterations*(d_j+1)), 1.6은 ceil(0.2*N); "
+       "명시값은 하한 없이 그대로, testspec.md §8.2)", types=_INT_OR_NONE),
     _k("engine.stages.joint.e_bound_rel", 0.05, "plugins.md §4.1(1.2): joint 단계 E 범위 ±상대폭", types=_NUM),
+    _k("engine.stages.joint.min_iterations", 3,
+       "testspec.md §8.2(1.7): joint 예약 하한 반복 수 n_it (정수 >= 0, 0 = 1.6). max_evaluations 명시값이 있으면 미적용", ge=0),
+    _k("engine.stages.plastic.two_phase.enabled", True, "testspec.md §8.7(1.7): 모드 B plastic 2구간 사용", types=(bool,)),
+    _k("engine.stages.plastic.two_phase.min_plastic_slots", 2,
+       "testspec.md §8.7(1.7): 2구간 적용 소성 슬롯 수 하한 k_p (정수 >= 2)", ge=2),
+    _k("engine.stages.plastic.two_phase.first_fraction", 0.4, "testspec.md §8.7(1.7): 1구간 예산 비율 r, 범위 0.1-0.9",
+       types=_NUM, ge=0.1, le=0.9),
+    _k("engine.selection_objective", "residual_sq",
+       "testspec.md §8(1.7): 단계 최적·정체·joint 채택 기준 (residual_sq = Φ, j_plus_reg = 1.2-1.6 규칙)",
+       choices=("residual_sq", "j_plus_reg")),
+    _k("engine.abort_consecutive_failures", 5,
+       "testspec.md §8.8(1.7): 곡선 없는 평가 연속 n_f 회면 잡 실패 CONSECUTIVE_RUNS_FAILED (정수 >= 0, 0 = 끔)", ge=0),
     _k("engine.elastic_stage.optimizer", None, "1.0 별칭: 값이 있으면 engine.stages.elastic.optimizer 가 기본일 때 그 값을 쓴다", types=_STR_OR_NONE),
     _k("engine.plastic_stage.optimizer", None, "1.0 별칭: 값이 있으면 engine.stages.plastic.optimizer 가 기본일 때 그 값을 쓴다", types=_STR_OR_NONE),
     _k("engine.stagnation.k", 5, f"plugins.md §4.1: 연속 k회 정체 ({_NO_VALUE})"),
@@ -244,6 +284,26 @@ KEY_SPECS: Final[tuple[KeySpec, ...]] = (
     _k("alignment.max_slope_band", 0.7, "testspec.md §5.2(1.6: 0.7, 1.4-1.5: 0.9): k >= band * k_max (G3-8)", types=_NUM),
     _k("alignment.max_slope_slope_tol", 0.03, "testspec.md §5.2(1.6): 창 기울기 잡음 허용 tau (> 0, 창 폭 w_n) (G3-8)", types=_NUM,
        gt=0.0),
+    # ---- (1.7) alignment: §5.2 직선성 검사, §5.3 출력 간격, §5.4 잡음 백색성 비 ----
+    _k("alignment.max_slope_knee_tol", 0.25, "testspec.md §5.2(1.7): 맞춤 구간 꺾임 허용 knee_tol, 범위 0.1-0.5",
+       types=_NUM, ge=0.1, le=0.5),
+    _k("alignment.max_slope_search_shrink", 0.5, "testspec.md §5.2(1.7): 탐색 영역 축소 비 eta, 범위 0 < eta < 1",
+       types=_NUM, gt=0.0, lt=1.0),
+    _k("alignment.max_slope_search_max_iter", 8,
+       "testspec.md §5.2(1.7): 탐색 영역 축소 최대 횟수 (정수 >= 0, 0 = 직선성 검사 끔 = 1.6)", ge=0),
+    _k("alignment.noise_block_points", 8, "testspec.md §5.4(1.7): 블록 평균 점 수 m (정수 >= 2)", ge=2),
+    _k("alignment.noise_min_blocks", 32, "testspec.md §5.4(1.7): R 계산 최소 블록 수 (정수 >= 2)", ge=2),
+    _k("alignment.noise_ratio_max", 1.5,
+       "testspec.md §5.4(1.7): 잡음 백색성 비 R 임계 (>= 1, 넘으면 CURVE_NOISE_NOT_WHITE·σ̂ 보정. 1.6 동작은 1e9)",
+       types=_NUM, ge=1.0),
+    _k("alignment.output_rule", "region", "testspec.md §5.3(1.7): 해석 출력 간격 규칙 (grid_min = 1.0-1.6)",
+       choices=("region", "grid_min")),
+    _k("alignment.output_elastic_min_steps", 20,
+       "testspec.md §5.3(1.7): 탄성 구간 출력 스텝 n_e, 범위 정수 1-1000 (적용값 = max(설정값, 4*toe_fit_min_points))",
+       ge=1, le=1000),
+    _k("alignment.output_max_steps", None,
+       "testspec.md §5.3(1.7): 출력 스텝 수 상한 (null = 상한 없음, > 0; 넘으면 OUTPUT_INTERVAL_CAPPED) (G3-15)",
+       types=_INT_OR_NONE, gt=0),
     # ---- objective · cases · identifiability ----
     _k("objective.region_weights", {"elastic": 1.0, "plastic": 1.0}, "testspec.md §8: 구간 가중 w_k", types=(dict,)),
     _k("objective.shortfall_penalty", 1.0, "testspec.md §5 8단계 / §8 λ_s", types=_NUM),
@@ -382,8 +442,24 @@ def _validate(key: str, value: Any) -> Any:
             raise ConfigError(f"config key {key!r}: expected {_type_name(types)}, got {type(value).__name__} ({value!r})")
     if spec.choices is not None and value not in spec.choices:
         raise ConfigError(f"config key {key!r}: must be one of {list(spec.choices)}, got {value!r}")
-    if spec.gt is not None and isinstance(value, (int, float)) and not value > spec.gt:
-        raise ConfigError(f"config key {key!r}: must be > {spec.gt:g}, got {value!r}")
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        # `not (value op bound)` 꼴이라 NaN 은 어느 경계에서든 거절된다.
+        if spec.gt is not None and not value > spec.gt:
+            raise ConfigError(f"config key {key!r}: must be > {spec.gt:g}, got {value!r}")
+        if spec.ge is not None and not value >= spec.ge:
+            raise ConfigError(f"config key {key!r}: must be >= {spec.ge:g}, got {value!r}")
+        if spec.lt is not None and not value < spec.lt:
+            raise ConfigError(f"config key {key!r}: must be < {spec.lt:g}, got {value!r}")
+        if spec.le is not None and not value <= spec.le:
+            raise ConfigError(f"config key {key!r}: must be <= {spec.le:g}, got {value!r}")
+    if spec.regex_items and isinstance(value, list):
+        for i, item in enumerate(value):
+            if not isinstance(item, str):
+                raise ConfigError(f"config key {key!r}: item {i} must be a regex string, got {type(item).__name__} ({item!r})")
+            try:
+                re.compile(item)
+            except re.error as e:
+                raise ConfigError(f"config key {key!r}: item {i} is not a valid regex ({item!r}): {e}") from e
     return value
 
 
@@ -405,7 +481,17 @@ def _flatten_into(flat: dict[str, Any], node: Any, prefix: str, origin: str, unk
             raise ConfigError(f"{origin}: unknown config key {path!r}")
 
 
+def _coerce(key: str, value: Any) -> Any:
+    """YAML 1.1(PyYAML)은 `off`·`no`·`false`를 bool False로 읽는다. 허용값에 `off`가 있는 문자열 키((1.7) `matnexus.source_fetch`,
+    deploy.md §3.5 「`matnexus.source_fetch: off`」)는 False를 `off`로 되돌린다(파일·환경변수 모두). 그 밖의 키는 그대로."""
+    spec = SPECS_BY_KEY[key]
+    if value is False and spec.choices is not None and "off" in spec.choices:
+        return "off"
+    return value
+
+
 def _assign(flat: dict[str, Any], key: str, value: Any, origin: str) -> None:
+    value = _coerce(key, value)
     if key in _DICT_KEYS and isinstance(value, Mapping):
         merged = dict(flat[key])
         merged.update(value)  # 사전 값 키는 기본값 위에 얹어 병합

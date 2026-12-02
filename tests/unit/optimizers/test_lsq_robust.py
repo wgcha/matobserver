@@ -325,7 +325,7 @@ def test_restore_accepts_1_0_0_state_without_new_keys():
     st = json.loads(json.dumps(o.state()))
     for k in ("gn_off", "robust"):
         st["impl"].pop(k)
-    for k in ("fd_scale", "frozen_streak", "reuse"):
+    for k in ("fd_scale", "frozen_streak", "reuse", "stop_detail"):
         st["impl"].pop(k)
     for e in st["impl"]["plan"]:
         for k in ("bad", "var", "retry"):

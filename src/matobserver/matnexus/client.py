@@ -16,11 +16,19 @@ MatNexus 는 수정하지 않는다. 쓰는 엔드포인트(openapi.json 기준)
 
 곡선 채널은 `(채널, force)` 쌍으로 가져온다. LTTB 축약은 쌍마다 달라 길이가 `max_points` 를 넘는 곡선에서는 채널 간 표본이 어긋날 수 있다.
 힘 배열이 첫 쌍과 같지 않은 채널은 버리고 `conditions["_dropped_channels"]` 에 기록한다 (행 수 ≤ `matnexus.curve_max_points` 면 무손실).
+
+(1.7, api.md §4.5.1·§4.5.2) `/curve` 응답 `row_count`(축약 전 원본 행 수) ≤ `curve_max_points` 면 무손실(`curve_source = original`),
+넘으면 축약(`downsampled`). 축약이고 `source_fetch` 가 `auto`·`require` 면 원본 파일 `GET /api/test-runs/{id}/source` 를 받아
+(`matnexus.source.*` — 크기 사전·받는 중 검사, sha256 대조, 표 읽기, `/curve` 값 대조) 채널을 원본 행으로 바꾼다(`curve_fetch = source`).
+원본 내용 실패는 `require` 면 `SourceContentError`(400), `auto` 면 `/curve` 로 대체하고 `specimen_meta.source_fallback` 에 사유를 남긴다.
+전송 실패(연결·시간 초과·끊김·5xx)는 `require` 면 `UpstreamUnavailable`(502), `auto` 면 대체(사용자 결정 E1). `/source` 401/403 은 모드 무관 502.
 """
 
 from __future__ import annotations
 
-from typing import Any, Mapping
+import hashlib
+import time
+from typing import Any, Callable, Mapping, Sequence
 
 import httpx
 import numpy as np
@@ -30,6 +38,9 @@ from ..core.config import Config
 from ..core.errors import MatObserverError
 from ..core.hashing import sha256_json
 from ..core.types import RunRecord
+from .source import (CURVE_DOWNSAMPLED, CURVE_FETCH_CURVE, CURVE_FETCH_SOURCE, CURVE_ORIGINAL, CurvePair, SourceContentError,
+                     SourceOptions, SourceTransportError, match_source_channels, normalized_sha256, not_available,
+                     read_source_table, too_large_bytes)
 
 READY_STATUSES = frozenset({"parsed", "imported"})
 FORCE = "force"
@@ -66,6 +77,8 @@ class MatNexusClient:
         transport: httpx.BaseTransport | None = None,
         client: httpx.Client | None = None,
         dimension_sources: Mapping[str, str] | None = None,
+        source_options: SourceOptions | None = None,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self.base_url = (base_url or "").rstrip("/")
         self.token = token
@@ -75,6 +88,9 @@ class MatNexusClient:
         self._transport = transport
         #: MatNexus test_type_key -> "specimen" | "run_effective". 없는 키는 `specimen`(1.3 동작).
         self.dimension_sources: dict[str, str] = dict(dimension_sources or {})
+        #: (1.7) `/source` 조회 설정 (`matnexus.source_max_bytes`·`source_max_points`·`source_timeout_s`·`source_match_rel_tol`)
+        self.source_options = source_options or SourceOptions()
+        self._mono = monotonic
 
     @classmethod
     def from_config(cls, config: Config, *, transport: httpx.BaseTransport | None = None) -> "MatNexusClient":
@@ -89,8 +105,12 @@ class MatNexusClient:
                 sources[tt_key] = str(config.get(f"testspec.{name}.dimension_source"))
             except Exception:  # noqa: BLE001 - 키가 없는 설정(구버전)은 기본값
                 pass
+        opts = SourceOptions(max_bytes=int(config.get("matnexus.source_max_bytes")),
+                             max_points=int(config.get("matnexus.source_max_points")),
+                             timeout_s=float(config.get("matnexus.source_timeout_s")),
+                             rel_tol=float(config.get("matnexus.source_match_rel_tol")))
         return cls(config.get("matnexus.base_url"), token, config.get("matnexus.timeout_s"),
-                   config.get("matnexus.curve_max_points"), transport=transport, dimension_sources=sources)
+                   config.get("matnexus.curve_max_points"), transport=transport, dimension_sources=sources, source_options=opts)
 
     # ------------------------------------------------------------------ HTTP
     def _http(self) -> httpx.Client:
@@ -98,12 +118,16 @@ class MatNexusClient:
             self._client = httpx.Client(timeout=self.timeout_s, transport=self._transport)
         return self._client
 
+    def _headers(self, accept: str) -> dict[str, str]:
+        headers = {"Accept": accept}
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+        return headers
+
     def _get(self, path: str, params: Mapping[str, Any] | None = None, *, missing_ok: bool = False) -> Any:
         if not self.base_url:
             raise UpstreamUnavailable("matnexus.base_url 이 설정되지 않았습니다.")
-        headers = {"Accept": "application/json"}
-        if self.token:
-            headers["Authorization"] = f"Bearer {self.token}"
+        headers = self._headers("application/json")
         try:
             resp = self._http().get(self.base_url + path, params=dict(params or {}), headers=headers, timeout=self.timeout_s)
         except httpx.HTTPError as e:  # 타임아웃·연결 실패 등
@@ -138,6 +162,43 @@ class MatNexusClient:
         """(x, y) 채널 쌍. 채널이 없으면 None (MatNexus 422)."""
         return self._get(f"/api/test-runs/{run_id}/curve",
                          {"x": x, "y": y, "max_points": self.curve_max_points}, missing_ok=True)
+
+    def get_source(self, run_id: str) -> bytes:
+        """(1.7) 원본 파일 바이트 `GET /api/test-runs/{id}/source` (api.md §4.5.2 4단계).
+
+        스트리밍으로 받으며 누적 바이트가 `source_max_bytes` 를 넘는 순간 끊는다(`SOURCE_TOO_LARGE`), 전체 시간 상한 `source_timeout_s`.
+        404 -> `SOURCE_NOT_AVAILABLE`(`http_404`), 401/403·그 밖의 4xx -> `UpstreamUnavailable`(모드 무관 502),
+        연결 오류·시간 초과·받는 중 끊김·5xx -> `SourceTransportError`.
+        """
+        if not self.base_url:
+            raise UpstreamUnavailable("matnexus.base_url 이 설정되지 않았습니다.")
+        opts = self.source_options
+        deadline = self._mono() + float(opts.timeout_s)
+        url = self.base_url + f"/api/test-runs/{run_id}/source"
+        try:
+            with self._http().stream("GET", url, headers=self._headers("application/octet-stream"),
+                                     timeout=httpx.Timeout(float(opts.timeout_s))) as resp:
+                st = resp.status_code
+                if st == 404:
+                    raise not_available("http_404")
+                if st in (401, 403):
+                    raise UpstreamUnavailable(f"MatNexus 인증 실패 (HTTP {st})")
+                if st >= 500:
+                    raise SourceTransportError("http_5xx", st)
+                if st != 200:
+                    raise UpstreamUnavailable(f"MatNexus 가 예상하지 못한 응답을 보냈습니다 (HTTP {st})")
+                buf = bytearray()
+                for chunk in resp.iter_bytes():
+                    buf += chunk
+                    if len(buf) > opts.max_bytes:
+                        raise too_large_bytes(len(buf), opts.max_bytes)
+                    if self._mono() > deadline:
+                        raise SourceTransportError("timeout")
+                return bytes(buf)
+        except httpx.TimeoutException as e:
+            raise SourceTransportError("timeout") from e
+        except httpx.HTTPError as e:  # 연결 실패·받는 중 끊김(프로토콜 오류 포함)
+            raise SourceTransportError("connection") from e
 
     def get_specimen_sizes(self, specimen_id: str) -> dict[str, Any]:
         """`SpecimenSizesOut` 원본(없으면 빈 매핑)."""
@@ -184,27 +245,44 @@ class MatNexusClient:
         return v if v in DIMENSION_SOURCES else DEFAULT_DIMENSION_SOURCE
 
     # ------------------------------------------------------------------ RunRecord
-    def fetch_run_record(self, run_id: str) -> RunRecord:
-        detail = self.get_run(run_id)
-        status = detail.get("status")
-        if status not in READY_STATUSES:
-            why = detail.get("parse_error") or f"status={status}"
-            raise RunUnreadable(f"{run_id}: {why}")
-        channel_keys = [str(c) for c in (detail.get("channels") or [])]
+    @staticmethod
+    def channel_keys_of(detail: Mapping[str, Any]) -> list[str]:
+        """run 채널 목록: (1.7) `curves[0].channels`(첫 곡선 = 압축·굽힘 파일의 단일 표), 없으면 1.4 `channels`."""
+        curves = detail.get("curves") or []
+        if curves and isinstance(curves[0], Mapping) and curves[0].get("channels"):
+            return [str(c) for c in curves[0]["channels"]]
+        return [str(c) for c in (detail.get("channels") or [])]
+
+    def _curve_channels(self, run_id: str, channel_keys: Sequence[str]
+                        ) -> tuple[dict[str, np.ndarray], list[str], dict[str, CurvePair], int | None, int]:
+        """1.6 `/curve` 경로: (channels, dropped, 쌍별 응답, row_count, 최대 점 수)."""
         channels: dict[str, np.ndarray] = {}
         dropped: list[str] = []
+        pairs: dict[str, CurvePair] = {}
+        row_count: int | None = None
+        n_max = 0
+
+        def take(body: Mapping[str, Any] | None) -> list[Any]:
+            nonlocal row_count, n_max
+            pts = (body or {}).get("points") or []
+            rc = (body or {}).get("row_count")
+            if row_count is None and isinstance(rc, int) and not isinstance(rc, bool):
+                row_count = int(rc)
+            n_max = max(n_max, len(pts))
+            return pts
+
         if FORCE in channel_keys:
             force: np.ndarray | None = None
             for ch in channel_keys:
                 if ch == FORCE:
                     continue
-                body = self.get_curve(run_id, ch, FORCE)
-                pts = (body or {}).get("points") or []
+                pts = take(self.get_curve(run_id, ch, FORCE))
                 if not pts:
                     dropped.append(ch)
                     continue
-                arr = np.asarray(pts, dtype=float)
-                xs, ys = arr[:, 0], arr[:, 1]
+                cp = CurvePair.from_points(ch, pts)
+                pairs[ch] = cp
+                xs, ys = cp.xs, cp.ys
                 if force is None:
                     force = ys
                     channels[FORCE] = ys
@@ -213,10 +291,52 @@ class MatNexusClient:
                     continue
                 channels[ch] = xs
             if force is None:  # force 외 채널이 없다: (force, force) 쌍으로 힘만 가져온다
-                body = self.get_curve(run_id, FORCE, FORCE)
-                pts = (body or {}).get("points") or []
+                pts = take(self.get_curve(run_id, FORCE, FORCE))
                 if pts:
                     channels[FORCE] = np.asarray(pts, dtype=float)[:, 1]
+        return channels, dropped, pairs, row_count, n_max
+
+    def _is_downsampled(self, row_count: int | None, n_points: int) -> bool:
+        """(1.7) `/curve` 축약 판정: 응답 `row_count`(축약 전 행 수) > `curve_max_points`. row_count 가 없는 응답은 점 수 = 상한."""
+        if row_count is not None:
+            return row_count > self.curve_max_points
+        return n_points >= self.curve_max_points
+
+    def _source_channels(self, run_id: str, detail: Mapping[str, Any], pairs: Mapping[str, CurvePair], required_x: str | None,
+                         channel_keys: Sequence[str], row_count: int | None) -> tuple[dict[str, np.ndarray], list[str]]:
+        """api.md §4.5.2 3–7단계. 원본 내용 실패 `SourceContentError`, 전송 실패 `SourceTransportError`."""
+        opts = self.source_options
+        sb = detail.get("source_bytes")
+        if isinstance(sb, int) and not isinstance(sb, bool) and sb > opts.max_bytes:
+            raise too_large_bytes(sb, opts.max_bytes)
+        fname = detail.get("source_filename")
+        if not fname:
+            raise not_available("no_source")
+        data = self.get_source(run_id)
+        want = normalized_sha256(detail.get("source_sha256"))
+        if want is not None and hashlib.sha256(data).hexdigest() != want:
+            raise not_available("sha256_mismatch")
+        table = read_source_table(data, parser_version=detail.get("parser_version"), source_filename=str(fname),
+                                  max_points=opts.max_points)
+        res = match_source_channels(table, pairs, required_x=required_x, channel_order=channel_keys, rel_tol=opts.rel_tol,
+                                    row_count=row_count)
+        return res.channels, res.dropped
+
+    def fetch_run_record(self, run_id: str, *, source_fetch: str = "off",
+                         select_x: Callable[[Sequence[str]], str | None] | None = None) -> RunRecord:
+        """MatNexus run -> RunRecord.
+
+        (1.7) `source_fetch`: `off`(1.6 동작, 기본) | `auto` | `require` (api.md §4.5.2). `select_x(채널 목록)`: TestSpec 변위 채널
+        선택 함수로 필수 x 채널을 정한다(규칙은 TestSpec 소관, ValueError 면 고를 채널이 없음 -> 원본 조회를 하지 않는다 — 그 run 은
+        검증 ⑤ 의 채널 사유로 거절된다).
+        """
+        detail = self.get_run(run_id)
+        status = detail.get("status")
+        if status not in READY_STATUSES:
+            why = detail.get("parse_error") or f"status={status}"
+            raise RunUnreadable(f"{run_id}: {why}")
+        channel_keys = self.channel_keys_of(detail)
+        channels, dropped, pairs, row_count, n_max = self._curve_channels(run_id, channel_keys)
         dims: dict[str, float] = {}
         dim_sources: dict[str, str] = {}
         specimen_id = detail.get("specimen_id")
@@ -228,13 +348,37 @@ class MatNexusClient:
         if self.dimension_source_for(test_type_key) == SOURCE_RUN_EFFECTIVE:
             dims, dim_sources = self.get_run_effective_dimensions(run_id)
         area = sizes.get("area")
+        downsampled = self._is_downsampled(row_count, n_max)
         meta: dict[str, Any] = {
             "cross_section": sizes.get("cross_section"),
             "area_m2": float(area) if isinstance(area, (int, float)) and not isinstance(area, bool) else None,
             "standard": sizes.get("standard"),
             "curve_origin": detail.get("curve_origin") or "measured",
             "dimension_sources": dim_sources,
+            "curve_source": CURVE_DOWNSAMPLED if downsampled else CURVE_ORIGINAL,
+            "curve_fetch": CURVE_FETCH_CURVE,
         }
+        if downsampled and source_fetch in ("auto", "require"):
+            try:
+                required_x = select_x(channel_keys) if select_x is not None else None
+            except ValueError:
+                required_x = None
+                select_ok = False
+            else:
+                select_ok = True
+            if select_ok:
+                try:
+                    channels, dropped = self._source_channels(run_id, detail, pairs, required_x, channel_keys, row_count)
+                    meta["curve_source"] = CURVE_ORIGINAL
+                    meta["curve_fetch"] = CURVE_FETCH_SOURCE
+                except SourceContentError as e:
+                    if source_fetch == "require":
+                        raise
+                    meta["source_fallback"] = {"reason": e.code, **e.context}
+                except SourceTransportError as e:
+                    if source_fetch == "require":
+                        raise UpstreamUnavailable(str(e)) from e
+                    meta["source_fallback"] = e.fallback_context()
         conditions = dict(detail.get("conditions") or {})
         if dropped:
             conditions["_dropped_channels"] = dropped

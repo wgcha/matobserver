@@ -1,7 +1,7 @@
 """d3hsp/messag 판독: 종료 판정, 버전, 라이선스 오류, 수렴 실패, 초기 관통 (plugins.md §4.2, recipe.md §7.2).
 
-문구·정규식은 설정(`solver.lsdyna.termination_patterns`, `license_error_patterns`, `version_pattern`)과
-플러그인 옵션(`divergence_patterns`, `penetration_pattern`)에서만 온다.
+문구·정규식은 설정(`solver.lsdyna.termination_patterns`, `license_error_patterns`, `version_pattern`, (1.7)
+`license_wait_patterns`·`license_acquired_patterns`)과 플러그인 옵션(`divergence_patterns`, `penetration_pattern`)에서만 온다.
 
 MPP: `messag` 대신 랭크별 `mes0000`, `mes0001`, ... 을 쓴다(d3hsp 는 같은 이름). 판정은 모든 `mes####`를 읽는다.
 버전 정규식에 이름 그룹 `ver`(필수)·`mode`·`prec`가 있으면 "R16.1.0 MPP d" 형태로 정규화한다.
@@ -108,6 +108,23 @@ def judge(logs: Mapping[str, str], *, termination_patterns: Mapping[str, Sequenc
     if div is not None:
         return TerminationInfo("diverged", div, version)
     return TerminationInfo("unknown", "", version)
+
+
+def license_wait_evidence(logs: Mapping[str, str], *, wait_patterns: Sequence[str],
+                          acquired_patterns: Sequence[str]) -> tuple[str | None, str | None]:
+    """(1.7) 라이선스 대기 분류 조건 (a)·(c)의 로그 근거 (plugins.md §4.2, testspec.md §8.8): (대기 문구 첫 일치, 획득 문구
+    첫 일치). 로그 전체(d3hsp·messag·MPP mes####·배치 표준 출력 `mo_run.log`)를 파일마다 찾는다(끝부분 한정 없음 — 대기
+    문구는 기동 직후에 찍히고 획득 문구는 그 뒤 어디든 올 수 있다). 패턴 목록이 비면 그 항목은 None."""
+    texts = [normalize_newlines(logs[n]) for n in (list(LOG_FILES) + sorted(set(logs) - set(LOG_FILES))) if n in logs]
+
+    def first(patterns: Sequence[str]) -> str | None:
+        for t in texts:
+            hit = _search(patterns, t)
+            if hit is not None:
+                return hit
+        return None
+
+    return first(wait_patterns), first(acquired_patterns)
 
 
 def initial_penetration_mm(d3hsp_text: str, pattern: str) -> float | None:

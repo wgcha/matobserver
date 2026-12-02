@@ -9,6 +9,8 @@
 모으는 것 (docs/lsdyna-checklist.md §3):
   LS-DYNA 버전, 정상/오류 종료 문구, binout 블록·변수 목록, 평가 1회 스텝 수·소요 시간(굽힘·압축 최소 케이스),
   implicit 수렴 실패·explicit 폴백 여부, 라이선스 대기 관찰용 타임스탬프, 디스크 사용량, 로그 발췌.
+  (1.7) 압축 출력 간격 규칙 grid_min 대 region 비교(스텝 수·시간·하중–변위 차, G3-15 ②), 라이선스 대기·획득 문구
+  설정의 패턴별 일치 여부(불리언)와 실행기 대기 분류 조건 대조(G3-16 ①).
 
 결과 파일은 공개 게시(GitHub 이슈 댓글)를 전제로 한다. 보고서의 모든 문자열은 필드별 규칙표(`FIELD_RULES`)의
 「닫힌 어휘(이 파일의 고정 목록) / 닫힌 형식(버전·시각 같은 정규식 전체 일치)」 중 하나여야 하고, 숫자·불리언 외에는
@@ -39,6 +41,8 @@ import getpass
 import importlib.util
 import ipaddress
 import json
+import math
+import numbers
 import os
 import platform
 import re
@@ -62,6 +66,12 @@ ERROR_DECK_TIMEOUT_S = 300.0  # 오류 덱 케이스의 기본 시간 상한(--t
 STARTUP_DELAY_WARN_S = 120.0  # 첫 로그가 이보다 늦게 생기면 라이선스 대기열 의심(G3-L)
 #: 공칭 Ω1(탄성 구간) 비율 — 엔진 출력 간격 규칙을 흉내 내는 「조밀」 압축 케이스용 (설계 검토 H3: 압축 1–5%)
 DENSE_ELASTIC_FRACTION = 0.03
+#: (1.7, G3-15) 굽힘 G2 픽스처의 Ω1 비율 하한(0.2–0.3) — 두 출력 규칙이 같은 간격인지 계산만 한다(실행하지 않음)
+BENDING_ELASTIC_FRACTION = 0.2
+#: (1.7, G3-15) 케이스의 출력 간격 규칙: uniform(이 도구의 균일 간격 X_u/(grid_points − 1)), grid_min(1.0–1.6), region(1.7 기본)
+OUTPUT_RULES = frozenset({"uniform", "grid_min", "region"})
+#: (1.7, G3-15·G3-R) region 대 grid_min 하중–변위 차 상한: 엔진 격자 위 |ΔF|의 최대 / 격자 위 최대 하중
+FORCE_RULE_LIMIT = 0.005
 
 
 # ======================================================================================
@@ -235,7 +245,7 @@ REASONS = frozenset({
 STOP_REASONS = frozenset({
     "batch command could not be started", "license not available in the previous case",
     "the error deck did not finish in time (license queue or batch start problem?)"})
-JUDGE_IDS = frozenset({"G3-0", "G3-V", "G3-T1", "G3-T2", "G3-B", "G3-I", "G3-S", "G3-L", "G3-D", "G3-M"})
+JUDGE_IDS = frozenset({"G3-0", "G3-V", "G3-T1", "G3-T2", "G3-B", "G3-I", "G3-S", "G3-R", "G3-L", "G3-D", "G3-M"})
 #: binout 블록·변수 이름, 응답 키의 닫힌 문법: 밑줄로 이은 아래 낱말들
 NAME_WORDS = frozenset("""
     x y z rx ry rz xx yy zz xy yz zx force moment displacement velocity acceleration coordinate rotation energy kinetic
@@ -314,31 +324,49 @@ def pkg_version(v: Any) -> str | None:
 
 
 #: 문자열 상수이지만 이 도구의 어휘가 아닌 목록(`_source_strings`에서 뺀다): 튜닝 변수 값에서만 빼는 키워드 — 어휘가 되면
-#: 같은 이름의 서버·클러스터(`compact`)가 다른 변수에서도 민감 값에서 빠진다
-_NOT_VOCAB = frozenset({"TUNING_KEYWORDS"})
+#: 같은 이름의 서버·클러스터(`compact`)가 다른 변수에서도 민감 값에서 빠진다. 출력 간격 계산에 읽기만 하는 설정 키
+#: (`_RULE_KEYS` — 보고서에 싣지 않는다)
+_NOT_VOCAB = frozenset({"TUNING_KEYWORDS", "_RULE_KEYS"})
+
+
+def _dict_call(node: ast.Call) -> bool:
+    """`dict(key=...)`·`x.update(key=...)` — 키워드 이름이 보고서 키가 되는 호출. (이름은 `__name__`으로 비교한다 — 문자열
+    상수로 쓰면 그 자체가 어휘가 된다)"""
+    f = node.func
+    return (isinstance(f, ast.Name) and f.id == dict.__name__) or (
+        isinstance(f, ast.Attribute) and f.attr == dict.update.__name__)
 
 
 @functools.lru_cache(maxsize=1)
 def _source_strings() -> tuple[str, ...]:
-    """이 파일의 문자열 상수(독스트링 제외 — 독스트링에는 설명용 예시 이름이 든다, `_NOT_VOCAB` 목록 제외)와 `f(key=...)`로
-    쓴 키 이름."""
+    """이 파일의 문자열 상수와 `dict(key=...)`·`.update(key=...)`로 쓴 키 이름(보고서 키·문구). 빼는 것: 독스트링(설명용
+    예시 이름이 든다), `_NOT_VOCAB` 목록, f-문자열의 서식 지정자(`{x:.4g}`의 `.4g`), 그 밖의 호출의 키워드 인자 이름과
+    문자열 값(`np.argsort(..., kind="stable")`, `encoding="utf-8"`, argparse `help=` — 호출 옵션·화면 안내이지 보고서
+    낱말이 아니다)."""
     try:
         tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
     except Exception:  # noqa: BLE001
         return ()
-    docs = set()
+    skip = set()
     for node in ast.walk(tree):
         body = getattr(node, "body", None)
         if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and body \
                 and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant):
-            docs.add(id(body[0].value))
+            skip.add(id(body[0].value))
         if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in _NOT_VOCAB for t in node.targets):
-            docs.update(id(n) for n in ast.walk(node.value))
+            skip.update(id(n) for n in ast.walk(node.value))
+        if isinstance(node, ast.FormattedValue) and node.format_spec is not None:
+            skip.update(id(n) for n in ast.walk(node.format_spec))
+        if isinstance(node, ast.Call) and not _dict_call(node):
+            for kw in node.keywords:
+                skip.add(id(kw))
+                if isinstance(kw.value, (ast.Constant, ast.JoinedStr)):
+                    skip.update(id(n) for n in ast.walk(kw.value))
     out: list[str] = []
     for node in ast.walk(tree):
-        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docs:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in skip:
             out.append(node.value)
-        elif isinstance(node, ast.keyword) and node.arg:  # dict(key=...) / .update(key=...) 로 쓴 키
+        elif isinstance(node, ast.keyword) and node.arg and id(node) not in skip:  # dict(key=...) / .update(key=...)
             out.append(node.arg)
     return tuple(out)
 
@@ -421,6 +449,7 @@ FIELD_RULES: tuple[tuple[str, Callable[[str], bool]], ...] = (
     ("config/solver.keep_all_files", _in({"other"})),
     ("lsdyna/reason", _in(REASONS)), ("lsdyna/version", lambda s: s == "other" or version_form(s)),
     ("cases/*/describe", closed_text), ("cases/*/state", _in(STATES)), ("cases/*/mode_used", _in(MODES)),
+    ("cases/*/output_rule", _in(OUTPUT_RULES)),
     ("cases/*/solver_version", lambda s: s == "other" or version_form(s)),
     ("cases/*/warning_codes/#", lambda s: s == "other" or s in error_codes()),
     ("cases/*/exception", _in(EXC_NAMES)), ("cases/*/skipped", _in(STOP_REASONS)),
@@ -450,7 +479,7 @@ FIELD_RULES: tuple[tuple[str, Callable[[str], bool]], ...] = (
 )
 
 
-CASE_NAMES = frozenset({"error_deck", "bending", "compression", "compression_dense"})
+CASE_NAMES = frozenset({"error_deck", "bending", "compression", "compression_dense", "compression_region"})
 LICENSE_ENV_NAMES = ("LSTC_LICENSE", "LSTC_LICENSE_SERVER", "LSTC_FILE", "ANSYSLMD_LICENSE_FILE", "ANSYSLI_SERVERS",
                      "LM_LICENSE_FILE", "LSTC_LICENSE_SERVER_PORT")
 DISK_KINDS = frozenset({"binout", "d3plot", "d3dump_restart", "log", "deck", "other"})
@@ -589,10 +618,19 @@ TUNING_KEYWORDS = frozenset("""
 _TUNING_NUMBER = re.compile(r"0[xX][0-9A-Fa-f]+|\d+[A-Za-z]?")
 
 
-def _common_word(s: str) -> bool:
-    """흔한 경로·환경 이름, 로그 어휘, 이 도구의 낱말 — 민감 조각으로 보지 않는다(보고서 어휘와 겹쳐 오탐을 만든다)."""
+def _plain_word(s: str) -> bool:
+    """흔한 경로·환경 이름과 로그 어휘(`VOCAB`)뿐 — 이 도구의 낱말(`_own_words`·`_closed_tokens`) 예외는 없다. 서버·노드
+    이름 변수의 값(`_host_tokens`: 조각과 FQDN 마디)과 식별 문자열(사용자·호스트·도메인)의 도메인 마디에 쓴다: 보고서
+    낱말(`region`, `toe`, 2자 `dx`)과 같은 서버·마디 이름도 가린다(보고서 검사는 닫힌 어휘 토큰을 세지 않으므로 막히지 않는다)."""
     low = s.lower()
-    return low in _COMMON_PARTS or low in VOCAB or low in _own_words() or low in _closed_tokens()
+    return low in _COMMON_PARTS or low in VOCAB
+
+
+def _common_word(s: str) -> bool:
+    """흔한 경로·환경 이름, 로그 어휘, 이 도구의 낱말 — 민감 조각으로 보지 않는다(보고서 어휘와 겹쳐 오탐을 만든다).
+    경로·그 밖 환경변수 조각, 배치 명령 인자·배치 환경 값에 쓴다(2자 도구 낱말도 빠진다)."""
+    low = s.lower()
+    return _plain_word(s) or low in _own_words() or low in _closed_tokens()
 
 
 def _tuning_var(name: str) -> bool:
@@ -702,19 +740,22 @@ def _name_tokens(value: str, args: bool = False) -> list[str]:
     개수·`x2`)·흔한 낱말·1글자·자리표시(`{ncpu}`)는 뺀다. FQDN 은 통째로와 마디(`short`). 펼치기에 너무 큰 대괄호 목록은
     목록 그대로(라벨 `RANGE`로 넣는다).
     `args`(배치 명령 인자·배치 환경 값): `키=값`의 키, 옵션 플래그(`-x`, `--x`), 숫자 꼴(`_ARG_NUMBER`: 단위 붙은 숫자 `900m`,
-    점 버전, LS-DYNA 주 버전 `R16`), 알려진 실행 파일 이름(`KNOWN_EXECUTABLES`)도 뺀다."""
+    점 버전, LS-DYNA 주 버전 `R16`), 알려진 실행 파일 이름(`KNOWN_EXECUTABLES`)과 이 도구의 낱말(`_common_word`, 2자 포함)도
+    뺀다. 서버·노드 이름 변수의 값(`args` 아님 — `_host_tokens`)은 조각·FQDN 마디 모두 이 도구의 낱말 예외 없이(`_plain_word`)
+    넣는다."""
     out: list[str] = []
 
     def add(tok: str, server: bool = False) -> None:
+        common = _common_word if args else _plain_word
         tok = tok.strip(".[]-_")
         if len(tok) < 2 or not any(c.isalnum() for c in tok) or re.fullmatch(r"[xX]?[\d.\-]+", tok) or "{" in tok \
-                or "}" in tok or _common_word(tok):
+                or "}" in tok or common(tok):
             return
         if args and not server and (_ARG_NUMBER.fullmatch(tok) or tok.lower() in KNOWN_EXECUTABLES):
             return
         out.append(tok)
         if "." in tok:
-            out.extend(lab for lab in _dotted_labels(tok, short=True) if len(lab) <= 2 or not _common_word(lab))
+            out.extend(lab for lab in _dotted_labels(tok, short=True) if len(lab) <= 2 or not common(lab))
 
     for entry in _HOST_ENTRY.findall(value or ""):
         if "\\" in entry or "/" in entry:
@@ -801,7 +842,9 @@ def collect_sensitive(env: Mapping[str, str] | None = None, cfg: Any = None, ext
     LIC·SERVER·HOST·NODE·SCHEDULER·CLUSTER)의 값과 배치 명령 인자·배치 환경 값(이름 무관 — 숫자·옵션 플래그·알려진 실행 파일
     이름 제외)은 버전 꼴이어도, 2자여도 이름 조각으로 넣는다(`_host_tokens`, `_arg_tokens`). UNC·URL 의 서버 자리도 버전 꼴
     필터 없이. 펼치기에 너무 큰 대괄호 목록은 라벨 `RANGE`(접두사+숫자 패턴). 이름에 LIC·SERVER·HOST·TOKEN·KEY·SECRET·
-    PASS가 든 환경변수는 값 전체도 넣는다."""
+    PASS가 든 환경변수는 값 전체도 넣는다. 서버·노드 이름 변수의 값(조각·FQDN 마디)과 식별 문자열의 도메인 마디는 이 도구의
+    낱말과 같아도 넣고(로그 어휘·흔한 이름만 뺀다, `_plain_word`), 그 밖의 조각·배치 인자는 이 도구의 낱말(2자 포함)도
+    뺀다(`_common_word`)."""
     e = os.environ if env is None else env
     found: list[tuple[str, str]] = []
 
@@ -811,7 +854,8 @@ def collect_sensitive(env: Mapping[str, str] | None = None, cfg: Any = None, ext
             first = v.split(".")[0]
             if first:
                 found.append((label, first))
-            found.extend((label, lab) for lab in _dotted_labels(v, short=True) if len(lab) <= 2 or not _common_word(lab))
+            # 도메인 마디는 이 도구의 낱말(`region`)이어도 넣는다 — 로그 어휘·흔한 이름만 뺀다
+            found.extend((label, lab) for lab in _dotted_labels(v, short=True) if len(lab) <= 2 or not _plain_word(lab))
 
     if probe_machine:
         for label, getter in (("host", socket.gethostname), ("host", platform.node), ("host", socket.getfqdn),
@@ -1605,6 +1649,29 @@ def utc_now() -> str:
     return _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _num(v: Any) -> int | float | None:
+    """보고서·판정 문구에 넣는 수: 정수는 그대로, 유한한 실수는 float, 그 밖(NaN·inf·불리언·수가 아닌 값·None)은 None.
+    NaN·inf 는 JSON 표준 밖이고 판정 문구에서는 닫힌 어휘 밖 토큰(`nan`, `inf`)이 된다 — 「측정 안 됨」으로 본다."""
+    if isinstance(v, bool) or not isinstance(v, numbers.Real):
+        return None
+    if isinstance(v, numbers.Integral):
+        return int(v)
+    f = float(v)
+    return f if math.isfinite(f) else None
+
+
+def finite_json(o: Any) -> Any:
+    """JSON 형 객체의 NaN·inf 실수를 None 으로(정수·불리언·문자열은 그대로, 넘파이 수도 파이썬 수로). 보고서는 이것을 거쳐
+    `allow_nan=False`로 쓴다 — 쓰기가 NaN 때문에 실패(종료 코드 1)하지 않고 그 값만 null 이 된다."""
+    if isinstance(o, Mapping):
+        return {k: finite_json(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [finite_json(v) for v in o]
+    if isinstance(o, bool) or not isinstance(o, numbers.Real):
+        return o
+    return _num(o)
+
+
 #: BOM → 인코딩(UTF-32 BOM 이 UTF-16 LE BOM 으로 시작하므로 먼저 본다)
 _BOMS = ((b"\xff\xfe\x00\x00", "utf-32-le"), (b"\x00\x00\xfe\xff", "utf-32-be"), (b"\xef\xbb\xbf", "utf-8"),
          (b"\xff\xfe", "utf-16-le"), (b"\xfe\xff", "utf-16-be"))
@@ -2109,11 +2176,49 @@ def _scale_output(case: Any, ratio: float) -> Any:
     return dataclasses.replace(case, engine_params_si=eps, output=out)
 
 
+#: 엔진 출력 간격 규칙(`rule_dx_ratio`)이 읽는 설정 키 — 이 값들만 복사해 `alignment.output_rule`만 바꾼 설정을 만든다.
+#: 보고서에 싣지 않으므로 이 도구의 어휘가 아니다(`_NOT_VOCAB`)
+_RULE_KEYS = ("alignment.grid_points", "alignment.elastic_min_points", "alignment.plastic_min_points",
+              "alignment.output_oversample", "alignment.output_elastic_min_steps", "alignment.toe_fit_min_points",
+              "alignment.output_max_steps", "solver.d3plot_frames")
+
+
+def rule_dx_ratio(cfg: Any, rule: str, fraction: float) -> float:
+    """(1.7, testspec.md §5.3) 엔진 출력 간격 규칙 `rule`(grid_min | region)의 기준 간격 Δx를 이 도구의 균일 간격
+    X_u/(grid_points − 1)(`compression` 케이스 — dry-run `output_request`와 같은 근사)에 대한 비로 돌려준다.
+
+    시험 곡선 대신 X_l = 0, X_u = 1, x_e = `fraction`인 엔진 5단계 격자(정렬 `prepare_test`와 같은 Ω1·Ω2 점 수
+    n1 = max(elastic_min_points, round(N·f)), n2 = max(N − n1, plastic_min_points))를 만들고, 간격 자체는 엔진 공개 함수
+    `engine.alignment.output_dx`로 계산한다(규칙·n_e 적용값을 복제하지 않는다). 출력 간격 dt_out·dt_max는 이 비를 곱한 값.
+    스텝 수 상한 `alignment.output_max_steps`(엔진 `output_intervals`가 적용)는 적용하지 않는다 — 이 도구의 grid_min·region
+    케이스는 상한 없는 간격으로 돈다."""
+    import numpy as np
+
+    from matobserver.engine.alignment import AlignedTest, output_dx
+
+    view: dict[str, Any] = {k: cfg.get(k) for k in _RULE_KEYS}
+    view["alignment.output_rule"] = rule
+    n = int(view["alignment.grid_points"])
+    n1 = max(int(view["alignment.elastic_min_points"]), int(round(n * fraction)))
+    n2 = max(n - n1, int(view["alignment.plastic_min_points"]))
+    grid = np.concatenate([np.linspace(0.0, fraction, n1), np.linspace(fraction, 1.0, n2 + 1)[1:]])
+    region = np.array(["elastic"] * n1 + ["plastic"] * n2, dtype=object)
+    empty = np.zeros(0)
+    # 키워드 인자(필드 순서가 바뀌어도 틀리지 않게). 키워드 이름은 이 도구의 어휘가 아니다(`_source_strings`)
+    test = AlignedTest(response_key="force", axis="displacement", x=empty, y=empty, x0=0.0, k0=None, F_peak=1.0,
+                       X_l=0.0, X_u=1.0, x_fail=1.0, x_e=float(fraction), grid=grid, region=region,
+                       f_exp=np.zeros_like(grid), n_elastic=n1, n_plastic=n2, elastic_raw_points=0)
+    return float(output_dx(test, view)) * max(n - 1, 1)
+
+
 def build_cases(ss: Any, cfg: Any, root: Path, only: Sequence[str] | None, dense: bool) -> list[dict[str, Any]]:
-    """최소 케이스 정의. 각 항목: name, describe, make() → (case, material)."""
-    grid = int(cfg.get("alignment.grid_points"))
-    n_el = int(cfg.get("alignment.elastic_min_points"))
-    dense_ratio = DENSE_ELASTIC_FRACTION * (grid - 1) / max(n_el - 1, 1)
+    """최소 케이스 정의. 각 항목: name, group, output_rule, describe, make() → (case, material).
+
+    (1.7, G3-15) 압축 출력 간격 규칙 비교: `compression_dense` = 1.6 규칙 grid_min, `compression_region` = 1.7 기본
+    region(둘 다 Ω1 = 창의 `DENSE_ELASTIC_FRACTION`, 간격은 엔진 함수 `rule_dx_ratio`). region 케이스는 균일 케이스보다
+    스텝이 적어 `--skip-dense`와 무관하게 돌린다."""
+    dense_ratio = rule_dx_ratio(cfg, "grid_min", DENSE_ELASTIC_FRACTION)
+    region_ratio = rule_dx_ratio(cfg, "region", DENSE_ELASTIC_FRACTION)
 
     def bending() -> tuple[Any, Any]:
         d = root / "bending" / "in"
@@ -2127,23 +2232,32 @@ def build_cases(ss: Any, cfg: Any, root: Path, only: Sequence[str] | None, dense
             n = 12
             mesh = ss.write_axisym_specimen(d / "mesh", nr=n, ny=2 * n)
             jig = ss.write_platen_jig(d / "mesh" / "jig", mesh, n=2 * n, elform=15)
-            case = ss.make_case("compression-axisym", d, mesh=mesh, jig=jig, x_u=0.3 * ss.CYL_H, cfg=cfg,
+            case = ss.make_case("compression-axisym", d, mesh=mesh, jig=jig, x_u=x_u_cmp, cfg=cfg,
                                 params={"fric": 0.1})
             return (case if ratio is None else _scale_output(case, ratio)), polymer_material()
         return make
 
+    x_u_cmp = 0.3 * ss.CYL_H  # 압축 창 끝 X_u(공칭 변형률 0.3) — 출력 규칙 비교 격자의 끝
+
     cases = [
-        {"name": "bending", "group": "bending", "make": bending,
+        {"name": "bending", "group": "bending", "output_rule": "uniform", "make": bending,
          "describe": "3-point bending 64x10x4 mm, hex8 40x5x4, elastic-plastic, deflection 4 mm, uniform output grid"},
-        {"name": "compression", "group": "compression", "make": compression("compression", None),
+        {"name": "compression", "group": "compression", "output_rule": "uniform", "make": compression("compression", None),
          "describe": "axisymmetric cylinder D10 h10 mm, ELFORM 15 12x24, polymer-type table, mu 0.1, nominal strain 0.3, "
                      "uniform output grid"},
     ]
     if dense:
         cases.append(
-            {"name": "compression_dense", "group": "compression", "make": compression("compression_dense", dense_ratio),
+            {"name": "compression_dense", "group": "compression", "output_rule": "grid_min", "x_u": x_u_cmp,
+             "make": compression("compression_dense", dense_ratio),
              "describe": f"same as compression, output interval and implicit DTMAX x {dense_ratio:.3f} "
-                         f"(engine rule with elastic range = {DENSE_ELASTIC_FRACTION:g} of the window, design review H3)"})
+                         f"(engine rule grid_min with elastic range = {DENSE_ELASTIC_FRACTION:g} of the window, "
+                         f"design review H3)"})
+    cases.append(
+        {"name": "compression_region", "group": "compression", "output_rule": "region", "x_u": x_u_cmp,
+         "make": compression("compression_region", region_ratio),
+         "describe": f"same as compression, output interval and implicit DTMAX x {region_ratio:.3f} "
+                     f"(engine rule region with elastic range = {DENSE_ELASTIC_FRACTION:g} of the window)"})
     if only:
         cases = [c for c in cases if c["group"] in only or c["name"] in only]
     return cases
@@ -2181,7 +2295,12 @@ def _judge_logs(adapter: Any, rundir: Path) -> tuple[dict[str, Any], dict[str, s
     return {"verdict": enum(info.verdict, VERDICTS), "phrase_matched": bool(info.message),
             "version": safe_version(info.version),
             # 설정의 라이선스 문구가 각각 몇 번 나왔는지(순서 = license_error_patterns 순서). 문구 본문은 싣지 않는다
-            "license_pattern_hits": [_count(pat, text) for pat in s.license_patterns]}, logs
+            "license_pattern_hits": [_count(pat, text) for pat in s.license_patterns],
+            # (1.7, G3-16) 대기·획득 문구 설정(license_wait_patterns·license_acquired_patterns, 기본 [])의 패턴별 일치 여부
+            # (순서 = 설정 순서, 잘못된 정규식은 null — 대기 분류와 같이 로그 파일마다 찾는다). 문구 본문·일치한 줄은 싣지 않는다
+            "license_wait_pattern_matched": [_matched(pat, logs) for pat in s.license_wait_patterns],
+            "license_acquired_pattern_matched": [_matched(pat, logs) for pat in s.license_acquired_patterns],
+            "license_wait_check": license_wait_check(s, logs, rundir)}, logs
 
 
 def _count(pattern: str, text: str) -> int | None:
@@ -2191,9 +2310,51 @@ def _count(pattern: str, text: str) -> int | None:
         return None
 
 
+def _matched(pattern: str, logs: Mapping[str, str]) -> bool | None:
+    """패턴 하나가 로그 파일 가운데 하나에서라도 일치하는가. 실행기 대기 분류(`license_wait_check`)와 같은 함수
+    (`license_wait_evidence` — 파일마다, 줄바꿈 정규화)로 찾는다: 파일 경계를 넘는 일치는 둘 다 세지 않는다. 잘못된 정규식은 None."""
+    from matobserver.solvers.lsdyna.termination import license_wait_evidence
+
+    try:
+        re.compile(pattern)  # 로그가 없어도 잘못된 정규식은 None
+        hit, _ = license_wait_evidence(logs, wait_patterns=(pattern,), acquired_patterns=())
+    except re.error:
+        return None
+    return hit is not None
+
+
+def license_wait_check(s: Any, logs: Mapping[str, str], rundir: Path) -> dict[str, Any]:
+    """(1.7, G3-16·S-22) 실행기의 라이선스 대기 분류 조건(plugins.md §4.2 — 시간 초과로 끝난 시도에만 적용)을 이 로그에
+    대어 본 불리언: (a) `wait_phrase` 대기 문구 일치, (b) `output_steps` binout 시간 단계 수(0 = 출력 없음, 읽지 못하면
+    null = 출력 있음으로 봄), (c) `acquired_phrase` 획득 문구 일치, `license_wait` = (a) 참·(b) 0·(c) 거짓. 대기 문구 설정이
+    비었으면(기본) 문구 항목과 `license_wait`는 null. 판정 함수는 실행기와 같은 것(`license_wait_evidence`)을 쓴다."""
+    from matobserver.solvers.lsdyna.binout import output_time_steps
+    from matobserver.solvers.lsdyna.termination import license_wait_evidence
+
+    waits, acq = tuple(s.license_wait_patterns), tuple(s.license_acquired_patterns)
+    try:
+        steps = output_time_steps(rundir) if rundir.is_dir() else 0
+    except Exception:  # noqa: BLE001 - 읽기 실패는 실행기와 같이 「출력 있음」(null)
+        steps = None
+    out: dict[str, Any] = {"wait_phrase": None, "acquired_phrase": None, "output_steps": steps, "license_wait": None}
+    if not waits:
+        return out
+    try:
+        wait, got = license_wait_evidence(logs, wait_patterns=waits, acquired_patterns=acq)
+    except re.error:
+        return out
+    out.update(wait_phrase=wait is not None, acquired_phrase=(got is not None) if acq else None)
+    out["license_wait"] = bool(wait is not None and steps == 0 and got is None)
+    return out
+
+
 def run_structural_case(adapter: Any, spec: Mapping[str, Any], root: Path, ncpu: int, timeout_s: float,
-                        log_excerpts: bool) -> dict[str, Any]:
+                        log_excerpts: bool, curves: dict[str, Any] | None = None) -> dict[str, Any]:
+    """케이스 1개 실행·기록. `curves`(선택)에 추출한 하중–변위 곡선 (x, F)를 케이스 이름으로 넣는다 — 출력 규칙 비교
+    (`output_rule_check`)용이고 보고서에는 싣지 않는다."""
     rec: dict[str, Any] = {"describe": spec["describe"], "ncpu": ncpu, "timeout_s": timeout_s}
+    if spec.get("output_rule") in OUTPUT_RULES:
+        rec["output_rule"] = spec["output_rule"]
     case, material = spec["make"]()
     workdir = root / spec["name"] / "run"
     prep = adapter.prepare(case, {"body": material}, workdir, mode="implicit")
@@ -2230,6 +2391,8 @@ def run_structural_case(adapter: Any, spec: Mapping[str, Any], root: Path, ncpu:
         if c is not None:
             rec["extract"].update(n_points=int(len(c.x)), x_max_m=float(max(c.x, default=0.0)),
                                   force_max_N=float(max(c.y, default=0.0)))
+            if curves is not None and spec.get("x_u"):
+                curves[spec["name"]] = (list(map(float, c.x)), list(map(float, c.y)), float(spec["x_u"]))
     except Exception as e:  # noqa: BLE001 - 추출 실패도 수집 대상
         rec["extract"] = {"ok": False, "error": exc_name(e)}
     rec["disk"] = dir_usage(workdir)
@@ -2260,6 +2423,66 @@ def run_error_deck(adapter: Any, root: Path, ncpu: int, timeout_s: float, log_ex
     rec["logs"] = _log_excerpts(d, log_excerpts)
     rec["disk"] = dir_usage(d)
     return rec
+
+
+def output_rule_check(cases: Mapping[str, Any], curves: Mapping[str, Any], cfg: Any) -> dict[str, Any]:
+    """(1.7, G3-15 ②) 압축 출력 간격 규칙 비교 — 숫자·불리언만. grid_min = `compression_dense`, region =
+    `compression_region`(Ω1 = 창의 `DENSE_ELASTIC_FRACTION`). 두 케이스가 모두 정상 종료하고 곡선을 추출했으면 엔진 5단계
+    격자(X_l = 0, X_u = 압축 창 끝, x_e = f·X_u, `rule_dx_ratio`와 같은 점 수) 위에서 두 곡선을 선형 보간해
+    `force_max_rel_error` = max|F_region − F_grid_min| / 격자 위 최대 |F_grid_min|, `initial_stiffness_rel_error` = Ω1
+    격자점 직선 맞춤 기울기 비 − 1을 낸다. 굽힘은 실행하지 않고 Ω1 비율 `BENDING_ELASTIC_FRACTION`에서 두 규칙의 간격이
+    같은지만 계산한다(`bending_same_interval`). 곡선에 NaN·inf 가 있거나 결과가 유한하지 않으면 비교 수치는 null(측정 안 됨 —
+    G3-R `info`), 그 밖의 수도 유한하지 않으면 null(`_num`)."""
+    import numpy as np
+
+    g, r = cases.get("compression_dense") or {}, cases.get("compression_region") or {}
+    dx_g = rule_dx_ratio(cfg, "grid_min", DENSE_ELASTIC_FRACTION)
+    dx_r = rule_dx_ratio(cfg, "region", DENSE_ELASTIC_FRACTION)
+    out: dict[str, Any] = {
+        "elastic_fraction": DENSE_ELASTIC_FRACTION, "dx_ratio_grid_min": _num(dx_g), "dx_ratio_region": _num(dx_r),
+        "bending_same_interval": rule_dx_ratio(cfg, "grid_min", BENDING_ELASTIC_FRACTION)
+        == rule_dx_ratio(cfg, "region", BENDING_ELASTIC_FRACTION),
+        "output_steps_grid_min": _num((g.get("steps") or {}).get("min_steps_from_dtmax")),
+        "output_steps_region": _num((r.get("steps") or {}).get("min_steps_from_dtmax")),
+        "steps_grid_min": _num((g.get("steps") or {}).get("n_steps")),
+        "steps_region": _num((r.get("steps") or {}).get("n_steps")),
+        "elapsed_s_grid_min": _num(g.get("elapsed_s")), "elapsed_s_region": _num(r.get("elapsed_s")),
+        "force_max_rel_error": None, "initial_stiffness_rel_error": None, "force_limit": FORCE_RULE_LIMIT,
+    }
+    if not (g.get("state") == "normal" and r.get("state") == "normal"
+            and "compression_dense" in curves and "compression_region" in curves):
+        return out
+
+    def curve(name: str) -> tuple[Any, Any, float]:
+        x, y, x_u = curves[name]
+        x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
+        i = np.argsort(x, kind="stable")
+        return x[i], y[i], float(x_u)
+
+    xg, fg, x_u = curve("compression_dense")
+    xr, fr, _ = curve("compression_region")
+    if not (math.isfinite(x_u) and all(bool(np.isfinite(a).all()) for a in (xg, fg, xr, fr))):
+        return out  # NaN·inf 가 든 곡선은 비교하지 않는다(측정 안 됨)
+    hi = min(float(x_u), float(xg[-1]), float(xr[-1])) if xg.size and xr.size else 0.0
+    if not hi > 0:
+        return out
+    n = int(cfg.get("alignment.grid_points"))
+    f = DENSE_ELASTIC_FRACTION
+    n1 = max(int(cfg.get("alignment.elastic_min_points")), int(round(n * f)))
+    n2 = max(n - n1, int(cfg.get("alignment.plastic_min_points")))
+    x_e = f * hi
+    grid = np.concatenate([np.linspace(0.0, x_e, n1), np.linspace(x_e, hi, n2 + 1)[1:]])
+    g_on, r_on = np.interp(grid, xg, fg), np.interp(grid, xr, fr)
+    peak = float(np.max(np.abs(g_on)))
+    if peak > 0:
+        out["force_max_rel_error"] = _num(float(np.max(np.abs(r_on - g_on))) / peak)
+    el = grid[:n1]
+    if el.size >= 2 and float(np.ptp(el)) > 0:
+        kg = float(np.polyfit(el, g_on[:n1], 1)[0])
+        kr = float(np.polyfit(el, r_on[:n1], 1)[0])
+        if kg != 0:
+            out["initial_stiffness_rel_error"] = _num(kr / kg - 1.0)
+    return out
 
 
 # ======================================================================================
@@ -2322,7 +2545,9 @@ _NUMERIC_KEYS = ("solver.lsdyna.ncpu", "solver.run_timeout_s", "solver.license_r
 _ENUM_KEYS = {"solver.lsdyna.mode": ("smp", "mpp"), "solver.lsdyna.precision": ("single", "double"),
               "solver.keep_d3plot": ("all", "best", "none"), "solver.keep_all_files": (True, False)}
 _PATTERN_KEYS = ("solver.lsdyna.termination_patterns", "solver.lsdyna.license_error_patterns",
-                 "solver.lsdyna.version_pattern")
+                 "solver.lsdyna.version_pattern",
+                 # (1.7, G3-16) 라이선스 대기 분류 문구 — 기본값([]) 여부·개수만(사내 PC 설정에만 등록, 본문은 싣지 않는다)
+                 "solver.lsdyna.license_wait_patterns", "solver.lsdyna.license_acquired_patterns")
 
 
 def config_summary(cfg: Any) -> dict[str, Any]:
@@ -2368,8 +2593,7 @@ def config_summary(cfg: Any) -> dict[str, Any]:
                       "other_count": sum(1 for k in env if k not in KNOWN_ENV_NAMES)},
     }
     for key in _NUMERIC_KEYS:
-        v = get(key)
-        out[key] = v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+        out[key] = _num(get(key))  # NaN·inf(YAML `.nan`·`.inf`)는 null
     for key, allowed in _ENUM_KEYS.items():
         v = get(key)
         out[key] = v if v in allowed else "other"
@@ -2435,20 +2659,40 @@ def judge_report(report: Mapping[str, Any]) -> list[dict[str, str]]:
            if v.get("state") != "normal" or v.get("mode_used") != "implicit" or v.get("fallback_used")}
     add("G3-I", "implicit converged without explicit fallback", "info" if not structural else "fail" if bad else "pass",
         json.dumps(bad, sort_keys=True) if bad else f"checked: {sorted(structural)}")
-    evals = int(((report.get("config") or {}).get("budget.default_max_evaluations")) or 120)
+    # 판정 문구에 넣는 수는 `_num`을 거친다: NaN·inf 는 None(문구에 `nan`·`inf` 토큰이 생기지 않게)
+    evals = int(_num((report.get("config") or {}).get("budget.default_max_evaluations")) or 120)
     step_bits, step_ok = [], bool(ran)
     for k in ran:
         s = structural[k].get("steps") or {}
-        el = structural[k].get("elapsed_s")
-        if not s.get("n_steps") or not el:
+        el = _num(structural[k].get("elapsed_s"))
+        if not _num(s.get("n_steps")) or not el:
             step_ok = False
-        step_bits.append(f"{k}: steps={s.get('n_steps')} (min by DTMAX {s.get('min_steps_from_dtmax')}), "
+        step_bits.append(f"{k}: steps={_num(s.get('n_steps'))} (min by DTMAX {_num(s.get('min_steps_from_dtmax'))}), "
                          f"{el} s/eval, x {evals} evals = {round(float(el or 0) * evals / 3600.0, 2)} h")
     add("G3-S", "steps and time per evaluation measured", "info" if not ran else "pass" if step_ok else "fail",
         "; ".join(step_bits) or "no normal run")
-    waits = {k: v.get("license_waits") for k, v in cases.items() if v.get("license_waits")}
-    slow = {k: (v.get("first_file_s") or {}).get("solver_log") for k, v in cases.items()
-            if ((v.get("first_file_s") or {}).get("solver_log") or 0) > STARTUP_DELAY_WARN_S}
+    chk = report.get("output_rule_check") or {}
+    err = _num(chk.get("force_max_rel_error"))
+    rule_ran = all((cases.get(k) or {}).get("state") == "normal" for k in ("compression_dense", "compression_region"))
+    if err is None and not rule_ran:
+        add("G3-R", "output interval rule region and grid_min (compression)", "info",
+            "compression_dense and compression_region did not both finish normally with a force curve "
+            "(or --skip-dense / --only)")
+    else:  # 두 케이스가 정상 종료했어도 곡선이 없거나 NaN·inf 가 들면 차는 측정 안 됨(info)
+        stiff = _num(chk.get("initial_stiffness_rel_error"))
+        add("G3-R", "output interval rule region and grid_min (compression)",
+            "info" if err is None else "pass" if err <= FORCE_RULE_LIMIT else "fail",
+            f"steps grid_min {_num(chk.get('steps_grid_min'))} "
+            f"(min by DTMAX {_num(chk.get('output_steps_grid_min'))}), "
+            f"region {_num(chk.get('steps_region'))} (min by DTMAX {_num(chk.get('output_steps_region'))}); "
+            f"elapsed {_num(chk.get('elapsed_s_grid_min'))} s and {_num(chk.get('elapsed_s_region'))} s; "
+            "max force difference "
+            + (f"{err:.4g} of peak (limit {FORCE_RULE_LIMIT:g})" if err is not None else "not measured")
+            + "; initial stiffness " + (f"{stiff:+.4g}" if stiff is not None else "not measured")
+            + f"; bending same interval {chk.get('bending_same_interval')}")
+    waits = {k: _num(v.get("license_waits")) for k, v in cases.items() if v.get("license_waits")}
+    slow = {k: _num((v.get("first_file_s") or {}).get("solver_log")) for k, v in cases.items()
+            if (_num((v.get("first_file_s") or {}).get("solver_log")) or 0) > STARTUP_DELAY_WARN_S}
     lic_states = {k: v.get("state") for k, v in cases.items() if v.get("state") in ("license_timeout", "timeout")}
     lic_bad = bool(waits or slow or lic_states)
     add("G3-L", "no license wait observed", "fail" if lic_bad else "pass" if cases else "info",
@@ -2496,6 +2740,8 @@ def collect(cfg: Any, work_root: Path, *, only: Sequence[str] | None = None, den
     timeout = float(timeout_s if timeout_s else min(float(cfg.get("solver.run_timeout_s")), 1800.0))
     prepare_workdir(work_root)
     specs = build_cases(ss, cfg, work_root, only, dense)
+    curves: dict[str, Any] = {}  # 출력 규칙 비교용 곡선(보고서에 싣지 않는다)
+    rule_cases = any(s.get("output_rule") in ("grid_min", "region") for s in specs)
     stop_reason = None
     if error_deck and (not only or "error" in only or "error_deck" in only):
         specs = [{"name": "error_deck", "error": True}] + specs  # 가장 싸다: 배치 기동·라이선스부터 확인
@@ -2511,7 +2757,7 @@ def collect(cfg: Any, work_root: Path, *, only: Sequence[str] | None = None, den
             if spec.get("error"):
                 rec = run_error_deck(adapter, work_root, ncpu, limit, log_excerpts)
             else:
-                rec = run_structural_case(adapter, spec, work_root, ncpu, timeout, log_excerpts)
+                rec = run_structural_case(adapter, spec, work_root, ncpu, timeout, log_excerpts, curves)
         except Exception as e:  # noqa: BLE001 - 한 케이스의 실패가 수집 전체를 막지 않게
             rec = {"exception": exc_name(e)}
             if type(e).__name__ == "SolverUnavailable":
@@ -2523,6 +2769,8 @@ def collect(cfg: Any, work_root: Path, *, only: Sequence[str] | None = None, den
             stop_reason = "license not available in the previous case"
         elif spec.get("error") and rec.get("state") == "timeout":
             stop_reason = "the error deck did not finish in time (license queue or batch start problem?)"
+    if rule_cases:
+        report["output_rule_check"] = output_rule_check(report["cases"], curves, cfg)
     report["lsdyna"]["version"] = next((v.get("solver_version") for v in report["cases"].values()
                                         if v.get("solver_version")), None)
     report["disk"]["work"] = disk_free(work_root)
@@ -2615,21 +2863,27 @@ def check_report(report: Any, sensitive: Sequence[tuple[str, str]]) -> list[tupl
 def finalize(report: Mapping[str, Any], masker: Masker) -> tuple[str, list[str]]:
     """로그 줄의 이 PC 이름 가리기(`redact_known_in_logs`) → 규칙표 검증 + 잔류 검사 → JSON 텍스트.
     반환 (텍스트, 걸린 종류 목록). 걸린 것이 있으면 호출자는 쓰지 않는다. 그 밖의 보고서 문자열은 치환하지 않는다
-    (허용 목록으로만 만들어졌어야 한다). 자세한 위치는 `check_report`."""
-    out = redact_known_in_logs(json.loads(json.dumps(report, default=str)), masker.sensitive)
+    (허용 목록으로만 만들어졌어야 한다). 자세한 위치는 `check_report`. NaN·inf 실수는 null 로 바꾸고(`finite_json`) JSON 은
+    `allow_nan=False`로 쓴다(표준 밖 `NaN`·`Infinity`가 실리지 않는다)."""
+    out = redact_known_in_logs(_json_copy(report), masker.sensitive)
     problems = check_report(out, masker.sensitive)
     leaks = sorted({kind.split(":")[0] for _, kind in problems})
     out["masking"] = {"applied": True, "leak_check": leaks}
     out["judgement"] = list(out.get("judgement") or []) + [
         {"id": "G3-M", "title": "report masking check", "status": "fail" if leaks else "pass",
          "detail": ", ".join(leaks) or "clean"}]
-    return json.dumps(out, indent=1, ensure_ascii=False), leaks
+    return json.dumps(out, indent=1, ensure_ascii=False, allow_nan=False), leaks
+
+
+def _json_copy(report: Mapping[str, Any]) -> Any:
+    """보고서의 JSON 사본(NaN·inf → null, 그 밖의 JSON 밖 객체는 문자열 — 규칙표 검사가 거른다)."""
+    return json.loads(json.dumps(finite_json(report), default=str, allow_nan=False))
 
 
 def explain_block(report: Mapping[str, Any], masker: Masker, limit: int = 30) -> list[str]:
     """쓰기 전 검사에 걸렸을 때 화면 안내 줄: 필드 경로(이 도구의 키)와 종류, 민감 값이면 그 종류(사용자명 등)만.
     값 자체는 출력하지 않는다."""
-    out = redact_known_in_logs(json.loads(json.dumps(report, default=str)), masker.sensitive)
+    out = redact_known_in_logs(_json_copy(report), masker.sensitive)
     lines = []
     for where, kind in check_report(out, masker.sensitive)[:limit]:
         base, _, label = kind.partition(":")
@@ -2762,7 +3016,7 @@ def main(argv: Sequence[str] | None = None, out_root: Path | None = None) -> int
     ap.add_argument("--out", help="report file inside data/g3 of this clone (default: g3_report_<UTC>.json)")
     ap.add_argument("--overwrite", action="store_true", help="allow replacing an existing --out file")
     ap.add_argument("--workdir", help="run folder, wiped first (default: data/g3/work)")
-    ap.add_argument("--only", help="comma list: bending, compression, compression_dense, error")
+    ap.add_argument("--only", help="comma list: bending, compression, compression_dense, compression_region, error")
     ap.add_argument("--skip-dense", action="store_true", help="skip the dense-interval compression case (long)")
     ap.add_argument("--timeout", type=float, help="per-case time limit in seconds (default: min(run_timeout_s, 1800))")
     ap.add_argument("--ncpu", type=int, help="cores (default: solver.lsdyna.ncpu)")

@@ -1,4 +1,4 @@
-schema_version: 1.6 · 상태: 초안(MINOR 1.6 — dry-run `VERIFY_PENETRATION` 압축 예외 명시, `max_slope` 기울기 창 규칙 참조) · 2026-11-30
+schema_version: 1.7 · 상태: 초안(MINOR 1.7 — dry-run `max_slope` 기울기에 직선성 검사·탐색 영역 축소, 출력 스텝 상한 참조. 매니페스트·덱 규약 변경 없음) · 2026-12-01
 
 # 레시피 계약 (지그·경계조건)
 
@@ -441,6 +441,8 @@ verification:
 
 (1.6) 위 표의 검사에서 초기 기울기 방법이 `max_slope`이면(`VERIFY_UNITS`의 k_sim, `VERIFY_PENETRATION`의 k₀, `VERIFY_MESH_CONVERGENCE`의 `initial_slope`) 정렬과 같은 ①–④·창 폭 규칙([testspec.md §5.2](testspec.md) 「창 폭」, 1.6 잡음 연동 w·대역 0.7)을 그 해석 곡선 자신에 적용한다. 창 폭 상한에 걸리면 경고 코드 없이 check `detail`에 적는다.
 
+(1.7) 같은 검사의 `max_slope` 기울기는 [testspec.md §5.2](testspec.md) 1.7 「맞춤 구간 직선성 검사와 탐색 영역 축소」도 그 곡선 자신에 적용한다(해석 곡선은 무잡음이어도 탄성 구간이 탐색 영역의 3% 이하이면 창이 꺾임을 넘는다 — 금속형 공칭 0.6에서 k₀ −18%). 축소가 일어났거나 끝까지 직선이 아니면 check `detail`에 `search_reductions`·`rho`를 적는다(판정 기준은 그대로). 잡음 백색성 비 R(§5.4)은 해석 곡선에 쓰지 않는다. dry-run 출력 간격은 `alignment.output_max_steps`가 있으면 그 상한을 따른다(§5.3).
+
 ### 7.3 `VerificationReport` (A3 응답 `verification`)
 
 ```json
@@ -492,3 +494,4 @@ verification:
 | 1.3 → 1.4 | 2026-11-30 | 정적 검사 `RECIPE_FRICTION_PARAM_MISSING`·`RECIPE_MODEL_DIMENSION_INVALID`, 기존 코드 판정 범위 확장, `VERIFY_UNITS` 압축식, 가정 R-11·R-12 |
 | 1.4 → 1.5 | 2026-11-30 | 배포 개정(deploy.md §1.9–§1.13: 릴리스 패키지 zip·`update.bat`·`rollback.bat`·`dev_update.bat`). 이 문서는 버전 값만 바뀜 |
 | 1.5 → 1.6 | 2026-11-30 | §7.2 `VERIFY_PENETRATION` 압축 예외(`max_slope` 응답은 첫 출력 하중의 탄성 직선 예측 초과분만 판정 — 1.4 구현의 계약 해석을 계약에 올림), `max_slope` 기울기 검사가 testspec.md §5.2 1.6 창 규칙을 따름 |
+| 1.6 → 1.7 | 2026-12-01 | §7.2 dry-run `max_slope` 기울기 검사(verify `max_slope_fit`)가 testspec.md §5.2 1.7 규칙(맞춤 구간 직선성 지표 ρ·탐색 영역 축소)을 그 곡선 자신에 적용, 미해소면 check `detail`에 기록(경고 코드 없음). dry-run 출력 간격에 `alignment.output_max_steps` 적용(testspec.md §5.3). 예약 파라미터 `mo_dtout`·`mo_dtmax`의 이름·단위·덱 규약(§3.2 `*CONTROL_IMPLICIT_AUTO` DTMAX = `&mo_dtmax`)은 그대로 — 값만 새 규칙으로 계산된다. 등록된 레시피는 재검증 없이 그대로 쓴다 |

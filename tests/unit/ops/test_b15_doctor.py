@@ -21,7 +21,7 @@ SCHEMA = {
     "type": "object", "additionalProperties": False,
     "required": ["version", "contract_schema_version", "config_path", "summary", "checks"],
     "properties": {
-        "version": {"type": "string"}, "contract_schema_version": {"const": "1.6"}, "config_path": {"type": ["string", "null"]},
+        "version": {"type": "string"}, "contract_schema_version": {"const": "1.7"}, "config_path": {"type": ["string", "null"]},
         "summary": {"type": "object", "additionalProperties": False, "required": ["ok", "warn", "fail", "skip"],
                     "properties": {k: {"type": "integer"} for k in ("ok", "warn", "fail", "skip")}},
         "checks": {"type": "array", "items": {

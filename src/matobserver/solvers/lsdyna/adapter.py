@@ -17,6 +17,9 @@
 설정 `solver.lsdyna.batch_env`(맵, 값에 batch_command 와 같은 치환 키)는 자식 환경변수로 주입한다. 키가 설정 표에
 없으면(계약 반영 전) 기본값 `DEFAULT_BATCH_ENV` = `{"MO_NCPU": "{ncpu}"}`.
 
+(1.7) 설정 `solver.lsdyna.license_wait_patterns`·`license_acquired_patterns`(정규식 목록, 기본 [])로 시간 초과 시도의
+라이선스 대기 분류(plugins.md §4.2 (a)–(c), runner 모듈 설명). 버전 1.1.0 그대로(설정 기본값에서 1.6과 같은 동작).
+
 상태는 객체에 두지 않는다(`PreparedRun` 핸들). 예외: 마지막으로 읽은 솔버 버전 문자열(`solver_version()`).
 
 (1.4, 버전 1.1.0) 축대칭 2D(`model_dimensions = {"3d", "axisym"}`)·1/8 대칭, `nodout_radial_max`·`field_percentile`
@@ -73,6 +76,9 @@ DEFAULT_PENETRATION_PATTERN = r"initial(?:ly)?\s+penetrat\w*[^\n=]*=\s*([-+]?\d*
 #: solver.lsdyna.batch_env 기본값 — 코어 수를 하드코딩한 MPP 배치 스크립트가 `-np %MO_NCPU%`로 받는다
 DEFAULT_BATCH_ENV: Mapping[str, str] = {"MO_NCPU": "{ncpu}"}
 BATCH_ENV_KEY = "solver.lsdyna.batch_env"
+#: (1.7) 라이선스 대기 분류 (plugins.md §4.2) — 기본 [] = 분류 없음, 문구는 G3-16 뒤 사내 설정에만
+LICENSE_WAIT_KEY = "solver.lsdyna.license_wait_patterns"
+LICENSE_ACQUIRED_KEY = "solver.lsdyna.license_acquired_patterns"
 
 Keep = Literal["all", "results", "minimal"]
 
@@ -148,7 +154,14 @@ class LsDynaAdapter:
             license_max_wait_s=float(c.get("solver.license_retry.max_wait_s")),
             env={str(k): str(v) for k, v in (o.get("env") or {}).items()},
             batch_env=self.batch_env(),
+            license_wait_patterns=self._patterns(LICENSE_WAIT_KEY),
+            license_acquired_patterns=self._patterns(LICENSE_ACQUIRED_KEY),
         )
+
+    def _patterns(self, key: str) -> tuple[str, ...]:
+        """(1.7) 정규식 목록 설정. 키가 설정 표에 없으면(계약 반영 전) 빈 목록 = 1.6 동작."""
+        raw = self.config.get(key) if key in self.config else ()
+        return tuple(str(p) for p in (raw or ()))
 
     def batch_env(self) -> dict[str, str]:
         raw = self.config.get(BATCH_ENV_KEY) if BATCH_ENV_KEY in self.config else DEFAULT_BATCH_ENV
