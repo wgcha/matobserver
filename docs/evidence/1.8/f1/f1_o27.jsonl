@@ -1,0 +1,4 @@
+{"model": "mat024_table", "variant": "f1", "Eflex": [0.14, 0.5], "Ecomp_direct": [0.21, 0.84], "Ecomp_final": [0.72, 1.13], "tab": [1.35, 1.93], "Jr_max": 1.019, "dmu": [0.0035, 0.0122], "evals_med": 110.0, "joint_final": 13, "t_med": 3.1}
+{"model": "mat024_table", "variant": "f1_off", "Eflex": [0.14, 0.5], "Ecomp_direct": [0.21, 0.84], "Ecomp_final": [0.21, 0.84], "tab": [1.35, 1.97], "Jr_max": 1.034, "dmu": [0.0035, 0.0119], "evals_med": 70.0, "joint_final": 0, "t_med": 2.0}
+{"model": "mat024_coeff", "variant": "f1", "Eflex": [0.14, 0.5], "Ecomp_direct": [0.21, 0.84], "Ecomp_final": [0.66, 1.13], "tab": [0.65, 1.85], "Jr_max": 1.007, "dmu": [0.004, 0.0124], "evals_med": 80.0, "joint_final": 13, "t_med": 2.3}
+{"model": "mat024_coeff", "variant": "f1_off", "Eflex": [0.14, 0.5], "Ecomp_direct": [0.21, 0.84], "Ecomp_final": [0.21, 0.84], "tab": [0.62, 1.88], "Jr_max": 1.013, "dmu": [0.0042, 0.0124], "evals_med": 43.0, "joint_final": 0, "t_med": 1.3}

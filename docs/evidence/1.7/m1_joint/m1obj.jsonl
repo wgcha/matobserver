@@ -1,0 +1,5 @@
+{"mode": "sq", "case": "bend_table", "E_med": 0.00272, "E_max": 0.00909, "tab_med": 0.02174, "tab_max": 0.04559, "Jr_max": 0.9996, "accept_flip": 0, "final": 13}
+{"mode": "sq", "case": "bend_coeff", "E_med": 0.00268, "E_max": 0.00893, "tab_med": 0.0168, "tab_max": 0.04395, "Jr_max": 0.9998, "accept_flip": 0, "final": 13}
+{"mode": "sq", "case": "o23_table", "E_med": 0.00292, "E_max": 0.00967, "tab_med": 0.01653, "tab_max": 0.03389, "Jr_max": 1.0337, "accept_flip": 0, "final": 13}
+{"mode": "sq", "case": "o24_table", "E_med": 0.00687, "E_max": 0.01155, "tab_med": 0.01854, "tab_max": 0.03815, "Jr_max": 0.9699, "accept_flip": 0, "final": 13}
+{"mode": "base", "case": "bend_coeff", "E_med": 0.00268, "E_max": 0.00808, "tab_med": 0.0168, "tab_max": 0.04596, "Jr_max": 0.9993, "accept_flip": 0, "final": 13}

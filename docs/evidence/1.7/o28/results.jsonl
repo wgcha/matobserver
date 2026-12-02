@@ -1,0 +1,175 @@
+{"cand": "base", "case": "o28", "Ea": -0.0056, "ta": 0.0896, "Eb": 0.0053, "tb": 0.242, "J": 0.01325, "Jst": {"elastic": 0.00299, "plastic": 0.01578, "joint": 0.01325}, "t": 106.3}
+{"cand": "two_k0", "case": "o28", "Ea": -0.0017, "ta": 0.0227, "Eb": 0.0016, "tb": 0.0782, "J": 0.00374, "Jst": {"elastic": 0.08276, "plastic": 0.00374}, "t": 256.0}
+{"cand": "two_el", "case": "o28", "Ea": -0.005, "ta": 0.0901, "Eb": 0.0049, "tb": 0.2431, "J": 0.01325, "Jst": {"elastic": 0.00299, "plastic": 0.01325}, "t": 134.0}
+{"cand": "two_el_e20", "case": "o28", "Ea": -0.0056, "ta": 0.0899, "Eb": 0.0054, "tb": 0.2428, "J": 0.01327, "Jst": {"elastic": 0.00299, "plastic": 0.01327}, "t": 147.9}
+{"cand": "two_el_e5", "case": "o28", "Ea": -0.0056, "ta": 0.0901, "Eb": 0.0054, "tb": 0.2433, "J": 0.01329, "Jst": {"elastic": 0.00299, "plastic": 0.01329}, "t": 143.9}
+{"cand": "ms3", "case": "o28", "Ea": 0.0, "ta": 0.0003, "Eb": 0.0, "tb": 0.0027, "J": 0.00014, "Jst": {"elastic": 0.00299, "plastic": 0.0049, "joint": 0.00014}, "t": 249.5}
+{"cand": "rad10", "case": "o28", "Ea": 0.0002, "ta": 0.0024, "Eb": -0.0003, "tb": 0.0246, "J": 0.0008, "Jst": {"elastic": 0.00299, "plastic": 0.00487, "joint": 0.0008}, "t": 185.2}
+{"cand": "base", "case": "o23:mat024_coeff:1.0:0.005:1", "E": -0.0068, "tab": 0.0024, "J": 0.02131, "ratio": 0.962, "t": 14.8}
+{"cand": "base", "case": "o27:mat024_coeff:0.0:0", "E": 0.0, "tab": 0.0004, "dmu": 0.0, "ratio": 0.377, "t": 24.1}
+{"cand": "base", "case": "o5:mat024_coeff:0.005:1", "E": -0.0037, "tab": 0.0228, "J": 0.02116, "ratio": 0.97, "fs": "joint", "t": 18.3}
+{"cand": "base", "case": "o24:0.15:0.005:1", "E": 0.0051, "tab": 0.0125, "dmu": 0.0047, "ratio": 0.923, "dec": "identify", "t": 18.3}
+{"cand": "base", "case": "o27:mat024_table:0.005:1", "E": -0.0038, "tab": 0.0161, "dmu": 0.0047, "ratio": 0.958, "t": 32.0}
+{"cand": "base", "case": "o5:mat024_table:0.005:1", "E": -0.0038, "tab": 0.0218, "J": 0.02101, "ratio": 0.963, "fs": "joint", "t": 16.8}
+{"cand": "rad10", "case": "o23:mat024_coeff:1.0:0.005:1", "E": -0.0068, "tab": 0.0024, "J": 0.02131, "ratio": 0.962, "t": 12.7}
+{"cand": "jointall", "case": "o28", "Ea": -0.0056, "ta": 0.0896, "Eb": 0.0053, "tb": 0.242, "J": 0.01325, "Jst": {"elastic": 0.00299, "plastic": 0.01578, "joint": 0.01325}, "t": 177.8}
+{"cand": "rad10", "case": "o27:mat024_coeff:0.0:0", "E": 0.0, "tab": 0.0004, "dmu": 0.0, "ratio": 0.377, "t": 22.2}
+{"cand": "rad10", "case": "o5:mat024_coeff:0.005:1", "E": -0.0037, "tab": 0.0194, "J": 0.02114, "ratio": 0.969, "fs": "joint", "t": 16.2}
+{"cand": "rad10", "case": "o24:0.15:0.005:1", "E": 0.0051, "tab": 0.0125, "dmu": 0.0047, "ratio": 0.923, "dec": "identify", "t": 17.8}
+{"cand": "rad10", "case": "o27:mat024_table:0.005:1", "E": -0.0038, "tab": 0.0161, "dmu": 0.0047, "ratio": 0.958, "t": 31.3}
+{"cand": "rad10", "case": "o5:mat024_table:0.005:1", "E": -0.0038, "tab": 0.0218, "J": 0.02101, "ratio": 0.963, "fs": "joint", "t": 12.0}
+{"cand": "ms3", "case": "o23:mat024_coeff:1.0:0.005:1", "E": -0.0068, "tab": 0.0024, "J": 0.02131, "ratio": 0.962, "t": 22.4}
+{"cand": "ms3", "case": "o27:mat024_coeff:0.0:0", "E": 0.0, "tab": 0.0004, "dmu": 0.0, "ratio": 0.377, "t": 50.8}
+{"cand": "ms3", "case": "o5:mat024_coeff:0.005:1", "E": -0.0031, "tab": 0.0286, "J": 0.02122, "ratio": 0.973, "fs": "joint", "t": 23.3}
+{"cand": "two_k0", "case": "o23:mat024_coeff:1.0:0.005:1", "E": -0.0071, "tab": 0.0029, "J": 0.02131, "ratio": 0.962, "t": 8.9}
+{"cand": "jointall", "case": "o28", "Ea": -0.0056, "ta": 0.0896, "Eb": 0.0053, "tb": 0.242, "J": 0.01325, "Jst": {"elastic": 0.00299, "plastic": 0.01578, "joint": 0.01325}, "t": 349.9}
+{"cand": "two_k0", "case": "o27:mat024_coeff:0.0:0", "E": 0.0, "tab": 0.0004, "dmu": 0.0, "ratio": 0.377, "t": 15.4}
+{"cand": "two_k0", "case": "o5:mat024_coeff:0.005:1", "E": -0.0037, "tab": 0.0195, "J": 0.02115, "ratio": 0.969, "fs": "plastic", "t": 11.5}
+{"cand": "two_k0", "case": "o24:0.15:0.005:1", "E": 0.005, "tab": 0.0094, "dmu": 0.0047, "ratio": 0.924, "dec": "identify", "t": 20.3}
+{"cand": "two_k0", "case": "o27:mat024_table:0.005:1", "E": -0.0038, "tab": 0.0159, "dmu": 0.0047, "ratio": 0.958, "t": 23.2}
+{"cand": "two_k0", "case": "o5:mat024_table:0.005:1", "E": -0.0038, "tab": 0.0217, "J": 0.02101, "ratio": 0.963, "fs": "plastic", "t": 12.7}
+{"cand": "seq", "case": "o28", "Ea": 0.0, "ta": 0.0003, "Eb": 0.0, "tb": 0.0028, "J": 0.00014, "Jst": {"elastic": 0.00299, "plastic": 0.00483, "joint": 0.00014}, "t": 205.0}
+{"cand": "base", "case": "o5:mat024_coeff:0.005:1", "E": -0.0037, "tab": 0.0228, "J": 0.02116, "ratio": 0.97, "fs": "joint", "t": 10.7}
+{"cand": "base", "case": "o5:mat024_coeff:0.005:2", "E": -0.0081, "tab": 0.0251, "J": 0.02028, "ratio": 0.849, "fs": "joint", "t": 9.7}
+{"cand": "base", "case": "o5:mat024_coeff:0.005:3", "E": -0.0002, "tab": 0.0102, "J": 0.02327, "ratio": 0.999, "fs": "joint", "t": 9.0}
+{"cand": "base", "case": "o5:mat024_coeff:0.005:4", "E": -0.0005, "tab": 0.0133, "J": 0.02125, "ratio": 0.995, "fs": "joint", "t": 6.5}
+{"cand": "base", "case": "o5:mat024_coeff:0.005:5", "E": -0.0008, "tab": 0.0206, "J": 0.01971, "ratio": 0.997, "fs": "joint", "t": 10.9}
+{"cand": "base", "case": "o5:mat024_coeff:0.005:6", "E": -0.0072, "tab": 0.044, "J": 0.02267, "ratio": 0.912, "fs": "joint", "t": 11.6}
+{"cand": "base", "case": "o5:mat024_coeff:0.005:7", "E": -0.0009, "tab": 0.0054, "J": 0.0194, "ratio": 0.996, "fs": "joint", "t": 7.4}
+{"cand": "base", "case": "o5:mat024_coeff:0.005:8", "E": 0.0021, "tab": 0.0108, "J": 0.02382, "ratio": 0.992, "fs": "joint", "t": 6.7}
+{"cand": "base", "case": "o5:mat024_coeff:0.005:9", "E": 0.0067, "tab": 0.0228, "J": 0.02062, "ratio": 0.918, "fs": "joint", "t": 7.7}
+{"cand": "base", "case": "o5:mat024_coeff:0.005:10", "E": -0.0009, "tab": 0.0158, "J": 0.0197, "ratio": 0.996, "fs": "joint", "t": 9.6}
+{"cand": "base", "case": "o5:mat024_coeff:0.005:11", "E": 0.0033, "tab": 0.0168, "J": 0.02087, "ratio": 0.979, "fs": "joint", "t": 7.0}
+{"cand": "base", "case": "o5:mat024_coeff:0.005:12", "E": -0.0027, "tab": 0.0084, "J": 0.02129, "ratio": 0.984, "fs": "joint", "t": 7.1}
+{"cand": "base", "case": "o5:mat024_coeff:0.005:13", "E": -0.0046, "tab": 0.046, "J": 0.02344, "ratio": 0.958, "fs": "joint", "t": 11.5}
+{"cand": "base", "case": "o23:mat024_coeff:1.0:0.005:2", "E": -0.0033, "tab": 0.0061, "J": 0.01881, "ratio": 0.948, "t": 4.9}
+{"cand": "base", "case": "o23:mat024_coeff:1.0:0.005:3", "E": 0.0026, "tab": 0.0022, "J": 0.01796, "ratio": 0.993, "t": 3.9}
+{"cand": "base", "case": "o23:mat024_coeff:1.0:0.005:4", "E": 0.0037, "tab": 0.0032, "J": 0.01975, "ratio": 0.99, "t": 6.7}
+{"cand": "base", "case": "o23:mat024_coeff:1.0:0.005:5", "E": 0.0009, "tab": 0.0048, "J": 0.02591, "ratio": 1.009, "t": 6.5}
+{"cand": "seq", "case": "o5:mat024_coeff:0.005:1", "E": -0.0037, "tab": 0.0215, "J": 0.02115, "ratio": 0.97, "fs": "joint", "t": 8.3}
+{"cand": "seq", "case": "o5:mat024_coeff:0.005:2", "E": -0.008, "tab": 0.0401, "J": 0.02035, "ratio": 0.853, "fs": "joint", "t": 8.1}
+{"cand": "seq", "case": "o5:mat024_coeff:0.005:3", "E": -0.0008, "tab": 0.0144, "J": 0.02328, "ratio": 1.0, "fs": "joint", "t": 7.0}
+{"cand": "seq", "case": "o5:mat024_coeff:0.005:4", "E": -0.0004, "tab": 0.0084, "J": 0.02124, "ratio": 0.995, "fs": "joint", "t": 5.9}
+{"cand": "seq", "case": "o5:mat024_coeff:0.005:5", "E": -0.0008, "tab": 0.035, "J": 0.01975, "ratio": 0.999, "fs": "joint", "t": 8.4}
+{"cand": "seq", "case": "o5:mat024_coeff:0.005:6", "E": -0.0072, "tab": 0.053, "J": 0.02271, "ratio": 0.914, "fs": "joint", "t": 8.9}
+{"cand": "seq", "case": "o5:mat024_coeff:0.005:7", "E": -0.0009, "tab": 0.011, "J": 0.01944, "ratio": 0.998, "fs": "joint", "t": 6.2}
+{"cand": "seq", "case": "o5:mat024_coeff:0.005:8", "E": 0.0021, "tab": 0.014, "J": 0.02384, "ratio": 0.993, "fs": "joint", "t": 6.8}
+{"cand": "seq", "case": "o5:mat024_coeff:0.005:9", "E": 0.0068, "tab": 0.0261, "J": 0.02057, "ratio": 0.916, "fs": "joint", "t": 6.1}
+{"cand": "seq", "case": "o5:mat024_coeff:0.005:10", "E": -0.0008, "tab": 0.012, "J": 0.01973, "ratio": 0.998, "fs": "joint", "t": 6.7}
+{"cand": "seq", "case": "o5:mat024_coeff:0.005:11", "E": 0.0034, "tab": 0.019, "J": 0.0208, "ratio": 0.975, "fs": "joint", "t": 3.9}
+{"cand": "ms3", "case": "o28:300:alignment.max_slope_window_frac=0.019", "Ea": -0.0002, "ta": 0.0004, "Eb": 0.0001, "tb": 0.0031, "J": 0.00017, "Jst": {"elastic": 0.003, "plastic": 0.00521, "joint": 0.00017}, "t": 282.0}
+{"cand": "seq", "case": "o5:mat024_coeff:0.005:12", "E": -0.0026, "tab": 0.013, "J": 0.02131, "ratio": 0.985, "fs": "joint", "t": 8.4}
+{"cand": "seq", "case": "o5:mat024_coeff:0.005:13", "E": -0.0046, "tab": 0.0342, "J": 0.02339, "ratio": 0.956, "fs": "joint", "t": 6.7}
+{"cand": "seq", "case": "o23:mat024_coeff:1.0:0.005:2", "E": -0.0033, "tab": 0.0061, "J": 0.01881, "ratio": 0.948, "t": 7.2}
+{"cand": "seq", "case": "o23:mat024_coeff:1.0:0.005:3", "E": 0.0026, "tab": 0.0022, "J": 0.01796, "ratio": 0.993, "t": 6.5}
+{"cand": "seq", "case": "o23:mat024_coeff:1.0:0.005:4", "E": 0.0014, "tab": 0.0122, "J": 0.02163, "ratio": 1.084, "t": 6.1}
+{"cand": "seq", "case": "o23:mat024_coeff:1.0:0.005:5", "E": 0.0009, "tab": 0.0063, "J": 0.02625, "ratio": 1.022, "t": 5.6}
+{"cand": "ms3", "case": "o5:mat024_coeff:0.005:1", "E": -0.0031, "tab": 0.0286, "J": 0.02122, "ratio": 0.973, "fs": "joint", "t": 11.6}
+{"cand": "ms3", "case": "o5:mat024_coeff:0.005:2", "E": -0.008, "tab": 0.0186, "J": 0.02025, "ratio": 0.848, "fs": "joint", "t": 9.7}
+{"cand": "ms3", "case": "o5:mat024_coeff:0.005:3", "E": -0.0008, "tab": 0.0163, "J": 0.02329, "ratio": 1.0, "fs": "joint", "t": 9.0}
+{"cand": "ms3", "case": "o5:mat024_coeff:0.005:4", "E": -0.0005, "tab": 0.0132, "J": 0.02125, "ratio": 0.995, "fs": "joint", "t": 8.2}
+{"cand": "ms3", "case": "o5:mat024_coeff:0.005:5", "E": -0.0008, "tab": 0.0118, "J": 0.01969, "ratio": 0.996, "fs": "joint", "t": 6.7}
+{"cand": "ms3", "case": "o5:mat024_coeff:0.005:6", "E": -0.0072, "tab": 0.0437, "J": 0.02267, "ratio": 0.912, "fs": "joint", "t": 9.3}
+{"cand": "ms3", "case": "o5:mat024_coeff:0.005:7", "E": -0.001, "tab": 0.0228, "J": 0.01939, "ratio": 0.995, "fs": "joint", "t": 7.8}
+{"cand": "ms3", "case": "o5:mat024_coeff:0.005:8", "E": 0.0021, "tab": 0.0108, "J": 0.02382, "ratio": 0.992, "fs": "joint", "t": 7.3}
+{"cand": "ms3", "case": "o5:mat024_coeff:0.005:9", "E": 0.0069, "tab": 0.0433, "J": 0.02052, "ratio": 0.914, "fs": "joint", "t": 12.8}
+{"cand": "ms3", "case": "o5:mat024_coeff:0.005:10", "E": -0.0007, "tab": 0.0316, "J": 0.01978, "ratio": 1.0, "fs": "joint", "t": 12.0}
+{"cand": "ms3", "case": "o5:mat024_coeff:0.005:11", "E": 0.0035, "tab": 0.0674, "J": 0.02075, "ratio": 0.973, "fs": "joint", "t": 10.2}
+{"cand": "ms3", "case": "o5:mat024_coeff:0.005:12", "E": -0.0027, "tab": 0.019, "J": 0.02129, "ratio": 0.984, "fs": "joint", "t": 7.9}
+{"cand": "ms3", "case": "o5:mat024_coeff:0.005:13", "E": -0.0046, "tab": 0.055, "J": 0.0235, "ratio": 0.96, "fs": "joint", "t": 10.6}
+{"cand": "ms3", "case": "o23:mat024_coeff:1.0:0.005:2", "E": -0.0033, "tab": 0.0061, "J": 0.01881, "ratio": 0.948, "t": 8.3}
+{"cand": "ms3", "case": "o23:mat024_coeff:1.0:0.005:3", "E": 0.0026, "tab": 0.0022, "J": 0.01796, "ratio": 0.993, "t": 8.1}
+{"cand": "ms3", "case": "o23:mat024_coeff:1.0:0.005:4", "E": 0.0037, "tab": 0.0032, "J": 0.01975, "ratio": 0.99, "t": 11.3}
+{"cand": "ms3", "case": "o23:mat024_coeff:1.0:0.005:5", "E": 0.0016, "tab": 0.0054, "J": 0.02556, "ratio": 0.995, "t": 8.5}
+{"cand": "rad10", "case": "o5:mat024_coeff:0.005:1", "E": -0.0037, "tab": 0.0194, "J": 0.02114, "ratio": 0.969, "fs": "joint", "t": 8.8}
+{"cand": "rad10", "case": "o5:mat024_coeff:0.005:2", "E": -0.008, "tab": 0.0279, "J": 0.02029, "ratio": 0.85, "fs": "joint", "t": 6.9}
+{"cand": "rad10", "case": "o28:300:alignment.max_slope_window_frac=0.019", "Ea": -0.0001, "ta": 0.0032, "Eb": -0.0001, "tb": 0.0263, "J": 0.00081, "Jst": {"elastic": 0.003, "plastic": 0.0058, "joint": 0.00081}, "t": 221.0}
+{"cand": "rad10", "case": "o5:mat024_coeff:0.005:3", "E": -0.0002, "tab": 0.0103, "J": 0.02327, "ratio": 0.999, "fs": "joint", "t": 5.6}
+{"cand": "rad10", "case": "o5:mat024_coeff:0.005:4", "E": -0.0005, "tab": 0.0147, "J": 0.02125, "ratio": 0.995, "fs": "joint", "t": 5.4}
+{"cand": "rad10", "case": "o5:mat024_coeff:0.005:5", "E": -0.0008, "tab": 0.0422, "J": 0.01978, "ratio": 1.0, "fs": "joint", "t": 8.2}
+{"cand": "rad10", "case": "o5:mat024_coeff:0.005:6", "E": -0.0072, "tab": 0.0451, "J": 0.02267, "ratio": 0.912, "fs": "joint", "t": 7.1}
+{"cand": "rad10", "case": "o5:mat024_coeff:0.005:7", "E": -0.0009, "tab": 0.005, "J": 0.01941, "ratio": 0.996, "fs": "joint", "t": 5.8}
+{"cand": "rad10", "case": "o5:mat024_coeff:0.005:8", "E": 0.0021, "tab": 0.013, "J": 0.02382, "ratio": 0.992, "fs": "joint", "t": 5.0}
+{"cand": "rad10", "case": "o5:mat024_coeff:0.005:9", "E": 0.0067, "tab": 0.03, "J": 0.02065, "ratio": 0.92, "fs": "joint", "t": 6.5}
+{"cand": "rad10", "case": "o5:mat024_coeff:0.005:10", "E": -0.0009, "tab": 0.0182, "J": 0.01969, "ratio": 0.996, "fs": "joint", "t": 8.9}
+{"cand": "rad10", "case": "o5:mat024_coeff:0.005:11", "E": 0.0033, "tab": 0.0171, "J": 0.02086, "ratio": 0.978, "fs": "joint", "t": 5.4}
+{"cand": "rad10", "case": "o5:mat024_coeff:0.005:12", "E": -0.0027, "tab": 0.0092, "J": 0.02129, "ratio": 0.984, "fs": "joint", "t": 5.0}
+{"cand": "rad10", "case": "o5:mat024_coeff:0.005:13", "E": -0.0046, "tab": 0.0341, "J": 0.02339, "ratio": 0.956, "fs": "joint", "t": 7.4}
+{"cand": "rad10", "case": "o23:mat024_coeff:1.0:0.005:2", "E": -0.0033, "tab": 0.0061, "J": 0.01881, "ratio": 0.948, "t": 3.7}
+{"cand": "rad10", "case": "o23:mat024_coeff:1.0:0.005:3", "E": 0.0026, "tab": 0.0022, "J": 0.01796, "ratio": 0.993, "t": 3.7}
+{"cand": "rad10", "case": "o23:mat024_coeff:1.0:0.005:4", "E": 0.0037, "tab": 0.0032, "J": 0.01975, "ratio": 0.99, "t": 6.3}
+{"cand": "rad10", "case": "o23:mat024_coeff:1.0:0.005:5", "E": 0.0009, "tab": 0.0048, "J": 0.02591, "ratio": 1.009, "t": 5.2}
+{"cand": "two_k0", "case": "o5:mat024_coeff:0.005:1", "E": -0.0037, "tab": 0.0195, "J": 0.02115, "ratio": 0.969, "fs": "plastic", "t": 7.5}
+{"cand": "two_k0", "case": "o5:mat024_coeff:0.005:2", "E": -0.009, "tab": 0.0208, "J": 0.0203, "ratio": 0.85, "fs": "plastic", "t": 5.7}
+{"cand": "two_k0", "case": "o5:mat024_coeff:0.005:3", "E": -0.0009, "tab": 0.0089, "J": 0.02328, "ratio": 1.0, "fs": "plastic", "t": 6.9}
+{"cand": "two_k0", "case": "o5:mat024_coeff:0.005:4", "E": -0.0005, "tab": 0.013, "J": 0.02124, "ratio": 0.995, "fs": "plastic", "t": 3.6}
+{"cand": "two_k0", "case": "o5:mat024_coeff:0.005:5", "E": -0.0018, "tab": 0.015, "J": 0.01973, "ratio": 0.998, "fs": "plastic", "t": 6.0}
+{"cand": "two_k0", "case": "o5:mat024_coeff:0.005:6", "E": -0.0082, "tab": 0.0415, "J": 0.02272, "ratio": 0.914, "fs": "plastic", "t": 6.9}
+{"cand": "two_k0", "case": "o5:mat024_coeff:0.005:7", "E": -0.0009, "tab": 0.01, "J": 0.01939, "ratio": 0.995, "fs": "plastic", "t": 4.8}
+{"cand": "two_k0", "case": "o5:mat024_coeff:0.005:8", "E": 0.0021, "tab": 0.01, "J": 0.02382, "ratio": 0.992, "fs": "plastic", "t": 4.2}
+{"cand": "two_k0", "case": "o5:mat024_coeff:0.005:9", "E": 0.0067, "tab": 0.0225, "J": 0.02062, "ratio": 0.918, "fs": "plastic", "t": 4.4}
+{"cand": "two_k0", "case": "o5:mat024_coeff:0.005:10", "E": -0.0008, "tab": 0.0222, "J": 0.01992, "ratio": 1.007, "fs": "plastic", "t": 7.0}
+{"cand": "two_k0", "case": "o5:mat024_coeff:0.005:11", "E": 0.0033, "tab": 0.0153, "J": 0.02087, "ratio": 0.979, "fs": "plastic", "t": 4.3}
+{"cand": "two_k0", "case": "o5:mat024_coeff:0.005:12", "E": -0.0027, "tab": 0.009, "J": 0.02129, "ratio": 0.984, "fs": "plastic", "t": 4.0}
+{"cand": "seq", "case": "o28:300:alignment.max_slope_window_frac=0.019", "Ea": -0.0002, "ta": 0.0004, "Eb": 0.0001, "tb": 0.003, "J": 0.00017, "Jst": {"elastic": 0.003, "plastic": 0.00502, "joint": 0.00017}, "t": 154.8}
+{"cand": "two_k0", "case": "o5:mat024_coeff:0.005:13", "E": -0.0056, "tab": 0.0321, "J": 0.02341, "ratio": 0.957, "fs": "plastic", "t": 5.4}
+{"cand": "two_k0", "case": "o23:mat024_coeff:1.0:0.005:2", "E": -0.0038, "tab": 0.0074, "J": 0.01883, "ratio": 0.949, "t": 2.7}
+{"cand": "two_k0", "case": "o23:mat024_coeff:1.0:0.005:3", "E": 0.0027, "tab": 0.0022, "J": 0.01796, "ratio": 0.993, "t": 2.7}
+{"cand": "two_k0", "case": "o23:mat024_coeff:1.0:0.005:4", "E": 0.0025, "tab": 0.012, "J": 0.02156, "ratio": 1.081, "t": 2.6}
+{"cand": "two_k0", "case": "o23:mat024_coeff:1.0:0.005:5", "E": 0.0008, "tab": 0.0033, "J": 0.02568, "ratio": 1.0, "t": 2.5}
+{"cand": "seq", "case": "o27:mat024_coeff:0.0:0", "E": 0.0, "tab": 0.0004, "dmu": 0.0, "ratio": 0.377, "t": 14.0}
+{"cand": "seq", "case": "o23:mat024_coeff:1.0:0.005:1", "E": -0.0068, "tab": 0.0024, "J": 0.02131, "ratio": 0.962, "t": 5.2}
+{"cand": "seq", "case": "o27:mat024_coeff:0.005:1", "E": -0.0037, "tab": 0.0027, "dmu": 0.0047, "ratio": 0.938, "t": 14.2}
+{"cand": "rad10", "case": "o5:mat024_table:0.005:1", "E": -0.0038, "tab": 0.0218, "J": 0.02101, "ratio": 0.963, "fs": "joint", "t": 10.0}
+{"cand": "base", "case": "o27:mat024_coeff:0.005:1", "E": -0.0037, "tab": 0.0027, "dmu": 0.0047, "ratio": 0.938, "t": 13.0}
+{"cand": "rad10", "case": "o5:mat024_table:0.005:2", "E": -0.0081, "tab": 0.0402, "J": 0.02014, "ratio": 0.843, "fs": "joint", "t": 8.9}
+{"cand": "rad10", "case": "o5:mat024_table:0.005:3", "E": -0.0009, "tab": 0.0108, "J": 0.02328, "ratio": 1.0, "fs": "joint", "t": 9.4}
+{"cand": "rad10", "case": "o5:mat024_table:0.005:4", "E": -0.0005, "tab": 0.0186, "J": 0.02125, "ratio": 0.995, "fs": "joint", "t": 8.9}
+{"cand": "rad10", "case": "o5:mat024_table:0.005:5", "E": -0.0008, "tab": 0.0279, "J": 0.01968, "ratio": 0.995, "fs": "joint", "t": 9.4}
+{"cand": "rad10", "case": "o5:mat024_table:0.005:6", "E": -0.0072, "tab": 0.0442, "J": 0.02254, "ratio": 0.907, "fs": "joint", "t": 8.7}
+{"cand": "rad10", "case": "o5:mat024_table:0.005:7", "E": -0.001, "tab": 0.0309, "J": 0.01934, "ratio": 0.992, "fs": "joint", "t": 7.9}
+{"cand": "rad10", "case": "o5:mat024_table:0.005:8", "E": 0.002, "tab": 0.0236, "J": 0.02381, "ratio": 0.992, "fs": "joint", "t": 8.0}
+{"cand": "rad10", "case": "o5:mat024_table:0.005:9", "E": 0.0067, "tab": 0.0147, "J": 0.02061, "ratio": 0.918, "fs": "joint", "t": 8.1}
+{"cand": "rad10", "case": "o5:mat024_table:0.005:10", "E": -0.0009, "tab": 0.0197, "J": 0.01968, "ratio": 0.995, "fs": "joint", "t": 9.4}
+{"cand": "rad10", "case": "o5:mat024_table:0.005:11", "E": 0.0033, "tab": 0.0071, "J": 0.02084, "ratio": 0.977, "fs": "joint", "t": 9.7}
+{"cand": "rad10", "case": "o5:mat024_table:0.005:12", "E": -0.0027, "tab": 0.0176, "J": 0.02129, "ratio": 0.984, "fs": "joint", "t": 7.7}
+{"cand": "rad10", "case": "o5:mat024_table:0.005:13", "E": -0.0047, "tab": 0.0276, "J": 0.02332, "ratio": 0.953, "fs": "joint", "t": 10.0}
+{"cand": "rad10", "case": "o27:mat024_table:0.005:2", "E": -0.0081, "tab": 0.032, "dmu": 0.0018, "ratio": 0.873, "t": 18.7}
+{"cand": "rad10", "case": "o24:0.15:0.005:2", "E": 0.0052, "tab": 0.0223, "dmu": 0.0017, "ratio": 0.97, "dec": "identify", "t": 11.4}
+{"cand": "two_k0r", "case": "o28", "Ea": -0.005, "ta": 0.0901, "Eb": 0.0049, "tb": 0.2431, "J": 0.01325, "Jst": {"elastic": 0.08276, "plastic": 0.01325}, "t": 171.0}
+{"cand": "rad10", "case": "o27:mat024_table:0.005:3", "E": -0.001, "tab": 0.0134, "dmu": 0.0004, "ratio": 1.023, "t": 19.8}
+{"cand": "rad10", "case": "o24:0.15:0.005:3", "E": 0.0035, "tab": 0.026, "dmu": 0.0003, "ratio": 0.964, "dec": "identify", "t": 10.5}
+{"cand": "rad10", "case": "o27:mat024_table:0.005:4", "E": -0.0006, "tab": 0.0132, "dmu": 0.0032, "ratio": 0.992, "t": 18.6}
+{"cand": "rad10", "case": "o24:0.15:0.005:4", "E": 0.0066, "tab": 0.0308, "dmu": 0.0032, "ratio": 0.927, "dec": "identify", "t": 12.1}
+{"cand": "rad10", "case": "o27:mat024_table:0.005:5", "E": -0.0008, "tab": 0.0228, "dmu": 0.0042, "ratio": 0.994, "t": 18.5}
+{"cand": "rad10", "case": "o24:0.15:0.005:5", "E": 0.0116, "tab": 0.0105, "dmu": 0.004, "ratio": 0.913, "dec": "identify", "t": 10.4}
+{"cand": "rad10", "case": "o23:mat024_table:1.0:0.005:1", "E": -0.0067, "tab": 0.0121, "J": 0.02193, "ratio": 0.99, "t": 8.1}
+{"cand": "rad10", "case": "o23:mat024_table:1.5:0.005:2", "E": 0.0049, "tab": 0.0235, "J": 0.02384, "ratio": 0.97, "t": 5.4}
+{"cand": "ms3", "case": "o28:300:alignment.max_slope_window_frac=0.025", "Ea": 0.0002, "ta": 0.0024, "Eb": -0.0003, "tb": 0.0175, "J": 0.00055, "Jst": {"elastic": 0.003, "plastic": 0.00451, "joint": 0.00055}, "t": 295.2}
+{"cand": "rad10", "case": "o24:0.3:0.005:1", "E": 0.001, "tab": 0.0133, "dmu": 0.0076, "ratio": 0.943, "dec": "identify", "t": 9.7}
+{"cand": "rad10", "case": "o24:0.05:0.005:1", "E": -0.009, "tab": 0.0081, "dmu": 0.0031, "ratio": 0.9, "dec": "identify", "t": 8.2}
+{"cand": "base", "case": "o27:mat024_table:0.005:2", "E": -0.0081, "tab": 0.032, "dmu": 0.0018, "ratio": 0.873, "t": 14.2}
+{"cand": "base", "case": "o24:0.15:0.005:2", "E": 0.0052, "tab": 0.0223, "dmu": 0.0017, "ratio": 0.97, "dec": "identify", "t": 8.3}
+{"cand": "base", "case": "o27:mat024_table:0.005:3", "E": -0.001, "tab": 0.0135, "dmu": 0.0004, "ratio": 1.023, "t": 14.5}
+{"cand": "base", "case": "o24:0.15:0.005:3", "E": 0.0035, "tab": 0.026, "dmu": 0.0003, "ratio": 0.964, "dec": "identify", "t": 8.5}
+{"cand": "rad10", "case": "o28:300:alignment.max_slope_window_frac=0.021", "Ea": -0.0008, "ta": 0.0633, "Eb": 0.0, "tb": 0.1488, "J": 0.01157, "Jst": {"elastic": 0.00298, "plastic": 0.01403, "joint": 0.01157}, "t": 152.2}
+{"cand": "base", "case": "o27:mat024_table:0.005:4", "E": -0.0006, "tab": 0.0133, "dmu": 0.0032, "ratio": 0.992, "t": 14.2}
+{"cand": "base", "case": "o24:0.15:0.005:4", "E": 0.0066, "tab": 0.0308, "dmu": 0.0032, "ratio": 0.927, "dec": "identify", "t": 9.5}
+{"cand": "base", "case": "o27:mat024_table:0.005:5", "E": -0.0008, "tab": 0.0228, "dmu": 0.0042, "ratio": 0.994, "t": 15.5}
+{"cand": "base", "case": "o24:0.15:0.005:5", "E": 0.0115, "tab": 0.0104, "dmu": 0.004, "ratio": 0.913, "dec": "identify", "t": 8.8}
+{"cand": "base", "case": "o23:mat024_table:1.0:0.005:1", "E": -0.0067, "tab": 0.0121, "J": 0.02193, "ratio": 0.99, "t": 8.2}
+{"cand": "base", "case": "o23:mat024_table:1.5:0.005:2", "E": 0.0049, "tab": 0.0235, "J": 0.02384, "ratio": 0.97, "t": 8.5}
+{"cand": "base", "case": "o24:0.3:0.005:1", "E": 0.001, "tab": 0.0133, "dmu": 0.0076, "ratio": 0.943, "dec": "identify", "t": 10.3}
+{"cand": "base", "case": "o24:0.05:0.005:1", "E": -0.009, "tab": 0.0081, "dmu": 0.0031, "ratio": 0.9, "dec": "identify", "t": 8.0}
+{"cand": "rad10", "case": "o28:300:alignment.max_slope_window_frac=0.025", "Ea": 0.0001, "ta": 0.0036, "Eb": -0.0002, "tb": 0.0263, "J": 0.00079, "Jst": {"elastic": 0.003, "plastic": 0.00574, "joint": 0.00079}, "t": 152.2}
+{"cand": "seq", "case": "o28:300:alignment.max_slope_window_frac=0.025", "Ea": 0.0001, "ta": 0.0003, "Eb": -0.0, "tb": 0.0034, "J": 0.00019, "Jst": {"elastic": 0.003, "plastic": 0.00455, "joint": 0.00019}, "t": 155.9}
+{"cand": "rad10", "case": "o28:300:alignment.max_slope_window_frac=0.03", "Ea": 0.0001, "ta": 0.0033, "Eb": -0.0002, "tb": 0.0275, "J": 0.00081, "Jst": {"elastic": 0.00285, "plastic": 0.00497, "joint": 0.00081}, "t": 246.4}
+{"cand": "base", "case": "o28:300:alignment.max_slope_window_frac=0.025", "Ea": 0.0002, "ta": 0.002, "Eb": -0.0003, "tb": 0.0159, "J": 0.00052, "Jst": {"elastic": 0.003, "plastic": 0.00439, "joint": 0.00052}, "t": 189.9}
+{"cand": "seq", "case": "o28:300:alignment.max_slope_window_frac=0.03", "Ea": 0.0001, "ta": 0.0005, "Eb": 0.0, "tb": 0.0045, "J": 0.0002, "Jst": {"elastic": 0.00285, "plastic": 0.00451, "joint": 0.0002}, "t": 188.8}
+{"cand": "seq", "case": "o28:120", "Ea": 0.0, "ta": 0.0007, "Eb": 0.0001, "tb": 0.0076, "J": 0.00027, "Jst": {"elastic": 0.00299, "plastic": 0.00482, "joint": 0.00027}, "t": 121.4}
+{"cand": "seq", "case": "o28:300:alignment.max_slope_window_frac=0.021", "Ea": 0.0, "ta": 0.0003, "Eb": -0.0, "tb": 0.0005, "J": 6e-05, "Jst": {"elastic": 0.00298, "plastic": 0.00479, "joint": 6e-05}, "t": 225.6}
+{"cand": "seq", "case": "o28:200", "Ea": 0.0, "ta": 0.0004, "Eb": 0.0, "tb": 0.0043, "J": 0.0002, "Jst": {"elastic": 0.00299, "plastic": 0.00483, "joint": 0.0002}, "t": 155.2}
+{"cand": "base", "case": "o28:120", "Ea": -0.0058, "ta": 0.0894, "Eb": 0.0055, "tb": 0.2413, "J": 0.01326, "Jst": {"elastic": 0.00299, "plastic": 0.01578, "joint": 0.01326}, "t": 105.9}
+{"cand": "ms3", "case": "o28:300:alignment.max_slope_window_frac=0.03", "Ea": 0.0001, "ta": 0.0025, "Eb": -0.0002, "tb": 0.0185, "J": 0.00061, "Jst": {"elastic": 0.00285, "plastic": 0.00452, "joint": 0.00061}, "t": 282.7}
+{"cand": "ms3", "case": "o28:300:alignment.max_slope_window_frac=0.021", "Ea": 0.0001, "ta": 0.0019, "Eb": -0.0002, "tb": 0.0143, "J": 0.00045, "Jst": {"elastic": 0.00298, "plastic": 0.0049, "joint": 0.00045}, "t": 246.1}
+{"cand": "base", "case": "o28:600", "Ea": -0.0056, "ta": 0.0896, "Eb": 0.0053, "tb": 0.242, "J": 0.01325, "Jst": {"elastic": 0.00299, "plastic": 0.01578, "joint": 0.01325}, "t": 98.5}

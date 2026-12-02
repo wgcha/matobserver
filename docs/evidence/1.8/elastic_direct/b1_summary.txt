@@ -1,0 +1,132 @@
+O-22                  mat001        2000  direct       E 0.17/0.49(+0.17) Ed 0.17/0.49 ev 0  j0 t0.1
+O-22                  mat001        2000  femu         E 0.05/0.17(-0.02) Ed 0.17/0.49 ev 8 el8 j0 t0.1
+O-22                  mat001        5000  direct       E 0.22/0.28(+0.22) Ed 0.22/0.28 ev 0  j0 t0.1
+O-22                  mat001        5000  direct_nu05  E 0.03/0.14(-0.03) Ed 0.03/0.14 ev 0  j0 t0.0
+O-22                  mat001        5000  femu         E 0.07/0.11(+0.01) Ed 0.22/0.28 ev 8 el8 j0 t0.2
+O-23/1.0              mat024_coeff  2000  direct       E 0.57/1.27(+0.54) Ed 0.57/1.27 tab 0.66/1.53 Jr 0.990/1.062 ev 33 pl33 j0 t1.1
+O-23/1.0              mat024_coeff  2000  direct_j2    E 0.56/1.60(-0.35) Ed 0.57/1.27 tab 0.58/1.33 Jr 0.980/0.994 ev 60 pl33 jo28 j13 t1.4
+O-23/1.0              mat024_coeff  2000  femu         E 0.57/1.59(-0.36) Ed 0.57/1.27 tab 0.51/1.33 Jr 0.980/0.992 ev 67 el8 pl31 jo31 j13 t1.4
+O-23/1.0              mat024_coeff  5000  direct       E 0.52/1.30(+0.52) Ed 0.52/1.30 tab 0.59/0.99 Jr 1.007/1.102 ev 33 pl33 j0 t0.8
+O-23/1.0              mat024_coeff  5000  direct_j2    E 0.31/1.02(+0.14) Ed 0.52/1.30 tab 0.61/0.99 Jr 0.991/1.029 ev 62 pl33 jo27 j13 t1.7
+O-23/1.0              mat024_coeff  5000  direct_nu05  E 0.22/0.84(+0.05) Ed 0.22/0.84 tab 0.52/1.05 Jr 0.993/1.018 ev 33 pl33 j0 t0.5
+O-23/1.0              mat024_coeff  5000  femu         E 0.36/1.03(+0.03) Ed 0.52/1.30 tab 0.59/1.01 Jr 0.990/1.010 ev 66 el9 pl33 jo26 j13 t1.9
+O-23/1.0              mat024_table  2000  direct       E 0.57/1.27(+0.54) Ed 0.57/1.27 tab 1.51/3.73 Jr 0.986/1.074 ev 66 pl66 j0 t1.6
+O-23/1.0              mat024_table  2000  direct_j2    E 0.53/1.62(-0.30) Ed 0.57/1.27 tab 1.66/3.79 Jr 0.971/1.051 ev 98 pl66 jo32 j13 t2.3
+O-23/1.0              mat024_table  2000  direct_nu05  E 0.53/1.39(+0.08) Ed 0.53/1.39 tab 1.72/4.13 Jr 0.986/1.065 ev 71 pl71 j0 t0.9
+O-23/1.0              mat024_table  2000  femu         E 0.57/1.64(-0.16) Ed 0.57/1.27 tab 1.58/3.79 Jr 0.971/1.046 ev 108 el8 pl67 jo32 j13 t2.3
+O-23/1.0              mat024_table  5000  bias+0.0     E 0.00/0.00(+0.00) Ed 0.52/1.30 tab 1.58/3.52 Jr 1.019/1.037 ev 64 pl64 j0 t1.9
+O-23/1.0              mat024_table  5000  bias+0.005   E 0.50/0.50(+0.50) Ed 0.52/1.30 tab 1.45/3.39 Jr 1.036/1.104 ev 73 pl73 j0 t1.9
+O-23/1.0              mat024_table  5000  bias+0.01    E 1.00/1.00(+1.00) Ed 0.52/1.30 tab 1.55/3.24 Jr 1.067/1.190 ev 73 pl73 j0 t2.3
+O-23/1.0              mat024_table  5000  bias+0.02    E 2.00/2.00(+2.00) Ed 0.52/1.30 tab 1.57/3.00 Jr 1.207/1.399 ev 72 pl72 j0 t2.2
+O-23/1.0              mat024_table  5000  bias-0.005   E 0.50/0.50(-0.50) Ed 0.52/1.30 tab 1.80/3.68 Jr 1.012/1.071 ev 64 pl64 j0 t1.9
+O-23/1.0              mat024_table  5000  bias-0.01    E 1.00/1.00(-1.00) Ed 0.52/1.30 tab 1.94/3.81 Jr 1.038/1.139 ev 66 pl66 j0 t1.8
+O-23/1.0              mat024_table  5000  bias-0.02    E 2.00/2.00(-2.00) Ed 0.52/1.30 tab 2.01/4.04 Jr 1.183/1.338 ev 64 pl64 j0 t2.0
+O-23/1.0              mat024_table  5000  biasj2+0.02  E 0.11/0.43(+0.11) Ed 0.52/1.30 tab 1.31/3.39 Jr 1.016/1.034 ev 104 pl72 jo32 j13 t3.4
+O-23/1.0              mat024_table  5000  biasj2-0.02  E 0.04/0.97(-0.04) Ed 0.52/1.30 tab 1.66/3.53 Jr 0.995/1.038 ev 96 pl64 jo32 j13 t1.9
+O-23/1.0              mat024_table  5000  direct       E 0.52/1.30(+0.52) Ed 0.52/1.30 tab 1.55/3.37 Jr 1.032/1.107 ev 72 pl72 j0 t1.1
+O-23/1.0              mat024_table  5000  direct_j2    E 0.31/0.97(+0.10) Ed 0.52/1.30 tab 1.85/3.42 Jr 0.990/1.034 ev 104 pl72 jo32 j12 t2.8
+O-23/1.0              mat024_table  5000  direct_j5    E 0.31/1.00(+0.10) Ed 0.52/1.30 tab 1.85/3.42 Jr 0.990/1.034 ev 103 pl72 jo32 j12 t1.5
+O-23/1.0              mat024_table  5000  direct_nu05  E 0.22/0.84(+0.05) Ed 0.22/0.84 tab 1.76/3.50 Jr 1.001/1.048 ev 64 pl64 j0 t1.0
+O-23/1.0              mat024_table  5000  femu         E 0.31/0.97(+0.11) Ed 0.52/1.30 tab 1.65/3.39 Jr 0.990/1.034 ev 106 el9 pl64 jo32 j13 t1.9
+O-23/1.5              mat024_coeff  2000  direct       E 0.56/1.42(+0.49) Ed 0.56/1.42 tab 0.55/2.77 Jr 0.996/1.058 ev 33 pl33 j0 t0.9
+O-23/1.5              mat024_coeff  2000  direct_j2    E 0.45/1.58(-0.01) Ed 0.56/1.42 tab 0.56/2.69 Jr 0.971/1.006 ev 60 pl33 jo30 j13 t2.2
+O-23/1.5              mat024_coeff  2000  femu         E 0.44/1.58(+0.01) Ed 0.56/1.42 tab 0.53/3.04 Jr 0.970/1.052 ev 68 el8 pl33 jo30 j13 t2.9
+O-23/1.5              mat024_coeff  5000  direct       E 0.55/1.34(+0.55) Ed 0.55/1.34 tab 0.74/1.80 Jr 0.979/1.016 ev 29 pl29 j0 t1.3
+O-23/1.5              mat024_coeff  5000  direct_j2    E 0.32/1.41(+0.24) Ed 0.55/1.34 tab 0.80/1.85 Jr 0.968/1.015 ev 60 pl29 jo31 j13 t1.5
+O-23/1.5              mat024_coeff  5000  femu         E 0.32/1.40(+0.27) Ed 0.55/1.34 tab 0.73/1.87 Jr 0.967/0.986 ev 65 el8 pl29 jo31 j13 t1.7
+O-23/1.5              mat024_table  2000  direct       E 0.56/1.42(+0.49) Ed 0.56/1.42 tab 1.08/3.90 Jr 0.993/1.086 ev 66 pl66 j0 t1.9
+O-23/1.5              mat024_table  2000  direct_j2    E 0.44/1.61(-0.01) Ed 0.56/1.42 tab 1.15/3.86 Jr 0.958/1.030 ev 98 pl66 jo32 j13 t2.5
+O-23/1.5              mat024_table  2000  direct_nu05  E 0.52/1.06(+0.05) Ed 0.52/1.06 tab 1.06/4.01 Jr 0.984/1.046 ev 70 pl70 j0 t1.0
+O-23/1.5              mat024_table  2000  femu         E 0.45/1.61(+0.00) Ed 0.56/1.42 tab 1.21/3.66 Jr 0.957/1.030 ev 108 el8 pl66 jo32 j13 t3.9
+O-23/1.5              mat024_table  5000  direct       E 0.55/1.34(+0.55) Ed 0.55/1.34 tab 1.95/3.79 Jr 0.976/1.020 ev 74 pl74 j0 t2.6
+O-23/1.5              mat024_table  5000  direct_j2    E 0.39/1.40(+0.35) Ed 0.55/1.34 tab 1.77/3.70 Jr 0.969/1.002 ev 105 pl74 jo32 j13 t2.7
+O-23/1.5              mat024_table  5000  direct_nu05  E 0.18/0.88(+0.08) Ed 0.18/0.88 tab 1.89/3.74 Jr 0.992/1.011 ev 72 pl72 j0 t1.1
+O-23/1.5              mat024_table  5000  femu         E 0.38/1.40(+0.25) Ed 0.55/1.34 tab 1.71/3.70 Jr 0.968/1.002 ev 111 el8 pl71 jo32 j13 t2.9
+O-24/0.05             mat024_coeff  5000  direct       E 0.55/1.35(+0.55) Ed 0.55/1.35 tab 0.92/1.23 Jr 0.935/1.002 dmu 0.0024/0.0080 ev 38 pl36 fr2 j0 t1.3
+O-24/0.05             mat024_coeff  5000  femu         E 0.45/1.06(+0.31) Ed 0.55/1.35 tab 0.70/1.19 Jr 0.917/0.971 dmu 0.0026/0.0079 ev 78 el8 pl36 jo32 fr2 j13 t2.5
+O-24/0.05             mat024_table  2000  direct       E 0.60/1.41(+0.49) Ed 0.60/1.41 tab 1.09/3.56 Jr 0.978/1.101 dmu 0.0023/0.0084 ev 72 pl70 fr2 j0 t2.0
+O-24/0.05             mat024_table  2000  femu         E 0.38/1.17(-0.07) Ed 0.60/1.41 tab 1.20/3.36 Jr 0.932/1.027 dmu 0.0023/0.0084 ev 112 el8 pl70 jo32 fr2 j13 t2.7
+O-24/0.05             mat024_table  5000  direct       E 0.55/1.35(+0.55) Ed 0.55/1.35 tab 1.44/2.46 Jr 0.931/1.006 dmu 0.0023/0.0080 ev 71 pl69 fr2 j0 t1.7
+O-24/0.05             mat024_table  5000  direct_j2    E 0.49/1.10(+0.34) Ed 0.55/1.35 tab 1.45/2.32 Jr 0.920/1.001 dmu 0.0023/0.0080 ev 103 pl69 jo32 fr2 j13 t2.6
+O-24/0.05             mat024_table  5000  direct_nu05  E 0.17/0.89(+0.08) Ed 0.17/0.89 tab 1.59/2.37 Jr 0.937/1.003 dmu 0.0023/0.0080 ev 69 pl67 fr2 j0 t1.1
+O-24/0.05             mat024_table  5000  femu         E 0.49/1.06(+0.34) Ed 0.55/1.35 tab 1.43/2.33 Jr 0.920/1.002 dmu 0.0024/0.0080 ev 108 el8 pl66 jo32 fr2 j13 t3.0
+O-24/0.15             mat024_coeff  5000  direct       E 0.53/1.31(+0.53) Ed 0.53/1.31 tab 0.66/2.22 Jr 0.964/1.047 dmu 0.0036/0.0120 ev 43 pl41 fr2 j0 t1.4
+O-24/0.15             mat024_coeff  5000  femu         E 0.63/1.15(+0.52) Ed 0.53/1.31 tab 0.82/2.29 Jr 0.933/1.016 dmu 0.0036/0.0119 ev 80 el8 pl41 jo31 fr2 j13 t2.2
+O-24/0.15             mat024_table  2000  direct       E 0.54/1.28(+0.46) Ed 0.54/1.28 tab 1.33/2.43 Jr 0.972/1.073 dmu 0.0035/0.0125 ev 71 pl69 fr2 j0 t2.0
+O-24/0.15             mat024_table  2000  direct_nu05  E 0.54/1.21(-0.00) Ed 0.54/1.21 tab 1.29/2.43 Jr 0.958/1.037 dmu 0.0034/0.0124 ev 72 pl70 fr2 j0 t1.0
+O-24/0.15             mat024_table  2000  femu         E 0.70/1.14(+0.06) Ed 0.54/1.28 tab 1.25/2.53 Jr 0.949/1.015 dmu 0.0034/0.0125 ev 119 el8 pl77 jo32 fr2 j13 t2.7
+O-24/0.15             mat024_table  5000  direct       E 0.53/1.31(+0.53) Ed 0.53/1.31 tab 1.80/3.81 Jr 0.931/1.037 dmu 0.0034/0.0120 ev 76 pl74 fr2 j0 t2.1
+O-24/0.15             mat024_table  5000  direct_j2    E 0.71/1.25(+0.53) Ed 0.53/1.31 tab 1.85/3.81 Jr 0.924/0.970 dmu 0.0035/0.0120 ev 108 pl74 jo32 fr2 j13 t3.0
+O-24/0.15             mat024_table  5000  direct_j5    E 0.71/1.25(+0.53) Ed 0.53/1.31 tab 1.91/3.81 Jr 0.924/0.970 dmu 0.0034/0.0120 ev 108 pl74 jo32 fr2 j13 t1.6
+O-24/0.15             mat024_table  5000  direct_nu05  E 0.21/0.84(+0.05) Ed 0.21/0.84 tab 1.42/3.79 Jr 0.948/1.020 dmu 0.0034/0.0119 ev 82 pl80 fr2 j0 t1.2
+O-24/0.15             mat024_table  5000  femu         E 0.68/1.15(+0.53) Ed 0.53/1.31 tab 1.85/3.82 Jr 0.922/0.970 dmu 0.0034/0.0120 ev 121 el8 pl79 jo32 fr2 j13 t3.9
+O-24/0.3              mat024_coeff  5000  direct       E 0.38/1.64(+0.38) Ed 0.38/1.64 tab 0.62/1.47 Jr 0.948/1.019 dmu 0.0061/0.0195 ev 43 pl41 fr2 j0 t1.2
+O-24/0.3              mat024_coeff  5000  femu         E 0.23/0.61(+0.21) Ed 0.38/1.64 tab 0.53/1.53 Jr 0.930/0.995 dmu 0.0064/0.0194 ev 83 el8 pl41 jo32 fr2 j13 t2.2
+O-24/0.3              mat024_table  2000  direct       E 0.53/1.26(+0.47) Ed 0.53/1.26 tab 1.34/2.99 Jr 0.934/1.006 dmu 0.0058/0.0201 ev 82 pl80 fr2 j0 t2.2
+O-24/0.3              mat024_table  2000  femu         E 0.44/1.74(-0.14) Ed 0.53/1.26 tab 1.18/2.19 Jr 0.916/1.002 dmu 0.0058/0.0200 ev 123 el8 pl80 jo32 fr2 j13 t2.7
+O-24/0.3              mat024_table  5000  direct       E 0.38/1.64(+0.38) Ed 0.38/1.64 tab 1.36/2.22 Jr 0.953/1.024 dmu 0.0057/0.0193 ev 74 pl72 fr2 j0 t2.1
+O-24/0.3              mat024_table  5000  direct_j2    E 0.23/0.59(+0.19) Ed 0.38/1.64 tab 1.65/2.67 Jr 0.947/1.010 dmu 0.0057/0.0191 ev 106 pl72 jo32 fr2 j13 t3.3
+O-24/0.3              mat024_table  5000  direct_nu05  E 0.23/1.16(-0.10) Ed 0.23/1.16 tab 1.68/2.66 Jr 0.959/1.011 dmu 0.0057/0.0192 ev 67 pl65 fr2 j0 t1.1
+O-24/0.3              mat024_table  5000  femu         E 0.23/0.59(+0.22) Ed 0.38/1.64 tab 1.52/2.69 Jr 0.947/1.010 dmu 0.0057/0.0191 ev 113 el8 pl71 jo32 fr2 j13 t2.7
+O-27                  mat024_coeff  5000  direct       E 0.14/0.50(-0.04) Ed 0.14/0.50 tab 0.20/0.84 Jr 0.968/1.039 dmu 0.0034/0.0119 ev 30 pl28 fr2 j0 t1.9
+O-27                  mat024_coeff  5000  direct_bband E 0.28/0.95(+0.11) Ed 0.28/0.95 tab 0.52/1.69 Jr 0.979/1.127 dmu 0.0034/0.0117 ev 31 pl29 fr2 j0 t1.0
+O-27                  mat024_coeff  5000  direct_j2    E 0.27/0.88(-0.10) Ed 0.14/0.50 tab 0.58/1.05 Jr 0.965/0.996 dmu 0.0034/0.0117 ev 58 pl28 jo25 fr2 j13 t2.9
+O-27                  mat024_coeff  5000  femu         E 0.27/0.88(-0.10) Ed 0.14/0.50 tab 0.60/1.03 Jr 0.965/0.996 dmu 0.0034/0.0117 ev 60 el8 pl28 jo24 fr2 j13 t3.0
+O-27                  mat024_table  5000  direct       E 0.14/0.50(-0.04) Ed 0.14/0.50 tab 0.93/1.93 Jr 0.990/1.068 dmu 0.0034/0.0118 ev 54 pl52 fr2 j0 t3.2
+O-27                  mat024_table  5000  direct_bband E 0.28/0.95(+0.11) Ed 0.28/0.95 tab 0.99/3.79 Jr 0.997/1.141 dmu 0.0034/0.0117 ev 54 pl52 fr2 j0 t1.7
+O-27                  mat024_table  5000  direct_j2    E 0.28/0.91(-0.11) Ed 0.14/0.50 tab 1.35/3.30 Jr 0.981/1.022 dmu 0.0034/0.0117 ev 94 pl52 jo40 fr2 j13 t5.6
+O-27                  mat024_table  5000  femu         E 0.29/0.91(-0.11) Ed 0.14/0.50 tab 1.35/3.30 Jr 0.981/1.022 dmu 0.0034/0.0117 ev 98 el8 pl51 jo37 fr2 j13 t5.0
+O-4                   mat001        None  direct       E 0.07/0.26(-0.03) Ed 0.07/0.26 ev 0  j0 t0.0
+O-4                   mat001        None  direct_bband E 0.23/0.71(+0.00) Ed 0.23/0.71 ev 0  j0 t0.0
+O-4                   mat001        None  femu         E 0.19/0.32(-0.07) Ed 0.07/0.26 ev 8 el8 j0 t0.1
+O-5                   mat024_coeff  None  direct       E 0.14/0.50(-0.04) Ed 0.14/0.50 tab 1.11/3.39 Jr 0.995/1.089 ev 43 pl43 j0 t2.1
+O-5                   mat024_coeff  None  direct_bband E 0.28/0.95(+0.11) Ed 0.28/0.95 tab 2.18/4.44 Jr 0.999/1.159 ev 45 pl45 j0 t0.8
+O-5                   mat024_coeff  None  direct_j2    E 0.27/0.91(-0.09) Ed 0.14/0.50 tab 1.57/3.65 Jr 0.984/1.000 ev 67 pl43 jo24 j13 t2.5
+O-5                   mat024_coeff  None  femu         E 0.27/0.90(-0.09) Ed 0.14/0.50 tab 1.68/4.64 Jr 0.984/1.000 ev 86 el6 pl54 jo24 j13 t2.5
+O-5                   mat024_table  None  bias+0.0     E 0.00/0.00(+0.00) Ed 0.14/0.50 tab 2.01/3.21 Jr 0.996/1.000 ev 57 pl57 j0 t1.1
+O-5                   mat024_table  None  bias+0.01    E 1.00/1.00(+1.00) Ed 0.14/0.50 tab 5.33/8.82 Jr 1.278/1.382 ev 57 pl57 j0 t1.1
+O-5                   mat024_table  None  bias+0.013   E 1.30/1.30(+1.30) Ed 0.14/0.50 tab 7.03/10.47 Jr 1.416/1.522 ev 57 pl57 j0 t1.0
+O-5                   mat024_table  None  bias+0.02    E 2.00/2.00(+2.00) Ed 0.14/0.50 tab 11.33/14.46 Jr 1.745/1.863 ev 62 pl62 j0 t1.2
+O-5                   mat024_table  None  bias-0.01    E 1.00/1.00(-1.00) Ed 0.14/0.50 tab 5.77/7.05 Jr 1.193/1.383 ev 62 pl62 j0 t1.6
+O-5                   mat024_table  None  bias-0.02    E 2.00/2.00(-2.00) Ed 0.14/0.50 tab 8.87/9.48 Jr 1.686/1.939 ev 73 pl73 j0 t1.5
+O-5                   mat024_table  None  biasj2+0.013 E 0.27/0.73(-0.10) Ed 0.14/0.50 tab 2.12/4.73 Jr 0.984/1.000 ev 81 pl57 jo24 j13 t1.5
+O-5                   mat024_table  None  direct       E 0.14/0.50(-0.04) Ed 0.14/0.50 tab 2.00/3.15 Jr 0.994/1.088 ev 57 pl57 j0 t1.7
+O-5                   mat024_table  None  direct_bband E 0.28/0.95(+0.11) Ed 0.28/0.95 tab 2.24/5.49 Jr 0.999/1.157 ev 57 pl57 j0 t1.0
+O-5                   mat024_table  None  direct_j2    E 0.27/0.91(-0.10) Ed 0.14/0.50 tab 2.09/4.53 Jr 0.984/1.000 ev 81 pl57 jo24 j13 t2.2
+O-5                   mat024_table  None  direct_j5    E 0.27/0.91(-0.10) Ed 0.14/0.50 tab 2.09/4.53 Jr 0.984/1.000 ev 81 pl57 jo24 j13 t1.3
+O-5                   mat024_table  None  femu         E 0.27/0.91(-0.10) Ed 0.14/0.50 tab 2.17/4.56 Jr 0.984/1.000 ev 88 el6 pl58 jo24 j13 t2.5
+fric/O-23/1.0         mat024_table  5000  direct       E 3.09/4.06(+3.09) Ed 3.09/4.06 tab 2.49/4.33 Jr 1.379/1.547 ev 82 pl82 j0 t1.3
+fric/O-23/1.0         mat024_table  5000  direct_fc    E 0.42/1.36(+0.42) Ed 0.42/1.36 tab 1.94/3.47 Jr 0.979/1.024 ev 73 pl73 j0 t1.2
+fric/O-23/1.0         mat024_table  5000  direct_j2    E 1.12/1.98(+1.12) Ed 3.09/4.06 tab 1.76/3.33 Jr 1.038/1.097 ev 114 pl82 jo32 j13 t1.8
+fric/O-23/1.0         mat024_table  5000  direct_j5    E 0.56/1.92(+0.23) Ed 3.09/4.06 tab 1.67/3.37 Jr 0.965/1.010 ev 114 pl82 jo32 j13 t1.6
+fric/O-23/1.0         mat024_table  5000  femu         E 0.54/1.55(+0.13) Ed 3.09/4.06 tab 1.59/3.36 Jr 0.965/1.010 ev 117 el10 pl75 jo32 j13 t1.8
+fric/O-23/1.5         mat024_table  5000  direct       E 2.19/3.08(+2.19) Ed 2.19/3.08 tab 1.89/3.63 Jr 1.204/1.480 ev 73 pl73 j0 t1.1
+fric/O-23/1.5         mat024_table  5000  direct_fc    E 0.41/1.29(+0.41) Ed 0.41/1.29 tab 1.72/2.63 Jr 0.983/1.051 ev 67 pl67 j0 t1.0
+fric/O-23/1.5         mat024_table  5000  direct_j5    E 0.73/1.21(+0.20) Ed 2.19/3.08 tab 1.91/2.60 Jr 0.974/1.016 ev 105 pl73 jo32 j13 t1.7
+fric/O-23/1.5         mat024_table  5000  femu         E 0.73/1.18(+0.15) Ed 2.19/3.08 tab 1.53/2.46 Jr 0.974/1.020 ev 109 el10 pl67 jo32 j12 t1.6
+fric/O-24/0.05        mat024_table  5000  direct_fc    E 0.91/1.49(-0.91) Ed 0.91/1.49 tab 1.73/3.07 Jr 1.041/1.164 dmu 0.0033/0.0069 ev 73 pl71 fr2 j0 t1.3
+fric/O-24/0.05        mat024_table  5000  direct_j5    E 0.54/1.28(+0.54) Ed 1.73/2.67 tab 1.82/2.75 Jr 0.920/0.989 dmu 0.0022/0.0081 ev 114 pl80 jo32 fr2 j13 t1.7
+fric/O-24/0.05        mat024_table  5000  femu         E 0.44/1.32(+0.35) Ed 1.73/2.67 tab 1.60/3.02 Jr 0.922/1.007 dmu 0.0022/0.0079 ev 115 el10 pl71 jo32 fr2 j13 t1.8
+fric/O-24/0.15        mat024_table  5000  direct       E 4.59/5.46(+4.59) Ed 4.59/5.46 tab 2.74/4.75 Jr 1.639/1.830 dmu 0.0134/0.0240 ev 112 pl110 fr2 j0 t1.8
+fric/O-24/0.15        mat024_table  5000  direct_fc    E 1.88/2.73(+1.88) Ed 1.88/2.73 tab 1.67/3.60 Jr 1.108/1.289 dmu 0.0033/0.0149 ev 87 pl85 fr2 j0 t1.4
+fric/O-24/0.15        mat024_table  5000  direct_j5    E 0.52/1.28(-0.10) Ed 4.59/5.46 tab 1.56/3.83 Jr 0.940/0.977 dmu 0.0035/0.0114 ev 144 pl110 jo32 fr2 j13 t2.0
+fric/O-24/0.15        mat024_table  5000  femu         E 0.54/1.68(+0.03) Ed 4.59/5.46 tab 1.74/3.53 Jr 0.935/0.976 dmu 0.0038/0.0119 ev 124 el9 pl81 jo32 fr2 j13 t2.0
+fric/O-24/0.3         mat024_table  5000  direct_fc    E 5.84/6.73(+5.84) Ed 5.84/6.73 tab 2.35/4.86 Jr 1.988/2.157 dmu 0.0382/0.0502 ev 83 pl81 fr2 j0 t1.3
+fric/O-24/0.3         mat024_table  5000  direct_j5    E 3.23/4.09(+3.23) Ed 8.66/9.57 tab 2.60/7.30 Jr 1.369/1.511 dmu 0.0065/0.0213 ev 146 pl112 jo32 fr2 j13 t2.1
+fric/O-24/0.3         mat024_table  5000  femu         E 0.52/1.75(+0.31) Ed 8.66/9.57 tab 1.35/2.20 Jr 0.979/1.038 dmu 0.0057/0.0201 ev 130 el9 pl87 jo32 fr2 j13 t2.0
+grad                  mat024_table  5000  direct       E 0.97/2.05(-0.97) Ed 0.97/2.05 tab 7.19/12.36 Jr 1.032/1.227 ev 83 pl83 j0 t1.5
+grad                  mat024_table  5000  direct_j2    E 0.86/1.44(-0.30) Ed 0.97/2.05 tab 6.52/13.06 Jr 1.022/1.072 ev 115 pl83 jo32 j12 t1.9
+grad                  mat024_table  5000  direct_j5    E 0.94/1.44(-0.30) Ed 0.97/2.05 tab 6.52/13.06 Jr 0.995/1.072 ev 115 pl83 jo32 j12 t2.2
+grad                  mat024_table  5000  femu         E 0.95/1.44(-0.28) Ed 0.97/2.05 tab 7.94/13.07 Jr 0.998/1.145 ev 130 el8 pl90 jo32 j13 t2.1
+lt/metal/0.1/uniform  mat024_table  None  direct       E 0.34/0.88(+0.27) Ed 0.34/0.88 tab 0.56/1.08 Jr 1.005/1.124 ev 35 pl35 j0 t1.3
+lt/metal/0.1/uniform  mat024_table  None  femu         E 0.33/0.73(+0.17) Ed 0.34/0.88 tab 0.52/1.08 Jr 0.979/1.039 ev 76 el8 pl36 jo32 j13 t2.3
+lt/metal/0.4/lttb     mat024_table  None  direct       E 0.62/3.01(-0.48) Ed 0.62/3.01 tab 1.45/3.29 Jr 1.032/1.182 ev 52 pl52 j0 t3.7
+lt/metal/0.4/lttb     mat024_table  None  femu         E 0.55/2.26(+0.32) Ed 0.62/3.01 tab 1.42/2.97 Jr 1.001/1.030 ev 88 el8 pl48 jo32 j13 t5.9
+lt/metal/0.4/raw      mat024_table  None  direct       E 0.31/1.01(+0.16) Ed 0.31/1.01 tab 1.46/2.25 Jr 1.024/1.054 ev 40 pl40 j0 t4.1
+lt/metal/0.4/raw      mat024_table  None  femu         E 0.46/1.43(-0.12) Ed 0.31/1.01 tab 1.57/2.32 Jr 1.009/1.054 ev 80 el8 pl40 jo32 j13 t6.9
+lt/metal/0.4/uniform  mat024_table  None  direct       E 1.85/2.35(-1.85) Ed 1.85/2.35 tab 1.45/2.56 Jr 1.022/1.222 ev 49 pl49 j0 t3.6
+lt/metal/0.4/uniform  mat024_table  None  femu         E 0.81/2.28(-0.34) Ed 1.85/2.35 tab 1.45/2.56 Jr 1.000/1.049 ev 89 el8 pl49 jo32 j13 t6.0
+lt/polymer/0.4/lttb   mat024_table  None  direct       E 0.16/0.97(+0.13) Ed 0.16/0.97 tab 2.38/4.50 Jr 0.980/1.029 ev 78 pl78 j0 t1.4
+lt/polymer/0.4/lttb   mat024_table  None  femu         E 0.42/1.38(+0.12) Ed 0.16/0.97 tab 2.57/4.15 Jr 0.960/1.027 ev 113 el8 pl73 jo32 j13 t1.9
+lt/polymer/0.4/raw    mat024_table  None  direct       E 0.26/0.62(+0.26) Ed 0.26/0.62 tab 1.45/3.36 Jr 1.000/1.088 ev 66 pl66 j0 t1.5
+lt/polymer/0.4/raw    mat024_table  None  femu         E 0.52/1.21(-0.04) Ed 0.26/0.62 tab 1.44/3.59 Jr 0.986/1.030 ev 110 el8 pl70 jo32 j13 t2.4

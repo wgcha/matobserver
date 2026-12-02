@@ -1,0 +1,22 @@
+V1=0 V2=0 truth el-only J 0.00492 {'t1': 0.00372, 't2': 0.00613} {'t1r': ('x0s -1.89e-19', 'k0s/k0e +0.0000', 127), 't2r': ('x0s 6.87e-08', 'k0s/k0e -0.0131', 27)}
+V1=1 V2=0 truth el-only J 0.00255 {'t1': 0.00372, 't2': 0.00138} {'t1r': ('x0s -1.89e-19', 'k0s/k0e +0.0000', 127), 't2r': ('x0s 3.52e-07', 'k0s/k0e +0.0014', 27)}
+V1=0 V2=1 truth el-only J 0.00307 {'t1': 2e-05, 't2': 0.00613} {'t1r': ('x0s -1.89e-19', 'k0s/k0e +0.0000', 71), 't2r': ('x0s 6.87e-08', 'k0s/k0e -0.0131', 27)}
+V1=1 V2=1 truth el-only J 0.00070 {'t1': 2e-05, 't2': 0.00138} {'t1r': ('x0s -1.89e-19', 'k0s/k0e +0.0000', 71), 't2r': ('x0s 3.52e-07', 'k0s/k0e +0.0014', 27)}
+t2r stage-region n 27 as-aligned 0.006125066065390937 x0 forced = full-card x0 0.0013117970153251274
+t2r Omega1 n 30 as-aligned 0.014017302782339005 x0 forced = full-card x0 0.014568558570453385
+   exp deviation from k0 line in Omega1: at 25/50/75/100% of x_e: [-0.00214, -0.00364, 0.00048, -0.03411]
+t1r stage-region n 127 as-aligned 0.0037246383582177273 x0 forced = full-card x0 0.0037246383582176584
+t1r Omega1 n 127 as-aligned 0.0037246383582177273 x0 forced = full-card x0 0.0037246383582176584
+   exp deviation from k0 line in Omega1: at 25/50/75/100% of x_e: [-0.0, -0.0, -0.0, -0.01021]
+V1=0 V2=0 elastic stage: Ea +0.0086 Eb -0.0093 J 0.00299 n 18; J_el(truth) 0.00492
+   plastic: Ea +0.0086 Eb -0.0093 tab a 0.0881 b 0.2432 | J 0.01578 n 93 stagnation | a.K=1.085e+08 a.eps0=0.05 a.n=0.2814 b.K=1.028e+08 b.eps0=0.05 b.n=0.055
+   joint: Ea -0.0056 Eb +0.0053 tab a 0.0897 b 0.2421 | J 0.01325 n 60 budget | a.K=1.086e+08 a.eps0=0.05 a.n=0.2802 b.K=1.046e+08 b.eps0=0.05 b.n=0.0678
+V1=1 V2=0 elastic stage: Ea -0.0008 Eb -0.0030 J 0.00186 n 18; J_el(truth) 0.00255
+   plastic: Ea -0.0008 Eb -0.0030 tab a 0.0344 b 0.1304 | J 0.00812 n 150 budget | a.K=9.722e+07 a.eps0=0.02506 a.n=0.2013 b.K=1.294e+08 b.eps0=0.05 b.n=0.1279
+   joint: Ea -0.0027 Eb +0.0023 tab a 0.0287 b 0.1062 | J 0.00587 n 60 budget | a.K=9.586e+07 a.eps0=0.02074 a.n=0.1902 b.K=1.362e+08 b.eps0=0.05 b.n=0.1465
+V1=0 V2=1 elastic stage: Ea +0.0077 Eb -0.0052 J 0.00146 n 18; J_el(truth) 0.00307
+   plastic: Ea +0.0077 Eb -0.0052 tab a 0.0045 b 0.0222 | J 0.00338 n 150 budget | a.K=9.021e+07 a.eps0=0.009989 a.n=0.1514 b.K=1.438e+08 b.eps0=0.009801 b.n=0.1056
+   joint: Ea +0.0000 Eb -0.0000 tab a 0.0003 b 0.0024 | J 0.00010 n 60 budget | a.K=9.002e+07 a.eps0=0.009976 a.n=0.15 b.K=1.491e+08 b.eps0=0.009325 b.n=0.1171
+V1=1 V2=1 elastic stage: Ea -0.0017 Eb +0.0011 J 0.00032 n 18; J_el(truth) 0.00070
+   plastic: Ea -0.0017 Eb +0.0011 tab a 0.0160 b 0.0656 | J 0.00304 n 150 budget | a.K=9.314e+07 a.eps0=0.01491 a.n=0.1706 b.K=1.511e+08 b.eps0=0.05 b.n=0.1784
+   joint: Ea -0.0001 Eb +0.0000 tab a 0.0045 b 0.0581 | J 0.00092 n 60 budget | a.K=9.079e+07 a.eps0=0.01088 a.n=0.1546 b.K=1.806e+08 b.eps0=0.05 b.n=0.2378

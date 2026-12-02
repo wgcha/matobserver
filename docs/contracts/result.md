@@ -525,8 +525,6 @@ LS-DYNA 카드(.k)는 `card_blocks`에서 파생한 2차 산출물이다(artifac
 | `result_json` | application/json | 잡 | 이 결과 본문 사본 |
 | `card_lsdyna` | text/plain (.k) | 슬롯 | 2차 산출물 카드 — (1.1) 결과 NeutralMaterial에서 `render_card`로 재렌더링(§5) |
 | `card_blocks_json` | application/json | 슬롯 | `card_blocks` 단독(MatNexus 반입용). (1.8) 종류별 카드가 여럿이면 카드마다 1개 |
-
-(1.8) `ArtifactRef.modulus_kind`: 종류별 카드가 여럿인 잡의 `card_lsdyna`·`card_blocks_json`에 그 카드의 종류(`flexural` \| `compressive` …), 파일 이름 `{slot}_{kind}_mat024.k` 꼴. 카드가 하나면 null이고 파일 이름은 1.7 그대로. 그 밖의 artifact는 항상 null. JobStore `artifacts` 표의 새 열 `modulus_kind`(NULL 허용)에 저장한다 — DB 스키마 1단계 전진(deploy.md §3.6, 기존 행 NULL = 단일 카드).
 | `curve_compare` | text/csv | 케이스·run | 열: `x_m, f_exp_N, f_sim_N, residual_N, region`(격자 위) |
 | `curve_raw` | text/csv | 케이스 | 최적점 해석 원곡선 `x_m, f_N` |
 | `history` | text/csv | 잡 | `eval_index, stage, J, status, <θ 열...>` |
@@ -538,6 +536,8 @@ LS-DYNA 카드(.k)는 `card_blocks`에서 파생한 2차 산출물이다(artifac
 | `explicit_check_curves` | text/csv | 케이스 | 열: `x_m, f_exp_N, f_implicit_N, f_explicit_N, region` (같은 격자) |
 | `identifiability_json` | application/json | 잡 | 진단 전체(S, 상관행렬 원값) |
 | `verification_bundle` | application/zip | 레시피 | 레시피 dry-run 결과(레시피 API 전용) |
+
+(1.8) `ArtifactRef.modulus_kind`: 종류별 카드가 여럿인 잡의 `card_lsdyna`·`card_blocks_json`에 그 카드의 종류(`flexural` \| `compressive` …), 파일 이름 `{slot}_{kind}_mat024.k` 꼴. 카드가 하나면 null이고 파일 이름은 1.7 그대로. 그 밖의 artifact는 항상 null. JobStore `artifacts` 표의 새 열 `modulus_kind`(NULL 허용)에 저장한다 — DB 스키마 1단계 전진(deploy.md §3.6, 기존 행 NULL = 단일 카드).
 
 ## 7. MatNexus 어휘 매핑표
 
@@ -644,3 +644,4 @@ LS-DYNA 카드(.k)는 `card_blocks`에서 파생한 2차 산출물이다(artifac
 | 1.7 → 1.8 | 2026-12-02 | 탄성 직접 산정(사용자 결정 D1–D5, testspec.md §8.9): §4 `metadata.elastic`·§4.14 신설(방법·요청·적용 밖·전환, 출처 `computed`·`request_fixed`·`matnexus_adopted`·`femu`, 시험·run별 E·창·변환·보정·품질, 결합·제외, joint, MatNexus 대조 `matnexus_reference`, femu 대조 `direct_reference`), §4.3 `J_stage.elastic` 없음(direct), §4.8 `per_stage.elastic_direct`·`e_by_stage`·`final_stage`(enum 불변), §4.10 경고 5종(`ELASTIC_DIRECT_IMPRECISE`·`ELASTIC_WINDOW_NONLINEAR`·`ELASTIC_DIRECT_FALLBACK`·`ELASTIC_MATNEXUS_MISMATCH`·`ELASTIC_FRICTION_CORRECTED`, femu 모드는 기록만), §4.11 `traceability.matnexus.elastic_results`. 호환 주의: api.md 변경 이력 1.7 → 1.8 ② |
 | 1.7 → 1.8 | 2026-12-02 | (사용자 결정 F1–F3 반영) §2 `cards[]`·`CardResult`(모듈러스 종류별 카드: 같은 소성 테이블·계수, E만 다름, 개수·순서·`primary`, 1.7 필드 `card_blocks`·`identified_params.E` = 주 카드 = 요청 첫 시험 종류), §3·§5 카드별 렌더링, §4.4 `E_scaled` 종류별, §4.8 `e_by_stage[].kind`, §4.10 `ELASTIC_MATNEXUS_MISMATCH` 삭제(경고 4종), **§4.14 재작성** — `moduli.<k>`(종류 `tensile`·`flexural`·`compressive`)마다 출처별 `direct`·`matnexus_adopted`·`user`·`fe`와 `used_source`·`value_final`·`joint`, 비교·차이 계산 없음(초안의 `per_test`·`combine`·`joint`·`matnexus_reference`·`direct_reference` 최상위 구조 대체), §6 `ArtifactRef.modulus_kind`, §7.2·§7.3 종류별 카드 대응 |
 | 1.7 → 1.8 | 2026-12-03 | (Verifier 검토 반영) §4.14 예시 MatNexus 방법 `regression`(출처 조건에서 `chord` 제외, api.md §4.5.3), §6 `modulus_kind` 저장 = `artifacts` 표 새 열(DB 마이그레이션, deploy.md §3.6) |
+| 1.7 → 1.8 | 2026-12-03 | (2차 Verifier 검토 반영) §6 `ArtifactRef.modulus_kind` 문단을 artifact 표 아래로 옮김(표 깨짐 수정, 내용 불변) |

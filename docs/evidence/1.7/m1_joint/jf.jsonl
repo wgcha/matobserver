@@ -1,0 +1,6 @@
+{"case": "bend_table_N120_joint24(base)", "E_med": 0.00272, "E_max": 0.0081, "tab_med": 0.02182, "tab_max": 0.04419, "Jr_max": 0.9995}
+{"case": "bend_table_N120_joint33(floor)", "E_med": 0.00272, "E_max": 0.0081, "tab_med": 0.02174, "tab_max": 0.04419, "Jr_max": 0.9995}
+{"case": "o23_table_hd1.0_N160_joint32(base)", "E_med": 0.00292, "E_max": 0.00967, "tab_med": 0.01653, "tab_max": 0.0339, "Jr_max": 1.0337}
+{"case": "o23_table_hd1.0_N160_joint33(floor)", "E_med": 0.00292, "E_max": 0.00967, "tab_med": 0.01653, "tab_max": 0.0339, "Jr_max": 1.0337}
+{"case": "o24_table_mu0.15_N160_joint32(base)", "E_med": 0.00695, "E_max": 0.01154, "tab_med": 0.01855, "tab_max": 0.03816, "Jr_max": 0.9697, "mu_med": 0.00344, "mu_max": 0.01197}
+{"case": "o24_table_mu0.15_N160_joint36(floor)", "E_med": 0.00695, "E_max": 0.01154, "tab_med": 0.01855, "tab_max": 0.03816, "Jr_max": 0.9697, "mu_med": 0.00344, "mu_max": 0.01197}
