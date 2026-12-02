@@ -94,7 +94,7 @@ class LicenseWaitCheck:
         return f"binout has {self.output_steps} output step(s)"
 
 
-_CLIP = 120
+_CLIP = 80  # 근거 문구 길이 상한 (history run_detail 문구 240자 — testspec.md §8.8)
 
 
 def _clip(text: str, limit: int = _CLIP) -> str:
@@ -267,11 +267,11 @@ def run_batch(s: RunnerSettings, main_file: Path, ncpu: int, timeout_s: float, c
             if lw is not None and lw.is_wait:
                 waits += 1
                 waited += elapsed
-                basis = (f"license wait: timeout after {timeout_s:g} s with license_wait_patterns match "
-                         f"{_clip(lw.wait or '')!r}, no binout output, no license_acquired_patterns match")
+                # 분류 근거를 앞에(history run_detail 문구 240자 절단 대비 — testspec.md §8.8)
+                basis = (f"license wait: {_clip(lw.wait or '')!r} matched, no binout output, no acquired match "
+                         f"(timeout {timeout_s:g} s)")
                 if waited + s.license_interval_s > s.license_max_wait_s:
-                    msg = (f"license wait exceeded solver.license_retry.max_wait_s {s.license_max_wait_s:g} s "
-                           f"after {waits} wait(s); {basis}")
+                    msg = f"{basis}; {waits} wait(s), license_retry.max_wait_s {s.license_max_wait_s:g} s exceeded"
                     return AttemptResult(RunState.LICENSE_TIMEOUT, total, msg, info.version, waits, ())
                 if _sleep_cancellable(s.license_interval_s, max(s.poll_interval_s, 0.01), cancel):
                     return AttemptResult(RunState.CANCELLED, total, "cancelled during license wait", info.version, waits, ())
