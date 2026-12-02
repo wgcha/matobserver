@@ -69,6 +69,22 @@ def test_b37_row_count_over_limit_is_downsampled_with_off(flex):
     np.testing.assert_array_equal(rec.channels["displacement"], [p[0] for p in body["points"]])
 
 
+def test_b37_recorded_lttb_curve_with_row_count_over_limit_is_downsampled():
+    """기록된 `/curve` 응답(row_count 20000, LTTB 300점) — 점 수가 상한(5000)보다 적어도 row_count 로 축약 판정한다."""
+    import json
+
+    body = json.loads((ms.HERE / "curve_lttb_displacement_force.json").read_text(encoding="utf-8"))
+    assert body["row_count"] == 20000 and body["returned"] == len(body["points"]) == 300
+    mn = FakeMatNexus()
+    mn.runs[RUN_ID]["channels"] = ["displacement", "force"]
+    mn.curves[("displacement", "force")] = body
+    rec = client(mn).fetch_run_record(RUN_ID, source_fetch="off")
+    assert rec.specimen_meta["curve_source"] == "downsampled" and rec.specimen_meta["curve_fetch"] == "curve"
+    np.testing.assert_array_equal(rec.channels["displacement"], [p[0] for p in body["points"]])
+    np.testing.assert_array_equal(rec.channels["force"], [p[1] for p in body["points"]])
+    assert [c for c in mn.calls if c[1].endswith("/source")] == []
+
+
 def test_b37_curve_count_equal_to_limit_is_not_downsampled_when_row_count_says_so():
     """1.7 초안의 「점 수 = 상한」이 아니라 `row_count` 로 판정한다: 행 수 = 상한이면 무손실."""
     t = ms.flexural_table(300, 5)
