@@ -1,4 +1,4 @@
-schema_version: 1.7 · 상태: 초안(MINOR 1.7 — `lsq` 1.1.0 강건화·`StopSignal.detail`·`Optimizer.diagnostics()`, `MaterialCapabilities.plastic_phase1_fixed`, 라이선스 대기 분류, `specimen_meta.curve_source`·`curve_fetch`) · 2026-12-02
+schema_version: 1.8 · 상태: 초안(MINOR 1.8 — `SolverCapabilities.elastic_kinematics`(탄성 운동학 선언, 기본 None = 1.7 플러그인 호환), TestSpec 선택 메서드 `elastic_support`·`elastic_conversion`(탄성 직접 산정), 계약 S20·T19–T21. 1.7 항목은 그대로) · 2026-12-02
 
 # 플러그인 계약
 
@@ -15,6 +15,8 @@ schema_version: 1.7 · 상태: 초안(MINOR 1.7 — `lsq` 1.1.0 강건화·`Stop
 | TestSpec | `test_spec` | `bending` | `compression`([testspec.md §13](testspec.md)) | `generic`, `shear`, `bending_dynamic`(n차), 점착·접착(3차 후보) |
 
 (1.4) 2차 이전 표의 확장 후보 `axisym`은 별도 메셔가 아니라 `cylinder`·`frustum` 메셔의 토폴로지 `quad4_axisym`으로 흡수한다.
+
+(1.8) 탄성 직접 산정([testspec.md §8.9](testspec.md), 사용자 결정 2026-12-02 D1–D5): 플러그인 종류는 늘지 않는다. SolverAdapter는 순방향 모델의 「탄성 운동학」을 선언하고(§4.2 `elastic_kinematics`), TestSpec은 곡선 → 응력·변형률 변환과 보정 계수를 선택 메서드로 제공한다(§4.5 `elastic_support`·`elastic_conversion`). 창·회귀·품질·결합은 엔진(`engine/elastic_direct.py`)이 맡는다. 두 필드·메서드가 없는 1.7 플러그인은 그대로 로드되고 그 잡은 1.7 단계(`femu`)로 돈다.
 
 ## 1. 공통 타입 (`matobserver.core.types`)
 
@@ -175,7 +177,7 @@ plugins:
 | R5 fixed 슬롯 | `role=fixed`면 `to_neutral`을 부르지 않고 `reference`를 `NeutralMaterial`로 그대로 쓴다. θ에 기여 0 |
 | R6 결과 | 결과는 슬롯별 `card_blocks`([result.md §3](result.md)) |
 | R7 제약 | 슬롯 내부 제약만 허용(슬롯 간 제약 없음, 1차) |
-| R8 순서 | 2단계: `elastic` 단계(모든 identify 슬롯의 E) → `plastic` 단계(E 고정). plastic 변수가 없으면 plastic 단계 생략. (1.2) plastic 뒤 공동 재정밀화 `joint` 단계(E + 소성 변수, E 범위는 E₁ 중심 ±`e_bound_rel`, [testspec.md §8.2](testspec.md))가 기본으로 이어진다. **elastic 단계 해석은 탄성 전용 카드**: 엔진이 identify 슬롯 `to_neutral` 결과에서 `table`을 None으로 바꿔(MAT_001 등가) 솔버에 넘긴다(σy 초기값에 의한 E 편향 방지, [testspec.md §8](testspec.md)) |
+| R8 순서 | 2단계: `elastic` 단계(모든 identify 슬롯의 E) → `plastic` 단계(E 고정). plastic 변수가 없으면 plastic 단계 생략. (1.2) plastic 뒤 공동 재정밀화 `joint` 단계(E + 소성 변수, E 범위는 E₁ 중심 ±`e_bound_rel`, [testspec.md §8.2](testspec.md))가 기본으로 이어진다. **elastic 단계 해석은 탄성 전용 카드**: 엔진이 identify 슬롯 `to_neutral` 결과에서 `table`을 None으로 바꿔(MAT_001 등가) 솔버에 넘긴다(σy 초기값에 의한 E 편향 방지, [testspec.md §8](testspec.md)). (1.8) **direct 모드**(기본, [testspec.md §8.9](testspec.md)): `elastic` 단계 대신 FE 평가 없는 `elastic_direct` 상이 E의 단계 확정값 E_d를 정한다 — R3의 「앞 단계 최적값」 자리에 E_d가 들어가고 θ 조립(R2)·분할(R4)은 같다. joint는 testspec.md §8.9.11. `femu` 모드·모드 B는 이 행의 1.7 규칙 그대로 |
 | R9 비재료 파라미터 | θ에는 재료 외 공급자의 변수도 들어간다. 공급자 = 시험별 `TestSpec.param_space(test_input, manifest)`(레시피 매니페스트 파라미터 중 식별 대상 포함). 이름 공간 `"_test.{test_key}.{param}"`(예: `_test.t1.mu`, `_test.t1.time_shift`). 슬롯 이름은 `^[a-z]`로 시작하므로 `_` 접두사와 충돌하지 않는다. R2 조립 시 슬롯 공간 뒤에 시험 순서대로 붙이고, 단계 태그(`friction`, `alignment` 등 Stage 확장값)를 따른다. 평가 시 엔진이 `"_test.{test_key}."` 접두사로 잘라 `TestSpec.param_targets()`가 가리키는 대상(레시피 파라미터 덮어쓰기 `recipe:fric`, 정렬 보조 변수 `alignment:time_shift`)에 넣는다. **1차 bending은 빈 공간**이지만 이 경로는 계약·엔진에 존재해야 한다. 결과는 `metadata.tests[].identified_params`([result.md §4.1](result.md)). (1.4) 2차 `compression`이 첫 사용처: `mu`(Stage `plastic`, → `recipe:fric`, [testspec.md §13.5](testspec.md)), 옵션 `compliance`(Stage `elastic`, → `sim:compliance`, [testspec.md §13.5.1](testspec.md)) |
 | R10 (1.4) 비재료 변수 공유 | 요청 `friction.share_with`(api.md §4.6)로 시험 t가 시험 s의 μ를 쓰면 t의 `param_space()`는 비고, 엔진이 평가 시 t의 `param_targets` 대상(`recipe:fric`)에 θ[`_test.{s}.mu`]를 넣는다. 공유 변수는 θ에 한 번만 나온다(이름은 리더 s의 이름 공간). 결과 `metadata.tests[t].friction.share_with = s` |
 | R11 (1.4) 모드 B 탄소성 | plastic 변수를 가진 identify 슬롯을 여러 개 허용(상한 `material.mode_b.max_plastic_slots`). R2–R4 조립·분할 규칙은 그대로이고, 사전 점검은 [testspec.md §8.6·§9.2](testspec.md) |
@@ -223,7 +225,7 @@ class Optimizer(Protocol):
 - `ask` 결과는 경계 안, 제약 만족. `initial_points`(TestSpec 해석식 초기값)는 첫 `ask`들에서 그대로 먼저 나와야 한다.
 - 종료 판정의 주체는 엔진: 예산(`budget.max_evaluations`), 정체, 시간, 취소. 최적화기는 `suggest_stop`으로 수렴만 알린다.
 - (1.1) 정체 판정: 단계 최적 J의 상대 개선이 최근 **k·(d+1) 평가**(k = `engine.stagnation.k`, d = 단계 변수 수) 동안 `engine.stagnation.rel_tol` 미만이면 종료. 차분 기반 최적화기의 한 반복이 d+1 평가이므로 「연속 k회」를 반복 단위로 본다.
-- (1.1) 단계별 예산: plastic 단계가 있으면 elastic 단계 평가 상한 = max(1, ceil(0.3·N)) (N = `budget.max_evaluations`), 남은 평가는 plastic 단계. 진단·왕복·explicit 검사는 예산 밖.
+- (1.1) 단계별 예산: plastic 단계가 있으면 elastic 단계 평가 상한 = max(1, ceil(0.3·N)) (N = `budget.max_evaluations`), 남은 평가는 plastic 단계. 진단·왕복·explicit 검사는 예산 밖. (1.8) direct 모드에는 elastic 단계가 없어 이 상한을 쓰지 않는다 — plastic 상한 = N − friction_check 사용 수 − joint 예약([testspec.md §8.9.2·§8.9.11](testspec.md)). 탄성 전용 잡의 기록 평가 1회는 예산 밖.
 - (1.4) `friction_check`(R12)는 예산에 포함: 잡 시작 시 2·(체크 대상 시험 수)를 joint 예약과 함께 예약하고, plastic 상한 = N − elastic 사용 수 − friction_check 사용 수 − joint 예약(체크는 plastic 직전에 돌고 끝나면 예약이 사용 수로 바뀐다, [testspec.md §8.2·§8.4](testspec.md)).
 - (1.2) joint 단계가 켜져 있으면 예산에 포함: joint 상한 = `engine.stages.joint.max_evaluations`(null → ceil(0.2·N); (1.7) null → max(ceil(0.2·N), n_it·(d_j + 1))·plastic 시작 시 클램프, 명시값은 그대로 — [testspec.md §8.2](testspec.md)), 잡 시작 시 예약하고 plastic 상한 = N − elastic 사용 수 − joint 예약. 최적화기 인스턴스는 단계마다 새로 만든다(`engine.stages.joint.optimizer`=lsq).
 - (1.2) 정칙화: plastic·joint 단계에서 `EvalOutcome.J` = J(데이터) + J_reg, 잔차 벡터 뒤에 정칙화 잔차를 같은 `residual:` 키 체계로 이어 붙인다([testspec.md §8.3](testspec.md)). `components["J_data"]`, `components["J_reg"]`에 각각 기록.
@@ -325,6 +327,12 @@ class Extracted:
     # (1.4) slot → {"p": 백분위(0–100), "value": 체적 가중 p-백분위 유효소성변형률}. OutputRequest.field_percentile가 None이면 빈 매핑
 
 @dataclass(frozen=True)
+class ElasticKinematics:                 # (1.8) 순방향 모델의 탄성 구간 운동학 — 직접 산정 보정을 켤지 정한다(testspec.md §8.9.7)
+    lateral: Literal["poisson", "incompressible"]   # 탄성 구간 횡변형: 카드 ν 그대로("poisson") / 체적 보존 ν_eff = 0.5("incompressible")
+    end_friction: bool                   # 압판(지그) 마찰이 탄성 구간 강성에 들어가는가 → 압축 K_fric
+    beam_shear: bool                     # 보 전단 변형·지지 압입이 처짐에 들어가는가 → 굽힘 K_shear
+
+@dataclass(frozen=True)
 class SolverCapabilities:
     analysis_modes: frozenset[str]       # {"implicit", "explicit"}
     extractors: frozenset[str]           # testspec.md §4 카탈로그 중 지원 이름
@@ -335,6 +343,8 @@ class SolverCapabilities:
     card_format: str | None = None       # (1.1) render_card 출력 형식. lsdyna: "lsdyna_k", surrogate_beam: None(카드 산출물 없음)
     model_dimensions: frozenset[str] = frozenset({"3d"})            # (1.4) "3d" | "axisym". lsdyna·surrogate_compression: {"3d","axisym"}
     material_families: frozenset[str] = frozenset({"j2_plasticity"})  # (1.4) 해석 가능한 NeutralMaterial.family
+    elastic_kinematics: ElasticKinematics | None = None   # (1.8) None = 미선언 → 그 솔버의 잡은 direct 불가(femu + 경고, testspec.md §8.9.1).
+                                         #       lsdyna: ("poisson", True, True), surrogate_beam·surrogate_compression: ("incompressible", False, False)
 
 @dataclass(frozen=True)
 class RunOverrides:                      # explicit 재현 검사용 실행 덮어쓰기 (testspec.md §8.1)
@@ -386,6 +396,7 @@ class SolverAdapter(Protocol):
 - `materials`는 슬롯 이름 → `NeutralMaterial`. 키워드 작성(*PART, *SECTION, *MAT, *DEFINE_CURVE)은 어댑터 책임. `NeutralMaterial.extensions`에 지원하지 않는 키가 있으면 `IncompatibleMaterial` 예외.
 - `run`: 사내 배치 실행을 `solver.lsdyna.batch_command`(설정, 인자 템플릿 리스트)로 감싸 호출. (1.4) `solver.lsdyna.batch_env`(맵, 기본 `{"MO_NCPU": "{ncpu}"}`): 배치 스크립트 자식 프로세스 환경변수에 더한다(부모 환경 상속 + 덮어쓰기). 값의 `{ncpu}`·`{main}`·`{script}`·`{workdir}`는 `batch_command`와 같은 규칙으로 치환 — 사내 MPP 배치가 코어 수 등을 환경변수로 받는 경우. Windows .bat 예: `batch_command: ["cmd", "/c", "{script}", "i={main}"]`(LS-DYNA 인자 문법 `i=`). 라이선스 오류는 `solver.license_retry.interval_s` 간격으로 `max_wait_s`까지 재시도. 시간 초과는 강제 종료 후 `TIMEOUT`. implicit 비정상 종료이고 `case.analysis_fallback == "explicit"`이면 같은 작업 폴더 하위 `explicit/`에서 자동 재실행하고 `fallback_used=True`.
 - (1.7) **라이선스 대기 분류**([testspec.md §8.8](testspec.md)): 실행 시간 초과로 강제 종료한 시도에서 (a) 로그(messag·d3hsp·표준 출력)에 `solver.lsdyna.license_wait_patterns`(정규식 목록) 중 하나가 있고 (b) 결과 출력(binout 시간 단계)이 한 건도 없고 (c) 로그에 `solver.lsdyna.license_acquired_patterns`(라이선스 획득 문구, 정규식 목록) 중 어느 것도 없으면 `TIMEOUT`으로 돌려주지 않는다((c): 대기 문구 뒤에 라이선스를 받고 첫 출력 전에 멈춘 계산을 대기로 오분류하지 않기 위함). 그 시도의 경과 시간을 라이선스 대기 누적에 더하고 `license_waits`를 1 올린 뒤 `solver.license_retry` 규칙으로 재시도하며, 누적이 `max_wait_s`를 넘으면 `LICENSE_TIMEOUT`. 패턴 목록이 비면(기본) 분류하지 않는다(1.6 동작). LS-DYNA가 라이선스를 오류 없이 대기열에서 기다리는 설정인지와 그때의 문구는 G3-16에서 확인한다. `RunStatus.termination_message`에는 분류 근거 문구를 남긴다. 대리모델 솔버는 해당 없음.
+- (1.8) **탄성 운동학 선언** `capabilities().elastic_kinematics`([testspec.md §8.9.7](testspec.md)): 직접 산정 E는 「그 솔버의 순방향 모델로 시험 곡선의 탄성 기울기를 재현하는 E」로 정의되므로, 어댑터가 자기 모델이 탄성 구간에서 포아송 횡변형·지그 마찰·보 전단을 담는지 선언한다. 엔진은 선언대로 보정을 켜고 끈다(보정 식은 TestSpec). 연속체 FE(`lsdyna`)는 셋 다 담는다(`poisson`, true, true). 대리모델은 해석식에 맞춰 (`incompressible`, false, false) — 압축 대리모델은 탄성에서도 체적 보존·마찰 항 φ = 0(§4.2.1), 굽힘 대리모델은 Euler 보. 그래서 대리모델 G2는 설정 변경 없이 무보정 해석식 E로 판정되고, LS-DYNA 잡은 보정된 E를 쓴다. 기본값 None(필드를 모르는 1.7 플러그인): 직접 산정을 하지 않는다 — 기본 설정(`direct`) 잡은 1.7 단계로 돌고 경고 `ELASTIC_DIRECT_FALLBACK`(`kinematics_undeclared`), 요청이 `direct`를 명시하면 400 `ELASTIC_METHOD_UNSUPPORTED`. 선언은 버전 MINOR 증가로 표시한다(`lsdyna` 1.x.0 → 다음 MINOR).
 - `extract`는 `NORMAL`이 아니어도 부분 곡선을 돌려줄 수 있다(범위 부족 페널티 계산용). 곡선이 없으면 빈 배열.
 - `cleanup`: 작업 폴더 **내부에서만** 삭제. 엔진이 위 매핑표대로 keep을 고른다.
 - `CancelToken`: `is_set() -> bool` 하나. 어댑터는 `solver.poll_interval_s` 간격으로 확인해 프로세스를 종료하고 `CANCELLED`.
@@ -396,7 +407,7 @@ class SolverAdapter(Protocol):
 
 #### 4.2.1 `surrogate_compression` — 압축 대리모델 (1.4, Impl-Optim)
 
-LS-DYNA 없이 G2-압축([module-boundaries.md §5.3](module-boundaries.md) O-22–O-28·O-37)을 통과시키기 위한 해석적 기준 구현. `capabilities()`: `analysis_modes={"implicit","explicit"}`(모드 무관 같은 결과), `extractors={"rcforc_resultant","nodout_disp","nodout_rel_disp","nodout_radial_max","field_max","field_percentile","time"}`(균일 변형이라 `field_percentile` = `field_max`), `material_keywords={"MAT_001","MAT_024"}`, `unit_system="mm-N-s-tonne"`, `supports_overrides=False`, `card_format=None`, `model_dimensions={"3d","axisym"}`.
+LS-DYNA 없이 G2-압축([module-boundaries.md §5.3](module-boundaries.md) O-22–O-28·O-37)을 통과시키기 위한 해석적 기준 구현. `capabilities()`: `analysis_modes={"implicit","explicit"}`(모드 무관 같은 결과), `extractors={"rcforc_resultant","nodout_disp","nodout_rel_disp","nodout_radial_max","field_max","field_percentile","time"}`(균일 변형이라 `field_percentile` = `field_max`), `material_keywords={"MAT_001","MAT_024"}`, `unit_system="mm-N-s-tonne"`, `supports_overrides=False`, `card_format=None`, `model_dimensions={"3d","axisym"}`, (1.8) `elastic_kinematics=ElasticKinematics("incompressible", False, False)`(아래 식: 탄성 구간도 체적 보존 단면, φ = 0이라 마찰 항 없음, 굽힘은 `surrogate_beam`의 Euler 보 — `surrogate_beam`도 같은 선언).
 
 형상은 `case.specimen_mesh`(bbox·regions·symmetry)에서 읽는다: cylinder(축대칭) D₀ = 2·x_max, h₀ = y 범위 / box(eighth) W = 2·x_max, T = 2·y_max, h₀ = 2·z_max / layered_box는 층 두께를 regions에서. 지원: `cylinder`, `box`, `layered_box`(stack z = 직렬, stack y = 병렬). `frustum`·`stp`는 `prepare`에서 `IncompatibleCase` 예외(엔진은 그 평가를 실패 페널티로 처리하므로 G2 픽스처에서 쓰지 않는다). μ는 `params_si["fric"]`.
 
@@ -724,7 +735,52 @@ class RateInfo:
     velocity_source: Literal["condition.test_speed", "time_channel", "none"]
 ```
 
-정렬·재샘플링·목적함수는 엔진 공통 기능이며 TestSpec은 응답 정의와 데이터 매핑만 제공한다([testspec.md](testspec.md)).
+정렬·재샘플링·목적함수는 엔진 공통 기능이며 TestSpec은 응답 정의와 데이터 매핑만 제공한다([testspec.md](testspec.md)). (1.8) 탄성 직접 산정에서도 창·회귀·품질·결합은 엔진이 하고, TestSpec은 시험 종류별 변환과 보정 계수만 낸다(아래 §4.5.1).
+
+#### 4.5.1 (1.8) 탄성 직접 산정 메서드 (선택)
+
+[testspec.md §8.9](testspec.md). 두 메서드는 **선택**이다 — Protocol 필수 메서드가 아니며 엔진은 `getattr`로 확인한다(없으면 그 시험은 직접 산정 미지원 → 잡은 `femu`, testspec.md §8.9.1). 1.7 TestSpec은 그대로 로드된다.
+
+```python
+@dataclass(frozen=True)
+class ElasticInput:                       # 엔진 → TestSpec (run 1개, 시험측 정렬 뒤)
+    x: np.ndarray                         # x' = x − x₀ [m]: 1단계(C 보정 포함)·3단계 원점 이동 뒤, 하중 구간·피크 이전·x' > 0 원본 점
+    y: np.ndarray                         # 하중 [N] (x와 같은 길이)
+    dims: Mapping[str, float]             # geometry_dimensions() 결과 + 하중 경로 레시피 파라미터(굽힘 span) [SI]
+    x_quantity: str                       # TestData.x_quantity
+    displacement_source: str              # TestData.displacement_source
+    nu: float                             # 엔진이 정한 ν(testspec.md §8.9.4 출처 순서)
+    mu: float | None                      # 마찰 보정용 μ(압축, testspec.md §8.9.4 규칙). 마찰 없는 시험은 None
+    kinematics: ElasticKinematics         # 선택 솔버 선언(§4.2)
+    friction_beta_coeff: float = 0.7      # 압축 마찰 보정 계수 c_β = 설정 engine.elastic_direct.friction_beta_coeff(엔진이 채움)
+
+@dataclass(frozen=True)
+class ElasticConversion:                  # TestSpec → 엔진
+    quantity: Literal["youngs_modulus", "shear_modulus"]   # 기울기가 뜻하는 상수. 1.8 구현은 youngs_modulus만.
+                                          #   shear_modulus(n차 전단)면 엔진이 J2 등방 슬롯 E = 2(1 + ν)·G로 바꾼다
+    strain: np.ndarray                    # ε (ElasticInput.x와 같은 길이·순서. 변환 불가 점은 NaN — 엔진이 뺀다)
+    stress: np.ndarray                    # σ [Pa] (같음)
+    kind: str                             # 변환 이름(결과 conversion.kind): "true_log_poisson" | "flexural_engineering"
+    factor: float                         # K = K_geom·K_fric·K_shear, E = K·E_app (운동학 선언으로 끈 보정은 1)
+    corrections: Mapping[str, float | None]   # 기록용 {"nu_k", "friction_beta", "mu_used", "shear_factor"} (해당 없으면 None)
+    default_window: str                   # 설정 testspec.<name>.elastic_window
+    in_range: bool = True                 # 보정식 검증 범위 안인지(testspec.md §8.9.4·§8.9.5)
+
+# TestSpec 선택 메서드
+def elastic_support(self, test_input: Mapping[str, Any], geometry_kind: str,
+                    displacement_source: str) -> str | None: ...
+    # None = 지원. 문자열 = 미지원 사유 — "geometry" | "channel" | "test_type"(testspec.md §8.9.1 not_applicable.reason)
+def elastic_conversion(self, data: ElasticInput) -> ElasticConversion: ...
+    # 순수 함수(I/O 없음, 결정적). 창을 고르거나 회귀하지 않는다
+```
+
+| TestSpec | `elastic_support` | `elastic_conversion` |
+| --- | --- | --- |
+| `bending` | `box` + 채널 `crosshead`·`deflectometer` → None, `layered_box`·`stp` → `geometry` | ε_f = 6hs/L², σ_f = 3FL/(2bh²), K = K_shear(운동학 `beam_shear`일 때 1 + 2.4(1 + ν)(h/L)², 아니면 1). `in_range` = L/h ≥ `testspec.bending.beam_theory_span_ratio` |
+| `compression` | `cylinder`·`box` + `crosshead`·`compressometer` → None, `frustum`·`layered_box`·`stp` → `geometry`, `extensometer` → `channel` | λ = h₀/(h₀ − x'), ε = ln λ, σ = F/(A₀λ^(2ν_k))(ν_k = 운동학 `lateral`), K = K_fric(운동학 `end_friction`이고 μ > 0일 때 1/(1 + c_β·ν·μ·D₀/h₀), box D₀ = √(4WT/π)). `in_range` = h₀/D₀ ∈ [0.5, 2]·μ ≤ 0.2·ν ∈ [0.30, 0.45] |
+
+- 엔진은 `analysis_mode()`가 `dynamic`인 시험을 메서드 호출 전에 거른다(testspec.md §8.9.1 (d)). 고속 TestSpec이 이 메서드를 구현하더라도 1.8에서는 쓰이지 않는다.
+- ν·μ·c_β는 엔진이 정해 `ElasticInput`으로 넘긴다(출처 규칙은 엔진 소관 — TestSpec은 받은 값으로 식만 계산). 기본 창 이름은 TestSpec이 자기 설정(`testspec.<name>.elastic_window`)에서 읽는다.
 
 ## 5. 계약 테스트 (`tests/contract/`)
 
@@ -771,6 +827,7 @@ class RateInfo:
 | S17 | (1.4) `material_families`: `j2_plasticity` 외 family의 NeutralMaterial → `IncompatibleMaterial` | 통과 |
 | S18 | (1.4) 대칭 배율 출처: `specimen_mesh.symmetry = none`(stp)이면 매니페스트 quarter여도 배율 1, `field_percentile`(체적 가중 p90)이 기준 d3plot 픽스처 값과 일치(축대칭 요소 체적 2π·r_c·면적) | 통과 / ≤1e-9 |
 | S19 | (1.7, `lsdyna`) 라이선스 대기 분류: 가짜 배치 스크립트가 대기 문구만 쓰고 시간 초과까지 머무는 픽스처 — `license_wait_patterns`에 그 문구가 있으면 재시도 후 누적 초과 시 `LICENSE_TIMEOUT`·`license_waits ≥ 1`(`TIMEOUT` 아님), 패턴이 비었거나 binout 출력이 1건이라도 있거나 대기 문구 뒤에 `license_acquired_patterns` 문구가 있으면 `TIMEOUT`(1.6 동작) | 통과 |
+| S20 | (1.8) `elastic_kinematics`: 저장소 구현은 모두 선언 — `lsdyna` = (`poisson`, true, true), `surrogate_beam`·`surrogate_compression` = (`incompressible`, false, false). `surrogate_compression`의 무잡음 탄성 곡선(cylinder h₀/D₀ 1.0·1.5, μ 0·0.1·0.3)을 `compression.elastic_conversion`(선언 그대로, `max_slope_band` 창)으로 바꾸면 E 상대오차 ≤1e-3이고 μ와 무관(φ = 0). 선언 없는 가짜 어댑터(필드 없음 = None)도 기존 계약 테스트를 통과 | 통과 / ≤1e-3 |
 
 ### 5.3 MaterialModel
 
@@ -834,6 +891,9 @@ class RateInfo:
 | T16 | (1.4) compression `validate`: testspec.md §13.12 코드 각각 최소 1건 | 코드 일치 |
 | T18 | (1.4) 치수 출처: compression은 `source = material` 치수를 누락으로 처리(`SPECIMEN_DIMENSION_MISSING`), 요청 값이면 통과. `compliance` 변수(identify 조건·경계·`sim:compliance` 대상), 위반 `COMPLIANCE_IDENTIFY_UNSUPPORTED`, 배럴 상한 초과 run 제외·`BARREL_RESPONSE_DISABLED` | 일치 |
 | T17 | (1.4) compression `responses`: 배럴링 응답은 cylinder + 값 있는 run이 있을 때만, `evaluate_at = final_x`, `scalar_baseline = D₀`, `toe_method` 설정값, extractor 이름 ⊆ 솔버 capabilities | 일치 |
+| T19 | (1.8) `bending.elastic_conversion`: 합성 직선 F = k·s에서 ε_f·σ_f 식과 ≤1e-12, `beam_shear` true/false에서 `factor` = 1 + 2.4(1 + ν)(h/L)² / 1(≤1e-12), `kind = flexural_engineering`, `in_range`(L/h 경계), `elastic_support`: box 크로스헤드·처짐계 None, layered_box·stp `geometry` | 일치 |
+| T20 | (1.8) `compression.elastic_conversion`: cylinder·box 합성 입력에서 λ·ε = ln λ·σ = F/(A₀λ^(2ν_k)) 식과 ≤1e-12(ν_k = 카드 ν / 0.5 — `lateral`), `end_friction` true·μ > 0이면 `factor` = 1/(1 + c_β·ν·μ·D₀/h₀)(box D₀ = √(4WT/π)), false 또는 μ = 0이면 1, `corrections` 키 집합, `in_range` 경계 4종, x' ≥ h₀ 점은 NaN. `elastic_support`: cylinder·box 크로스헤드·압축계 None, frustum·layered_box·stp `geometry`, 신율계 `channel` | 일치 |
+| T21 | (1.8) 선택 메서드 없는 TestSpec(1.7 가짜 구현)이 레지스트리 로드·기존 T1–T18을 통과하고 엔진이 미지원(`test_type`)으로 본다. `elastic_conversion` 결정성(같은 입력 → 비트 동일), 입력 배열을 바꾸지 않음 | 통과 |
 
 ## 6. 가정·미결
 
@@ -856,6 +916,8 @@ class RateInfo:
 | P-14 | (1.4) 비-J2 재료군은 `family`·`blocks` 필드와 `capabilities().family`·`material_families`만 예약. 블록 키는 MatNexus 카드 블록 키(`hyperelastic`, `foam_curve`, `cohesive_zone`)를 따른다 | 가정 |
 | P-15 | (1.7) `plastic_phase1_fixed`는 Swift ε₀만 측정으로 정했다(O-28). Voce·Swift–Voce·테이블 모델의 선언은 모드 B G2 픽스처를 만든 뒤 정한다 | 가정 |
 | P-16 | (1.7) `lsq` 차분 물리 하한 1%는 implicit 수렴 허용오차·접촉 잡음보다 크다는 가정. 실제 솔버 잡음 크기는 G3-14(LS-DYNA 가상 시험 역식별)에서 확인하고 옵션으로 조정 | 가정 |
+| P-17 | (1.8) 탄성 운동학은 솔버 단위 선언 하나다(모델 차원·시험 종류별로 다르지 않다고 본다). 연속체 FE는 포아송·마찰·전단을 모두 담으므로 `lsdyna`는 (`poisson`, true, true). 셸·보 요소 레시피처럼 전단 변형을 담지 않는 모델이 생기면 시험(레시피) 단위 선언으로 넓힌다(MINOR) | 가정 |
+| P-18 | (1.8) 직접 산정 보정 식(압축 β, 굽힘 Timoshenko)은 TestSpec 소관, 창·회귀·품질·결합은 엔진 소관. 새 시험 종류는 두 선택 메서드만 구현하면 direct 모드에 들어온다(전단은 `quantity = shear_modulus`, testspec.md §11) | 가정 |
 
 ## 변경 이력
 
@@ -890,3 +952,4 @@ class RateInfo:
 | 1.6 → 1.7 | 2026-12-02 | (2차 Verifier 검토 반영, 통합 브랜치 `integ/review-fixes` `lsq` 1.1.0과 일치) §4.1 `lsq` 표: **고정 열이 있는 반복** 행 신설 — 수렴 선언·`small_steps` 집계 금지, 정체 집계, 같은 중심에서 고정 변수만 간격 1/2(하한 1/16)로 재측정·나머지 열 재사용, 고정이 풀리면 반경·감쇠 초기화, 옵션 `frozen_max_stalls`(8) 초과 시 detail `frozen`(reason `exhausted`), 목적 0 예외. `StopSignal.detail`에 `frozen`·사유별 reason 명시, `diagnostics()`에 `frozen_stalls`와 `state()["impl"]` 이름 대응, `degraded` 조건 (i)–(iii) 재정의. **시험점 채택을 1.0.0과 같게**(방식 무관, 벌점만 거절 — 「implicit 중심은 폴백 시험점 거절」 삭제, 메인 결정 12-02: 폴백 영역 안 최적점 회귀), 오염 격리는 야코비안 전용·열 재사용은 같은 방식만, `fallback_used` = 평가 단위 OR, 반대 방향 재평가 생략 조건(제약 보정), `detail` ↔ 엔진 로그 `stop_reason` 대응. `lsq` 옵션 전체 목록·레지스트리 기본값(`frozen_max_stalls` 8 포함). 계약 O12 `frozen_stalls`·방식 무관 채택·폴백 영역 최적점, O13 고정 열 항목 (a)–(e) |
 | 1.6 → 1.7 | 2026-12-02 | (3차 Verifier 검토·메인 결정 반영, 통합 브랜치 `4ae9c73` 이후 `lsq`와 대조) §4.1 `OPTIMIZER_STOP_DEGRADED` 조건에 「단계가 `converged`로 끝났고」, 「시험점」: 벌점 시험점 거절은 중심이 벌점이 아닐 때만(벌점 중심은 J 비교 — 벌점 영역 탈출)·`rejected_trials`는 그때 묶음마다, 「스텐실 격리」: 중심 방식 전환 시 간격 배율 전부 1·전체 열 재측정(`center_switches`), `diagnostics()`에 `center_switches`·`fallback_center_iterations` 정의(`iterations`와 +1 이내), 로그 키 `opt_stop`(엔진 종료는 `none`), 계약 O12 정리 |
 | 1.6 → 1.7 | 2026-12-02 | (사용자 결정 — 통합 Verifier 3차) **`lsq` 1.1.0에서 explicit 폴백 격리 제거**: 오염 = 벌점 평가만, 폴백 평가는 1.0.0처럼 다른 평가와 똑같이 쓴다. 삭제: `EvalOutcome.components["fallback_used"]` 규약, `core.types.FALLBACK_COMPONENT_KEY`, `lsq` 옵션 `fallback_key`, 중심 방식 추적·전환 시 전체 재측정, `diagnostics()`의 `center_switches`·`fallback_center_iterations`, 계약 O12의 폴백 항목(전부 폴백·혼합·폴백 영역 최적점 → 「폴백 평가가 섞여도 1.0.0과 같은 ask 수열」). 유지: 차분 간격 물리 하한, 벌점 스텐실 격리·고정 열 보호·`frozen`, 시험점 채택(벌점 거절은 중심이 벌점이 아닐 때만). 엔진 로그 `opt_stop` 겹침 규칙(최적화기 정지 우선)과 `reason_detail`·`OPTIMIZER_STOP_DEGRADED` 대응 |
+| 1.7 → 1.8 | 2026-12-02 | 탄성 직접 산정(사용자 결정 2026-12-02 D1–D5, testspec.md §8.9): §4.2 `ElasticKinematics`·`SolverCapabilities.elastic_kinematics`(기본 None — 1.7 플러그인은 그대로 로드되고 direct 불가 → femu), 선언(`lsdyna` (`poisson`, true, true), 대리모델 (`incompressible`, false, false)), §4.2.1 선언, §3 R8·§4.1 예산 주(direct 모드 elastic 상한 없음), §4.5.1 TestSpec 선택 메서드 `elastic_support`·`elastic_conversion`과 `ElasticInput`·`ElasticConversion`(전단 `shear_modulus` 예약), 계약 S20·T19–T21, P-17·P-18. 기존 필드 의미 불변 |
