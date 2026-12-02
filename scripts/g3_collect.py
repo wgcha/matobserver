@@ -1066,6 +1066,20 @@ def _line_rule_hit(s: str) -> bool:
     return any(ph in low for ph in _KEY_PHRASES)
 
 
+_CLOSERS = {")": "(", "]": "[", "}": "{"}
+
+
+def _split_closers(value: str) -> tuple[str, str]:
+    """값 끝의 닫는 괄호 가운데 값 안에서 짝이 없는 것(`hunter2]`의 `]`)을 떼어 (값, 괄호)로. `abc[1]`은 그대로."""
+    end = len(value)
+    while end and value[end - 1] in _CLOSERS:
+        c = value[end - 1]
+        if value.count(c, 0, end) <= value.count(_CLOSERS[c], 0, end):
+            break
+        end -= 1
+    return value[:end], value[end:]
+
+
 def _mask_secret_kv(s: str) -> str:
     """키 이름 규칙(`_SECRET_KV`: `token=…`, `password: …`). 키가 노드 ID 의 파일 경로·시험 이름 안에서 시작하면
     (`test_b3_auth.py::test_x` — 파일명의 auth 뒤 `::`) 건너뛰고 그 노드 ID 뒤에서 다시 찾는다. 키가 노드 ID 밖이면 값이
@@ -1077,8 +1091,9 @@ def _mask_secret_kv(s: str) -> str:
         if end is not None:
             start = max(end, m.start() + 1)
             continue
+        _value, closers = _split_closers(m.group(3))
         out.append(f"{s[pos:m.start()]}{m.group(1)}{m.group(2)}<redacted>")
-        pos = start = m.end()
+        pos = start = m.end() - len(closers)  # 값 밖의 닫는 괄호(`[token=x]`의 `]`)는 남긴다
     return "".join(out) + s[pos:]
 
 
@@ -1635,6 +1650,9 @@ _WIDE_RUN = re.compile(r"[^\x00-\xff]+")
 _GARBLE_RANGES = ((0x3400, 0x4DBF), (0x4E00, 0x9FFF), (0xE000, 0xF8FF), (0xF900, 0xFAFF), (0xFFFD, 0xFFFD),
                   (0x20000, 0x10FFFF))
 _GARBLE_CHARS = re.compile("[%s]" % "".join(f"{chr(a)}-{chr(b)}" for a, b in _GARBLE_RANGES))
+#: UTF-16 으로 읽은 글자 가운데 상위 바이트가 0x0A·0x0D 인 것(U+0A00–0AFF, U+0D00–0DFF): 1바이트 인코딩 구간의 줄바꿈(CR·LF)이
+#: 코드 단위에 들어간 꼴. 짧은 한글 위주 cp949 줄(`r770에서 돌린 결과`)은 바이트 쌍 꼴·깨진 글자 비율로는 드러나지 않는다
+_WIDE_CRLF_CHARS = re.compile("[%s-%s%s-%s]" % (chr(0x0A00), chr(0x0AFF), chr(0x0D00), chr(0x0DFF)))
 
 
 def _byte_pair_run(run: str) -> bool:
@@ -1671,6 +1689,8 @@ def _mixed_encoding(body: bytes, codec: str, text: str) -> bool:
     - UTF-16 으로 읽었는데 블록(`_ENC_BLOCK` 바이트)마다 널 바이트 자리가 어긋난다: 상위 바이트 자리에 널이 하나도 없는 64바이트
       이상 블록(ASCII 가 없다 — 비-UTF-16 구간), 하위 바이트 자리의 널이 상위 자리보다 많은 블록(정렬이 어긋난 UTF-16).
     - UTF-16 으로 읽었는데 1바이트 글자를 둘씩 묶어 읽은 꼴의 연속이 있다(`_byte_pair_run` — 작은 비-UTF-16 구간).
+    - UTF-16 으로 읽었는데 본문에 붙은 CR·LF 바이트(`0D 0A` — UTF-16 의 줄바꿈은 `0D 00 0A 00`)가 있거나, 상위 바이트가
+      0x0A·0x0D 인 글자(`_WIDE_CRLF_CHARS`)가 있다(짧은 한글 위주 cp949·UTF-8 줄, 다른 바이트 순서의 UTF-16 줄).
     - 어느 인코딩이든 디코딩 결과의 한 줄에 깨진 글자가 비정상 비율로 나온다(`_garbled_line`)."""
     if codec in ("utf-8", "cp949"):
         if b"\x00" in body:
@@ -1682,6 +1702,8 @@ def _mixed_encoding(body: bytes, codec: str, text: str) -> bool:
             hi_nul, lo_nul = block[hi::2].count(0), block[1 - hi::2].count(0)
             if (hi_nul == 0 and len(block) >= 64) or (lo_nul > hi_nul and lo_nul >= 4):
                 return True
+        if b"\r\n" in body or _WIDE_CRLF_CHARS.search(text):
+            return True
         if any(_byte_pair_run(run) for run in _WIDE_RUN.findall(text)):
             return True
     return any(_garbled_line(ln) for ln in text.split("\n") if not ln.isascii())
