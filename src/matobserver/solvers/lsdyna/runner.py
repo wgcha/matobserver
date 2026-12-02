@@ -11,6 +11,13 @@
 * 시간 상한: 시도당 `timeout_s`. 초과 시 SIGTERM(프로세스 그룹) → `kill_grace_s` 후 SIGKILL → TIMEOUT.
 * 취소: `poll_interval_s` 간격으로 `CancelToken.is_set()` 확인 → 같은 종료 절차 → CANCELLED.
 * 라이선스 오류: `license_retry.interval_s` 간격 재시도, 누적 대기가 `max_wait_s`를 넘으면 LICENSE_TIMEOUT.
+* (1.7) 라이선스 대기 분류(plugins.md §4.2, testspec.md §8.8): 시간 초과로 끝낸 시도에서 (a) 로그(d3hsp·messag·mes####·
+  표준 출력)에 `solver.lsdyna.license_wait_patterns` 문구가 있고 (b) binout 시간 단계가 0건이고(binout을 읽지 못하면 출력
+  있음으로 본다) (c) `license_acquired_patterns` 문구가 없으면 TIMEOUT 대신 라이선스 대기: 그 시도의 경과 시간을 대기
+  누적에 더하고 `license_waits` += 1, 라이선스 오류와 같은 재시도 규칙(누적 + interval > max_wait → LICENSE_TIMEOUT,
+  아니면 interval 대기 후 재시도). 대기 패턴이 비면(기본) 분류하지 않는다 = 1.6과 같은 판정·문구. 분류 근거 문구는
+  `message`(→ RunStatus.termination_message)에 남긴다. 대기 문구는 있었지만 (b)·(c)로 대기가 아닌 시간 초과는 사유를
+  덧붙인 TIMEOUT.
 """
 
 from __future__ import annotations
@@ -25,7 +32,8 @@ from typing import Any, Mapping, Sequence
 
 from ...core.errors import SOLVER_UNAVAILABLE, MatObserverError
 from ...core.types import CancelToken, Issue, RunState
-from .termination import LOG_FILES, RUN_LOG, judge, read_logs
+from .binout import output_time_steps
+from .termination import LOG_FILES, RUN_LOG, judge, license_wait_evidence, read_logs
 
 
 class SolverUnavailable(MatObserverError):
@@ -50,6 +58,9 @@ class RunnerSettings:
     license_max_wait_s: float
     env: Mapping[str, str] = field(default_factory=dict)
     batch_env: Mapping[str, str] = field(default_factory=dict)  # 값 = 치환 템플릿
+    # (1.7) 라이선스 대기 분류 — 비면 분류 없음(1.6)
+    license_wait_patterns: tuple[str, ...] = ()
+    license_acquired_patterns: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -60,6 +71,46 @@ class AttemptResult:
     version: str | None
     license_waits: int
     warnings: tuple[Issue, ...]
+
+
+@dataclass(frozen=True)
+class LicenseWaitCheck:
+    """(1.7) 시간 초과 시도의 라이선스 대기 분류 근거 (plugins.md §4.2 (a)–(c))."""
+
+    wait: str | None  # (a) 대기 문구 일치 (없으면 None)
+    acquired: str | None  # (c) 획득 문구 일치 (없으면 None)
+    output_steps: int | None  # (b) binout 시간 단계 수 (None = binout을 읽지 못함 → 출력 있음으로 본다)
+
+    @property
+    def is_wait(self) -> bool:
+        return self.wait is not None and self.output_steps == 0 and self.acquired is None
+
+    def why_not(self) -> str:
+        """대기 문구는 있었지만 대기로 분류하지 않은 사유 (is_wait가 아닐 때)."""
+        if self.acquired is not None:
+            return f"license acquired message found ({_clip(self.acquired)!r})"
+        if self.output_steps is None:
+            return "binout present but unreadable"
+        return f"binout has {self.output_steps} output step(s)"
+
+
+_CLIP = 80  # 근거 문구 길이 상한 (history run_detail 문구 240자 — testspec.md §8.8)
+
+
+def _clip(text: str, limit: int = _CLIP) -> str:
+    t = " ".join(str(text).split())
+    return t if len(t) <= limit else t[: limit - 3] + "..."
+
+
+def check_license_wait(s: RunnerSettings, logs: Mapping[str, str], rundir: Path) -> LicenseWaitCheck | None:
+    """(1.7) 시간 초과로 끝낸 시도의 라이선스 대기 분류. 대기 패턴이 비었거나 대기 문구가 없으면 None(= 1.6 TIMEOUT)."""
+    if not s.license_wait_patterns:
+        return None
+    wait, acquired = license_wait_evidence(logs, wait_patterns=s.license_wait_patterns,
+                                           acquired_patterns=s.license_acquired_patterns)
+    if wait is None:
+        return None
+    return LicenseWaitCheck(wait=wait, acquired=acquired, output_steps=output_time_steps(rundir))
 
 
 _STALE_PREFIXES = ("d3hsp", "messag", "mes0", "binout", "d3plot", "glstat", "rcforc", "nodout", "matsum", RUN_LOG)
@@ -211,9 +262,27 @@ def run_batch(s: RunnerSettings, main_file: Path, ncpu: int, timeout_s: float, c
         logs = read_logs(rundir)
         info = judge(logs, termination_patterns=s.termination_patterns, license_patterns=s.license_patterns,
                      divergence_patterns=s.divergence_patterns, version_pattern=s.version_pattern)
-        if forced is not None:
-            msg = "cancelled" if forced is RunState.CANCELLED else f"timeout after {timeout_s:g} s"
+        if forced is RunState.TIMEOUT:
+            lw = check_license_wait(s, logs, rundir)
+            if lw is not None and lw.is_wait:
+                waits += 1
+                waited += elapsed
+                # 분류 근거를 앞에(history run_detail 문구 240자 절단 대비 — testspec.md §8.8)
+                basis = (f"license wait: {_clip(lw.wait or '')!r} matched, no binout output, no acquired match "
+                         f"(timeout {timeout_s:g} s)")
+                if waited + s.license_interval_s > s.license_max_wait_s:
+                    msg = f"{basis}; {waits} wait(s), license_retry.max_wait_s {s.license_max_wait_s:g} s exceeded"
+                    return AttemptResult(RunState.LICENSE_TIMEOUT, total, msg, info.version, waits, ())
+                if _sleep_cancellable(s.license_interval_s, max(s.poll_interval_s, 0.01), cancel):
+                    return AttemptResult(RunState.CANCELLED, total, "cancelled during license wait", info.version, waits, ())
+                waited += s.license_interval_s
+                continue
+            msg = f"timeout after {timeout_s:g} s"
+            if lw is not None:  # 대기 문구는 있었지만 (b)·(c)로 대기가 아님
+                msg += f" (license wait message found but {lw.why_not()}: not classified as license wait)"
             return AttemptResult(forced, total, msg, info.version, waits, ())
+        if forced is not None:
+            return AttemptResult(forced, total, "cancelled", info.version, waits, ())
         if info.verdict == "license":
             if waited + s.license_interval_s > s.license_max_wait_s:
                 return AttemptResult(RunState.LICENSE_TIMEOUT, total, info.message, info.version, waits, ())
@@ -240,4 +309,5 @@ def _last_line(text: str, limit: int = 300) -> str:
     return ""
 
 
-__all__ = ["RunnerSettings", "AttemptResult", "SolverUnavailable", "build_command", "build_env", "run_batch", "LOG_FILES"]
+__all__ = ["RunnerSettings", "AttemptResult", "LicenseWaitCheck", "SolverUnavailable", "build_command", "build_env",
+           "check_license_wait", "run_batch", "LOG_FILES"]
