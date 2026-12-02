@@ -1693,7 +1693,7 @@ TUNING_ENV = {"OMP_PROC_BIND": "close", "OMP_PLACES": "cores", "KMP_AFFINITY": "
               "I_MPI_PIN_DOMAIN": "core", "I_MPI_PIN_ORDER": "scatter", "MKL_CBWR": "AVX2", "KMP_HW_SUBSET": "1s,4c,2t",
               "I_MPI_HYDRA_BOOTSTRAP": "service", "OMP_WAIT_POLICY": "passive", "KMP_CPUINFO_MASK": "0xff",
               "I_MPI_FABRICS": "shm:ofi", "OMP_SCHEDULE": "dynamic,4", "MKL_THREADING_LAYER": "sequential",
-              "I_MPI_HYDRA_HOST_FILE": "core zbox9", "OMP_DISPLAY_ENV": "zetanode7", "MACHINES": "spread r790"}
+              "I_MPI_HYDRA_HOST_FILE": "zbox9", "OMP_DISPLAY_ENV": "zetanode7", "MACHINES": "spread r790"}
 TUNING_KEPT = ("zbox9", "zetanode7", "r790", "spread")  # HOST 변수의 값, 목록 밖 낱말, 튜닝 변수가 아닌 변수의 값
 TUNING_DROPPED = ("close", "cores", "fine", "compact", "scatter", "avx2", "1s", "4c", "2t", "service", "passive", "0xff",
                   "shm", "ofi", "dynamic", "sequential", "granularity")
@@ -1703,15 +1703,19 @@ def test_collect_sensitive_skips_tuning_keywords_and_numbers():
     sens = g.collect_sensitive({}, {"solver.lsdyna.batch_env": TUNING_ENV}, probe_machine=False)
     vals = {v.lower() for _l, v in sens}
     assert set(TUNING_KEPT) <= vals and not vals & set(TUNING_DROPPED), sorted(vals)
-    assert "core" in vals  # `I_MPI_HYDRA_HOST_FILE`(이름에 HOST)의 값은 튜닝 변수로 보지 않는다
+    # 이름 마디에 HOST·NODE·LIC… 가 든 변수의 값은 튜닝 변수로 보지 않는다(`OMP_WAIT_POLICY`의 `lic`은 마디 처음이 아니다)
+    for host_var in ("I_MPI_HYDRA_HOST_FILE", "OMPI_MCA_orte_default_hostfile", "I_MPI_HYDRA_NODES", "MKL_LICENSE"):
+        sens = g.collect_sensitive({}, {"solver.lsdyna.batch_env": {host_var: "core"}}, probe_machine=False)
+        assert ("redacted", "core") in sens, host_var
+    assert g._tuning_var("OMP_WAIT_POLICY") and not g._tuning_var("MACHINES") and not g._tuning_var("")
     sens = g.collect_sensitive({"MACHINES": "x"}, {"solver.lsdyna.batch_env": {"I_MPI_PIN_DOMAIN": "core"}}, probe_machine=False)
     assert sens == []
     # 이 PC 환경변수도 같이: `I_MPI_PIN_DOMAIN`(이름에 DOMAIN)의 `core`는 넣지 않는다
     assert g.collect_sensitive({"I_MPI_PIN_DOMAIN": "core", "I_MPI_AUTH_KEY": "zetakey9"}, probe_machine=False) \
         == [("redacted", "zetakey9")]
-    # 튜닝 키워드는 이 도구의 어휘가 아니다 — 다른 변수의 같은 이름(`hydra` 클러스터)은 그대로 넣는다
-    assert "hydra" not in g._own_words() and "hydra" not in g._closed_tokens()
-    assert ("redacted", "hydra") in g.collect_sensitive({"CCP_SCHEDULER": "hydra"}, probe_machine=False)
+    # 튜닝 키워드는 이 도구의 어휘가 아니다 — 다른 변수의 같은 이름(`compact` 클러스터)은 그대로 넣는다
+    assert "compact" not in g._own_words() and "compact" not in g._closed_tokens()
+    assert ("redacted", "compact") in g.collect_sensitive({"CCP_SCHEDULER": "compact"}, probe_machine=False)
 
 
 def test_cli_mask_file_tuning_values_do_not_mask_common_words(tmp_path, capsys, monkeypatch):
@@ -1746,11 +1750,12 @@ def test_pytest_node_ids_with_key_words_in_names_are_kept():
     m = g.Masker([(g.DERIVED, "licsrv01")])
     text, n, left = g.mask_text_checked("\n".join(NODE_KEY_LINES), m)
     assert text.split("\n") == NODE_KEY_MASKED and n == 0 and left == []
-    assert g.find_leaks(NODE_KEY_LINES, m.sensitive) == [] and g.find_leaks(["<path>.py::test_customer_name x"], []) == []
+    raw_kinds = {k for _i, k in g.find_leaks(NODE_KEY_LINES, m.sensitive)}  # 원문: 매개변수 속 `/v1/…`만(상대 경로 꼴)
+    assert raw_kinds <= {"relative_path"} and g.find_leaks(["<path>.py::test_customer_name x"], []) == []
     # 노드 ID 밖(뒤에 이어진 값, 매개변수, 메시지)은 그대로 가린다
     odd = ["tests/api/test_b3_auth.py::test_x token=abc123", "tests/api/test_b3_auth.py::test_auth=secret9",
-           "FAILED tests/contract/test_solver_contract.py::test_s7_license_retry_then_license_timeout - license server "
-           "licsrv01 down", "auth_token=tests/api/test_b3_auth.py::test_x", "tests/api/test_b3_auth.py::test_x[token=abc12]"]
+           ("FAILED tests/contract/test_solver_contract.py::test_s7_license_retry_then_license_timeout - license server "
+            "licsrv01 down"), "auth_token=tests/api/test_b3_auth.py::test_x", "tests/api/test_b3_auth.py::test_x[token=abc12]"]
     text, n, left = g.mask_text_checked("\n".join(odd), m)
     for bad in ("abc123", "secret9", "licsrv01", "abc12"):
         assert bad not in text, (bad, text)

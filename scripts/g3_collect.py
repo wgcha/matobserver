@@ -314,7 +314,7 @@ def pkg_version(v: Any) -> str | None:
 
 
 #: 문자열 상수이지만 이 도구의 어휘가 아닌 목록(`_source_strings`에서 뺀다): 튜닝 변수 값에서만 빼는 키워드 — 어휘가 되면
-#: 같은 이름의 서버(`hydra`)가 다른 변수에서도 민감 값에서 빠진다
+#: 같은 이름의 서버·클러스터(`compact`)가 다른 변수에서도 민감 값에서 빠진다
 _NOT_VOCAB = frozenset({"TUNING_KEYWORDS"})
 
 
@@ -807,8 +807,8 @@ def collect_sensitive(env: Mapping[str, str] | None = None, cfg: Any = None, ext
             continue
         if _ENV_SENSITIVE_NAME.search(key):  # 튜닝 변수(`I_MPI_PIN_DOMAIN: core`)의 키워드·숫자 꼴은 빼고
             found += [(DERIVED, p) for p in _drop_tuning_words(key, _pieces(v))]
-        if _ENV_HOST_NAME.search(key):
-            found += [(_token_label(p), p) for p in _host_tokens(v)]
+        if _ENV_HOST_NAME.search(key):  # `OMP_WAIT_POLICY`(부분 문자열 lic)는 튜닝 변수 — 키워드는 빼고
+            found += [(_token_label(p), p) for p in _drop_tuning_words(key, _host_tokens(v))]
         if _ENV_WHOLE_VALUE_NAME.search(key):
             whole = _whole_value(v)
             if whole and _drop_tuning_words(key, [whole]):
@@ -834,7 +834,7 @@ def collect_sensitive(env: Mapping[str, str] | None = None, cfg: Any = None, ext
             for k, a in dict(cfg.get("solver.lsdyna.batch_env") or {}).items():
                 named.append((str(k), str(a)))
                 if _ENV_HOST_NAME.search(str(k)):  # 배치 환경의 라이선스 서버·노드 변수도 환경변수와 같이
-                    found += [(_token_label(p), p) for p in _host_tokens(str(a))]
+                    found += [(_token_label(p), p) for p in _drop_tuning_words(str(k), _host_tokens(str(a)))]
         except Exception:  # noqa: BLE001
             pass
         # 배치 명령 인자·배치 환경 값(이름 무관): 이름 조각은 버전 꼴이어도(`_arg_tokens`), 경로 꼴이면 경로 조각도(`_pieces`).
