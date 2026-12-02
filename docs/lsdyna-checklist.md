@@ -1,11 +1,14 @@
-# LS-DYNA 실행 환경 확인 목록 (G3 전)
+# LS-DYNA 실행 확인 목록 (G3)
 
-개발 환경에는 LS-DYNA가 없어, 실제 실행이 필요한 항목은 `@pytest.mark.lsdyna`로 분리되어 기본 테스트에서 제외된다. LS-DYNA가 설치된 PC(로컬 최대 4코어)에서 아래 순서로 확인한다.
+G3는 LS-DYNA가 설치된 사내 Windows PC에서 실제 솔버로 확인하는 단계다. 개발 환경에는 LS-DYNA가 없으므로, 사내 PC에서 **한 번에** 필요한 사실을 모아 오는 것이 목표다. 실제 실행이 필요한 시험은 `@pytest.mark.lsdyna`로 분리되어 기본 테스트에서 제외된다.
 
-## 1. 설정
+- 이 문서와 결과 게시물은 공개 저장소에 올라간다. 사내 경로·호스트명·사용자명·라이선스 서버·토큰·배치 스크립트 본문은 적지 않는다. 사내 값은 저장소의 `/site/`(git 제외) 또는 저장소 밖에 둔다.
+- 설정값 변경(문구 정규식, 출력 간격 등)은 결과를 게시한 뒤 회신을 받아 적용한다. 먼저 바꾸면 원인 구분이 어려워진다.
 
-1. `config/matobserver.example.yaml`을 복사해 실행 설정 파일을 만든다(예: `matobserver.local.yaml`).
-2. 사내 배치 스크립트를 지정한다.
+## 1. 설정 (처음 한 번)
+
+1. `config\matobserver.example.yaml`을 `config\matobserver.yaml`로 복사한다(git 제외 파일).
+2. 사내 배치 스크립트를 지정한다. 아래 경로는 예시다.
 
 ```yaml
 solver:
@@ -13,54 +16,274 @@ solver:
     script: "C:/tools/lsdyna/run_mpp.bat"       # 사내 SMP/MPP 배치 스크립트(필수, 공백 없는 경로 권장)
     batch_command: ["cmd", "/c", "{script}", "i={main}"]   # bat이 %*를 LS-DYNA에 그대로 넘기는 경우(LS-DYNA 인자 문법)
     batch_env: {MO_NCPU: "{ncpu}"}              # 배치 스크립트에 코어 수 전달
+    mode: mpp                                   # smp | mpp
     ncpu: 4
     precision: double                           # single | double
 ```
 
-사내 MPP bat(이슈 #1 형태)은 `-np` 고정값을 아래처럼 바꾸면 `ncpu` 설정을 따른다.
+MPP bat이 `-np`를 고정값으로 쓰면 아래처럼 바꿔 `ncpu` 설정을 따르게 한다.
 
 ```bat
 if not defined MO_NCPU set MO_NCPU=2
 "%MPIEXEC%" -localonly -np %MO_NCPU% "%LSDYNA%" %* memory=230m
 ```
 
-MPP 추가 확인(G3): 정상 종료 시 종료 코드 0인지, `memory=230m`(랭크당)이 implicit 직접 해법에 충분한지(d3hsp·mes의 메모리 메시지), 랭크 작업 폴더가 덱 폴더인지, d3hsp 머리말 버전 문구(`R16.1` MPP double)가 `version_pattern`과 맞는지. MPP 결과는 분할 수에 따라 미세하게 달라지므로 한 잡 안에서는 `ncpu`를 고정한다.
+MPP 결과는 분할 수에 따라 미세하게 달라지므로 한 잡 안에서는 `ncpu`를 고정한다.
 
-3. 환경 변수로 설정 파일을 알려 준다.
+## 2. 실행 순서
+
+저장소 clone 최상위에서 명령 프롬프트(cmd)로 순서대로 실행한다.
+
+| # | 명령 | 하는 일 | 걸리는 시간 |
+| --- | --- | --- | --- |
+| 1 | `git pull` | 최신 코드 | — |
+| 2 | `scripts\windows\dev_update.bat` | `.venv` 갱신, 토큰 준비, `matobserver doctor` | 수 분 |
+| 3 | `scripts\windows\g3_collect.bat` | G3 수집: 오류 덱 1회 + 굽힘·압축 최소 케이스 실행 → `data\g3\g3_report_<UTC>.json` | 케이스당 상한 30분(기본) |
+| 4 | `scripts\windows\g3_pytest.bat` | `pytest -m lsdyna -v -rA` 실행 → `data\g3\pytest_lsdyna.txt`(마스킹본). 이전 마스킹본은 먼저 지운다 | 수십 분 이상 |
+
+- 3번은 `python scripts\g3_collect.py`, 4번은 `pytest -m lsdyna -v`와 같다. bat은 clone의 `.venv`를 쓰고, 4번은 출력에 섞이는 경로·이름을 가린 사본까지 만든다. `pytest`를 직접 돌렸다면 출력을 파일로 저장한 뒤 `.venv\Scripts\python.exe scripts\g3_collect.py --mask-file <파일> --out data\g3\<이름>.txt`로 가린다. 저장은 UTF-8로 하거나(PowerShell: `... | Out-File -Encoding utf8 <파일>`) `g3_pytest.bat`을 쓴다. Windows PowerShell 5.1의 `>`·`Out-File` 기본값은 UTF-16이다 — 도구가 BOM(UTF-8·UTF-16·UTF-32)과 BOM 없는 UTF-16을 알아보지만, UTF-8·UTF-16·UTF-32·cp949 어느 것으로도 읽히지 않는 파일은 깨진 글자로 읽지 않고 거부한다(종료 코드 2, §5).
+- 3번이 끝나면 화면에 항목별 `[PASS]`/`[FAIL]`/`[INFO]`가 나온다. `FAIL`이 있어도 4번까지 진행한 뒤 함께 게시한다. 단, 3번에서 `LS-DYNA not available (LS-DYNA 없음)`이 나오면 §1 설정을 먼저 고친다.
+- 4번의 `test_g3_collect_item[...]` 시험은 같은 커밋에서 3번이 만든 보고서를 판정한다(해석을 다시 돌리지 않는다).
+
+수집 스크립트 옵션(3번 bat에 그대로 붙인다):
+
+| 옵션 | 용도 |
+| --- | --- |
+| `--skip-dense` | 조밀 간격 압축 케이스(가장 오래 걸림)를 뺀다 |
+| `--only bending` / `compression` / `compression_dense` / `error` | 일부 케이스만 (쉼표로 여러 개) |
+| `--timeout 600` | 케이스당 시간 상한(초). 기본 = min(`solver.run_timeout_s`, 1800), 오류 덱은 300 |
+| `--ncpu 2` | 코어 수(기본 `solver.lsdyna.ncpu`) |
+| `--label 태그` | 보고서에 남길 태그. 고정 선택지 `no-license`·`with-license`·`rerun`·`smp`·`mpp`·`dense`·`other` 중 하나 |
+| `--mask 단어` | 추가로 가릴 단어(회사명·과제명 등). 여러 번 지정 가능, 환경변수 `MATOBSERVER_G3_MASK`(쉼표 구분)도 됨 |
+| `--log-excerpts` | d3hsp·messag의 앞 45줄·끝 60줄도 싣는다. 고정 어휘의 낱말·숫자만 남고 나머지(`cpu-12` 같은 이름+번호 꼴 포함)는 `<redacted>`가 된다(기본은 싣지 않음) |
+| `--out 파일` / `--overwrite` | 보고서 파일명. `data\g3` 아래만 받고, 이미 있는 파일은 `--overwrite`가 있어야 덮어쓴다 |
+| `--keep-workdir` | 실행 폴더 `data\g3\work`를 지우지 않는다(기본: 전 항목 통과 시 삭제, 실패 시 보존) |
+| `--workdir 폴더` | 실행 폴더 변경. 시작할 때 비우므로 이 도구가 만든 폴더나 빈 폴더만 받고, 출력 폴더(`data\g3`) 자체나 그 상위·보고서가 든 폴더는 거부한다 |
+
+선택 — 라이선스가 없는 상태 관찰(§5 G3-L): 라이선스를 쓸 수 없는 상태에서 아래를 한 번 실행한다. 오류 덱 1회만 돌려 설정한 라이선스 문구의 일치 횟수와 대기 시간을 남긴다(로그 원문은 보고서에 싣지 않는다).
 
 ```
-set MATOBSERVER_CONFIG=D:\matobserver\matobserver.local.yaml
+scripts\windows\g3_collect.bat --only error --timeout 300 --label no-license
 ```
 
-## 2. 실행 테스트
+## 3. 수집 스크립트가 모으는 것
 
-```
-pytest -m lsdyna -v
-```
+보고서 `g3_report_*.json`의 `judgement`(판정)와 `cases`(케이스별 사실)에 들어간다.
 
-| 테스트 | 확인 내용 | 통과 기준 |
+| 판정 ID | 내용 | 보고서 위치 | 관련 설정·설계 검토 |
+| --- | --- | --- | --- |
+| G3-V | LS-DYNA 버전 문자열이 `version_pattern`으로 잡히는가 | `lsdyna.version`, `cases.*.log_probes.version_line` | `solver.lsdyna.version_pattern` |
+| G3-T1 | 정상 종료 문구 | `cases.bending.judge`, `log_probes.normal_termination` | `solver.lsdyna.termination_patterns.normal` |
+| G3-T2 | 오류 종료 문구(일부러 틀린 덱) | `cases.error_deck.judge`, `log_probes.error_termination` | `termination_patterns.error`, 배치 종료 코드 |
+| G3-B | binout에 추출기가 읽는 키가 있는가(rcforc·nodout·glstat) | `cases.*.binout.blocks`(블록 → 변수·모양, `ids`·`side` 값) | `rcforc_side_codes`, 변수명 |
+| G3-I | implicit이 explicit 폴백 없이 수렴했는가 | `cases.*.state`·`mode_used`·`fallback_used`·`log_probes` | 레시피 implicit 제어 카드 |
+| G3-S | 평가 1회 스텝 수·소요 시간 | `cases.*.steps`(`n_steps`, `min_steps_from_dtmax`, `seconds_per_step`), `elapsed_s` | 설계 검토 H3, `alignment.output_oversample`·`elastic_min_points` |
+| G3-L | 라이선스 대기가 없었는가 | `cases.*.started_utc`·`ended_utc`·`first_file_s`(시작 후 첫 로그·binout이 생긴 시각)·`license_waits`·`judge.license_pattern_hits`(설정 문구별 일치 횟수) | 설계 검토 H5, `license_error_patterns` |
+| G3-D | 잡 1건(기본 평가 횟수)의 디스크 여유 | `cases.*.disk`(종류별 바이트), `disk.work.free_bytes` | `solver.keep_all_files`·`keep_d3plot` |
+| G3-M | 보고서에 민감 문자열이 남지 않았는가 | `masking.leak_check` | — |
+
+실행하는 케이스:
+
+| 케이스 | 모델 | 목적 |
 | --- | --- | --- |
-| `test_s6_bending_sample_deck_implicit_matches_beam_theory` | 3점굽힘 샘플 덱 implicit 정상 종료, F-δ 추출 | 초기 기울기가 보 이론과 ≤5% |
-| `test_s11_explicit_check_run_records_ke_ie` | explicit 재현 검사 덱(ELFORM 1, IHQ 6) 실행, KE/IE 기록 | 정상 종료, 에너지 기록 |
-| `test_tet_specimen_runs_without_negative_volume[tet4]` | 사면체 시편 실행 | 음의 체적 없음 |
-| `test_tet10_mesh_fixture_runs` | tet10 `*ELEMENT_SOLID` 2줄 형식·절점 순서(`tests/fixtures/mesh/specimen_tet10.k`) | 정상 읽기·종료 |
-| `test_s9_single_element_real_run` | 1요소 단축 왕복(`single_element_uniaxial`) | 입력 테이블 재현 |
+| `error_deck` | 알 수 없는 키워드가 든 덱 | 오류 종료 문구, 배치 기동·라이선스 확인(가장 먼저) |
+| `bending` | 3점굽힘 64×10×4 mm, hex8 40×5×4, 탄소성, 처짐 4 mm | 굽힘 평가 1회 비용 |
+| `compression` | 축대칭 원기둥 D10·h10 mm, ELFORM 15 12×24, 폴리머형 테이블, μ 0.1, 공칭 변형률 0.3, 균일 출력 간격 | 압축 평가 1회 비용(기준) |
+| `compression_dense` | 위와 같고 출력 간격·implicit `DTMAX`만 엔진 규칙(탄성 구간이 비교 구간의 3%)으로 축소 → 최소 약 4,000스텝 | 설계 검토 H3의 실제 비용 |
 
-## 3. 추정값으로 둔 설정 (실제 출력과 대조 후 수정)
+보고서에 싣는 것과 싣지 않는 것(공개 게시 전제). 보고서의 모든 문자열 필드는 스크립트의 필드별 규칙표(`FIELD_RULES`)에서
+「닫힌 어휘(스크립트에 적힌 고정 목록) / 닫힌 형식(버전·시각처럼 이름이 들어갈 자리가 없는 정규식 전체 일치)」 중
+하나로 정해져 있고, 그 밖은 숫자·불리언뿐이다. 규칙표에 없는 필드나 규칙에 맞지 않는 값이 하나라도 있으면 보고서를 쓰지 않는다.
 
-| 설정 키 | 현재 값 | 확인 방법 |
+| 구분 | 내용 |
+| --- | --- |
+| 싣는다 | 숫자·불리언·열거 값(상태, 판정, 스텝 수, 시간, 바이트), 고정 어휘로 된 binout 블록·변수 이름(그 밖의 이름은 개수만), `R16.1.0 MPP d` 꼴 버전(점 0–2개. 점 없는 `R740`은 `SMP`/`MPP`가 붙었을 때만, 아니면 `other`), 고정 목록의 파일명, 문구별 일치 횟수 |
+| 파일명 | LS-DYNA 표준 출력 이름(`d3hsp`, `messag`, `binout`·`binout0000`, `d3plot`·`d3plot01`, `d3dump`, `glstat`, `mes0000` 등)과 이 도구가 만드는 정확한 이름(`main.k`, `mo_*.k`, `mo_run.log` 등)만 그대로 싣는다. 모르는 파일명은 이름을 싣지 않고 `<other>`(+ 아는 확장자 `.k`·`.log` 등)로만 적는다 |
+| 로그 버전 줄 | 원문 줄을 싣지 않고 닫힌 형식 캡처만: 버전(`R16.1.0`), 리비전(`R16.1-117-g…`), `smp`/`mpp`, 정밀도(`log_probes.version_line.captures`). 버전은 점이 1–2개인 꼴(`R16.1`, `R16.1.0`)이거나 바로 앞에 `Version :`·`Revision`·`smp`/`mpp`가 있을 때만 받는다 — `Hostname R740 version`의 `R740`, IPv4 꼴 `R10.20.30.40`은 싣지 않는다 |
+| 종료 문구 | 일치한 글자·공백 꼴만(`log_probes.*_termination.forms`) |
+| 걸러서 싣는다 | 그 밖의 로그 예시 줄(`log_probes.*.examples`)과 `--log-excerpts`의 앞·끝 줄: 고정 어휘의 낱말·숫자(8자리까지)·날짜·시각(`2026-12-02`, `2026.12.02`, `12/02/26`, `10:00:00.12`, ISO `2026-12-02T10:00:00+09:00`, 요일·월 약자 `Wed`·`Dec`·`(수)`, `오전`·`오후` — 한국어 Windows `%DATE%`·`%TIME%` 꼴 포함)·점이 든 버전 토큰만 남기고 나머지 토큰은 `<redacted>`. 낱말과 숫자를 붙인 이름 꼴(`cpu-12`, `node-07`, `host-1`, `linux-x64-01`)은 낱말이 어휘에 있어도 `<redacted>`. 라이선스·호스트 정보 키가 든 줄은 예시에서 빼거나 줄째 `<redacted>`. 이 PC의 사용자·호스트·도메인·`--mask` 단어와 같은 낱말도 `<redacted>` |
+| 싣지 않는다 | 경로, 명령줄 인자, 환경변수 값, 정규식 본문, 종료 메시지 원문, 예외 메시지(예외는 고정 목록의 이름만), 라이선스·대기 관련 줄(횟수만), 모르는 파일명 |
+| 설정 요약 | `batch_command`는 실행기 종류(`cmd`·`python` 등 아는 이름, 아니면 `other`)·인자 수·치환 키(고정 목록)만. `batch_env`는 고정 목록(`MO_NCPU` 같은 이 도구의 변수, `LSTC_LICENSE`·`LSTC_LICENSE_SERVER`·`LSTC_FILE`·`LSTC_MEMORY`·`OMP_NUM_THREADS` 같은 LS-DYNA·라이선스·OpenMP·MPI 표준 변수)에 있는 이름만 설정 여부와 함께 싣고, 나머지는 이름 없이 개수(`other_count`)만. 문구 정규식은 기본값 여부만 |
+
+쓰기 전 검사: ① 규칙표 검사(위) ② 마스킹과 별도 방식의 잔류 검사 — IP(v4·v6), 호스트 이름 꼴, 드라이브/UNC/역슬래시 경로,
+URL, `@` 토큰, 긴 토큰, 라이선스·호스트 정보 키 뒤의 값, 그리고 이 PC의 민감 값(아래 「민감 값」)과 같은 토큰. 이름과 같은지 볼 때
+고정 어휘 낱말과 한 글자 토큰은 세지 않는다(그 자리의 글자는 이 도구가 정한 것이므로) — 사용자명·도메인이 `run`,
+`lsdyna`, `SMP`, `an`, `in`, `ok`, 한 글자여도 정상 보고서는 막히지 않는다. 걸리면 보고서를 쓰지 않고(종료 코드 3) 화면에
+걸린 필드 경로와 종류(이름과 같으면 사용자명·호스트명 등 어느 종류의 이름인지)만 알린다. 값은 화면에도 출력하지 않는다.
+
+민감 값(보고서 검사와 `--mask-file` 치환에 같이 쓴다. 대소문자는 구분하지 않는다):
+- 식별 문자열(길이와 무관, 한글 포함): 사용자명·호스트명·도메인(`USERNAME`, `COMPUTERNAME`, `HOSTNAME`, `USERDOMAIN`,
+  `USERDNSDOMAIN`, `LOGONSERVER`, `CLIENTNAME`, 이 PC의 호스트명·FQDN)과 `--mask` 단어. 점 표기 값(`RND.ZETACORP.LOCAL`,
+  FQDN)은 통째로, 첫 마디, 그리고 나머지 마디를 모두 넣는다 — 가운데 마디의 회사·부서 이름(`ZETACORP`)과 2자 마디
+  (`RND.LG.LOCAL`의 `LG`), 2음절 한글 마디(`rnd.제타.kr`의 `제타`)도. 빼는 것은 마지막 마디(최상위 도메인 `kr`·`한국`),
+  알려진 2단계 접미사(`co`, `ac`, `or`, `go`, `ne`, `re` 등), 흔한 최상위 도메인·사내망 접미사(`com`, `net`, `local`, `lan`,
+  `corp`, `intra`, `internal` 등)·파일 확장자, 그리고 3자 이상 마디 가운데 이 도구의 고정 어휘와 같은 것뿐이다.
+- 서버·노드 이름: 이름에 `LIC`·`SERVER`·`HOST`·`NODE`·`SCHEDULER`·`CLUSTER`가 든 환경변수(`LSTC_LICENSE_SERVER`,
+  `LM_LICENSE_FILE`, `ANSYSLMD_LICENSE_FILE`, `ANSYSLI_SERVERS`, MS-MPI HPC Pack `CCP_NODES`·`CCP_SCHEDULER`, SLURM
+  `SLURM_NODELIST`·`SLURM_JOB_NODELIST`, PBS `PBS_NODEFILE`, LSF `LSB_HOSTS`·`LSB_MCPU_HOSTS`, `MPI_HOSTS` 등)와 설정
+  `batch_env`의 같은 이름 변수. 값을 `; , 공백`으로 나눈 항목 가운데 경로 꼴(`\`·`/`가 든 것 — 라이선스 파일·노드 파일 경로.
+  파일 내용은 읽지 않고 경로 조각만 아래 「조각」 규칙으로 넣는다. UNC·URL 의 서버 자리 `\\r750\lic`·`https://r750/`는 이름
+  조각으로)이 아닌 항목을 `@ : = |` 등으로 다시 나눈 모든 조각을, 버전 꼴이어도 2자여도 넣는다(`@r750`, `27000@r750,r760`,
+  `1055@r750:r760`, `r750;r760`, `2 cn01 4 cn02 4`). FQDN (`r750.rnd.zetacorp.local`)은 통째로와 위 식별 문자열과 같은 규칙의
+  마디(`r750`, `rnd`, `zetacorp`). SLURM 대괄호 목록 `cn[01-03,07]`은 `cn01`…`cn07`로 펼치고, 펼친 이름이 256개를 넘으면
+  (`n[0-300]`, `rack[1-20]-gpu[01-30]`) 펼치지 않고 접두사+숫자 패턴(대괄호 자리에 숫자열이 오는 낱말 — `n0`·`n17`·`n300`·
+  `rack3-gpu07`과 목록 꼴 `n[0-300]` 자체. 영숫자 경계, 자리표시 `<redacted>`)으로 넣는다(대괄호 밖에 글자가 없는 숫자뿐인
+  패턴은 만들지 않는다). 숫자뿐인 조각(포트·코어 수·`x2`), 1글자, 흔한 낱말(`network`)은 뺀다.
+- 배치 명령 인자·배치 환경 값: 설정 `solver.lsdyna.batch_command`·`version_command`의 인자와 `batch_env`의 모든 값(변수
+  이름과 무관 — `MACHINES: r760 zbox8`)은 위 서버·노드 이름과 같이 나눈 조각을 버전 꼴이어도 넣는다(`mpiexec -hosts 2 r750 4
+  r760 4`의 `r750`·`r760`, `-host=r761`, `lic=31010@licbox9`). 빼는 것: 숫자(`4`, `-8`), 단위 붙은 숫자(`900m`), 점 버전
+  (`R16.1.0`, `3.12`), LS-DYNA 주 버전 꼴(`R16` — R0–R19), 옵션 플래그(`-np`, `--machinefile`), `키=값`의 키(`memory=`,
+  `jobid=`), 알려진 실행 파일 이름(고정 목록: `mpiexec`, `mpirun`, `cmd`, `python`, `lsdyna_mpp_dp.exe` 같은 LS-DYNA 실행
+  파일 이름 등), 자리표시(`{ncpu}`). 경로 꼴 인자·값은 아래 「조각」 규칙으로(UNC 서버 자리는 이름 조각으로).
+  OpenMP·MPI·MKL 튜닝 변수(이름이 `OMP_`·`GOMP_`·`KMP_`·`I_MPI_`·`MKL_`·`MSMPI_`·`MPICH_`·`OMPI_MCA_`·`MV2_`·`OPENBLAS_`로
+  시작하는 것. 이 PC 환경변수도 같다)의 값에서는 고정 목록의 튜닝 키워드(`close`, `spread`, `compact`, `scatter`, `balanced`,
+  `core`, `cores`, `socket`, `numa`, `service`, `passive`, `fine`, `shm`, `ofi`, `ssh`, `sequential`, `avx2` 등)와 숫자 꼴
+  (`0xff`, `KMP_HW_SUBSET`의 `1s`·`4c`)도 뺀다 — `OMP_PROC_BIND: close`가 `closed`를, `I_MPI_PIN_DOMAIN: core`가
+  `tests/unit/core`를 가리지 않게. 목록 밖 낱말(`zbox9`)은 그대로 넣고, 이름의 마디가 `LIC`로 시작하거나 서버·호스트·노드
+  낱말을 담은 변수(`I_MPI_HYDRA_HOST_FILE`, `OMPI_MCA_orte_default_hostfile`)는 튜닝 변수로 보지 않는다.
+- 조각(3자 이상): 이름에 서버·라이선스·호스트·노드·토큰·키·비밀번호·사용자·도메인·프록시 등이 든 환경변수 값, 홈 경로·현재
+  폴더·저장소 경로, `CLIENTNAME`·`OneDrive*` 값, 설정의 배치 스크립트 경로와 경로 꼴 배치 명령 인자·배치 환경 값을
+  `; , 공백 @ = | : \ /`로 나눈 조각과, 점 표기 조각의 3자 이상 마디(위와 같은 일반 마디 제외). 숫자·버전 꼴(`R16.1.0`,
+  `v241`, `900m`)은 빼지만 `포트@호스트`·`호스트:포트`의 호스트 자리(`31010@r750`의 `r750`), UNC·URL 의 서버 자리
+  (`\\r750\share`, `https://r750/api`), 위 서버·노드 이름·배치 인자 조각은 버전 꼴이어도 넣는다.
+- 값 전체: 이름에 `LIC`·`LICENSE`·`SERVER`·`HOST`·`TOKEN`·`KEY`·`SECRET`·`PASS`가 든 환경변수(표준 밖 이름 `LSDYNA_LIC`,
+  `SITE_KEY` 포함)는 조각과 별도로 값 전체도 넣는다(3자 미만, 숫자·점뿐인 값(포트·IP), 흔한 낱말(`network`) 제외).
+
+`pytest` 출력(`g3_pytest.bat`, `--mask-file`)은 자유 텍스트라 치환 방식이다. 먼저 정규화한다 — JSON·파이썬 문자열의
+`\uXXXX` 이스케이프를 풀고, 전각 변형을 바꾸고(NFKC), ANSI 색 코드와 보이지 않는 문자(제로폭·방향 제어·한글 채움 문자
+U+3164·크메르 U+17B4·이체 선택자·제어 문자)를 지운다(낱말 중간에 든 것도). 그 뒤
+경로는 통째로 `<path>`(확장자만 남김, 저장소 안에 실제로 있는 파일·폴더만 상대 경로 유지 — 확장자 없는 `acme/dept/run` 꼴
+상대 경로도 가림. 모든 마디가 고정 어휘·숫자인 `N/mm/s` 같은 단위 표기는 남김), URL·IP·`호스트:포트`·`@` 토큰·토큰 값은 자리표시로 바꾼다. 호스트 이름은 2글자 국가 도메인·흔한 최상위
+도메인으로 끝나거나 점이 2개 이상인 꼴(`srv01.rnd.acme`)이면 최상위 도메인과 무관하게 `<host>`로 바꾼다(파이썬 모듈 경로
+`matobserver.solvers.…`, `np.testing.…` 같은 첫 마디 고정 목록과 파일명·버전 문자열은 제외). 민감 값(위) 가운데 식별
+문자열은 길이와 무관하게 자리표시로 바꾼다 — 2자 이하 ASCII 는 영숫자 낱말 경계에서(`kc_work`·`kc-work`처럼 밑줄·하이픈에
+붙은 것도), 2음절 이하 한글 호스트·도메인 마디는 앞이 한글이 아닐 때(뒤에 조사가 붙은 `제타의`도), 그 밖은 부분 문자열로.
+조각과 서버·노드 이름은 5자 이상이면 부분 문자열로, 3–4자 ASCII 는 낱말 단위(ASCII 영숫자·밑줄·하이픈을 낱말 글자로 보고
+한글은 경계로 본다 — 조사가 붙은 `r750에`·`cn01의`·`hpca로`도), 3–4음절 한글 조각은 앞이 한글이 아닐 때(뒤에 조사가 붙은
+`제타서버의`도), 2자는 식별 문자열과 같은 경계로 바꾼다. 이름이 고정 어휘의 하이픈 낱말(`LS-DYNA`, `MS-MPI`, `Intel-MPI`,
+`Open-MPI`, `LS-PrePost` 등)의 일부이면(2자 도메인 마디 `LS`·`MS`, `dyna`) 그 낱말 안은 치환·검사하지 않는다(`LS-DYNA`가
+`<domain>-DYNA`가 되지 않는다. 낱말 밖의 `LS`는 가린다). pytest 노드 ID(`tests/…py::Test…::test_…[매개변수]`)의 시험 이름·
+매개변수는 대소문자·숫자가 섞인 긴 꼴이어도 긴 토큰으로 보지 않는다(줄째 가리지 않는다). 노드 ID 의 파일 경로·시험 이름
+(공백·줄 처음에서 시작하고 뒤가 공백·줄 끝인 것, 매개변수 `[…]` 제외)에는 키 이름 규칙(`auth`·`token`·`secret` 등이 든 이름
+뒤의 `:`·`=` 값)과 라이선스·호스트 정보 줄 규칙(`license`·`hostname`·`customer` 등)을 적용하지 않는다 — `test_b3_auth.py::
+test_token_never_echoed`, `test_s7_license_retry…`가 그대로 남는다. 노드 ID 밖(뒤에 이어진 `token=…`, 매개변수, 실패 메시지)은
+그대로 가린다. 치환과 잔류
+검사는 이 도구의 자리표시(`<redacted>`, `<line redacted>`, `<domain>`, `<token>`, `<path>.k` 등) 안을 보지 않는다 — 이름이
+`ted`·`ken`·`main`·`path`처럼 자리표시의 일부여도 자리표시가 깨지거나 검사에 걸리지 않는다. 라이선스·호스트 정보 줄은 고정
+어휘 낱말만 남긴다. 치환 뒤 잔류 검사에 걸린 줄은 줄 전체를 `<line redacted>`로 바꾼다. 입력 파일과 같은 파일로는 쓰지 않는다.
+
+화면 출력: 처리되지 않은 예외(종료 코드 1), 정리 중 무시된 예외(열 수 없는 binout 을 닫는 lasso `Lsda.__del__` 등), 백그라운드
+스레드 예외, 경고는 종류 이름(고정 목록에 있는 `PermissionError`·`UserWarning` 같은 이름, 아니면 `other`)과 단계 이름만
+낸다. 트레이스백·메시지·파일 경로(site-packages, 사용자 폴더)는 내지 않는다.
+
+한계 — 게시 전에 두 파일(보고서, 마스킹본)을 한 번 직접 읽어 확인할 것:
+- 보고서: 로그 예시 줄에 남는 것은 고정 어휘 낱말·숫자·날짜·점이 든 버전뿐이지만, 다른 노드·서버의 이름이 우연히 어휘
+  낱말과 같으면(`master`, `solver`) 이 PC의 이름으로 알려지지 않은 한 그대로 남는다. 8자리 이하 숫자(사번 꼴 포함)도 이 PC의
+  이름으로 알려지지 않은 한 숫자로 남는다. 숫자가 이 PC의 이름과 우연히 같으면 보고서가 막히는데(종료 코드 3), 시간·바이트
+  값은 실행마다 바뀌므로 다시 실행하면 대개 풀린다. 서버·노드 이름이 LS-DYNA 버전과 같은 꼴(`R16`)이면 버전 값과 같아져
+  보고서가 막힐 수 있다(이때는 화면의 필드·종류 줄만 올린다). 로그 줄이 걱정되면 `--log-excerpts` 없이 실행한다.
+- `pytest` 출력: 스크립트는 위 「민감 값」 규칙으로 모은 이름만 안다. 경로·URL·IP·`호스트:포트`·`@` 토큰·점 표기
+  호스트 꼴은 모양으로 따로 가리지만, 아래 이름이 점·슬래시·숫자 없이 문장 속 낱말로 섞여 있으면 남는다.
+  ① 환경변수·설정·호스트명·도메인 어디에도 없는 회사명·과제명·서버·노드 이름.
+  ② 패턴 밖 환경변수의 값: 이 PC 환경변수 가운데 이름에 위 낱말(사용자·도메인·서버·라이선스·호스트·노드·토큰 등)이 없는
+  변수(`SITE_NAME`, `DEPT`, `MACHINES` 등)의 조각. 설정 `batch_env`의 값은 이름과 무관하게 넣으므로 해당하지 않는다.
+  ③ 2자 이하 조각이 도메인·서버·노드 이름·배치 인자 밖에 있을 때(경로·그 밖 환경변수 값의 `ab` 같은 조각), 1글자 조각·마디,
+  도메인의 마지막 마디나 2단계 접미사 자리에 온 이름(`rnd.zeta`의 `zeta`는 3자 이상이라 들어가지만 `rnd.ab`의 `ab`는 빠진다).
+  ④ 이 도구의 고정 어휘·흔한 이름과 같은 3자 이상 조각·마디(`flexlm`, `head`, `server`, `ansys`, `intel`, `master`) — 서버·
+  노드 이름 변수·배치 인자에서도 뺀다(`31010@head`의 `head`). 배치 인자의 알려진 실행 파일 이름·옵션 플래그·`키=값`의 키도
+  넣지 않는다. 값 전체 규칙은 그 문자열이 통째로 나올 때만 가린다.
+  ⑤ 버전·숫자 꼴로 보아 넣지 않는 조각: 로컬 경로 꼴 값 속 버전 꼴 조각(`D:\LSDYNA\r750\x.k`의 `r750` — 경로 자체는 모양으로
+  가려지고, UNC·URL 의 서버 자리 `\\r750\share`는 넣는다), 배치 인자의 LS-DYNA 주 버전 꼴(`R16`)·점 버전·단위 붙은 숫자
+  (`900m`). 이런 꼴의 서버 이름은 `--mask`로 지정한다.
+  ⑥ 짧은 이름이 다른 낱말에 붙은 꼴: 2자 이하 ASCII 이름과 범위 패턴은 영숫자 낱말 경계에서만(`lg2`, `algo`의 `lg`,
+  `n[0-300]` 패턴에서 `xn12`·`n12x`는 남는다), 4음절 이하 한글 마디·조각은 앞이 한글이 아닐 때만(`베제타`의 `제타`는 남는다.
+  뒤에 붙은 조사는 상관없다), 3–4자 ASCII 조각·서버 이름은 밑줄·하이픈까지 낱말로 본다(`r750_x`·`xr750`의 `r750`은 남는다.
+  한글 조사가 붙은 `r750에`는 가린다). 잔류 검사도 같은 경계로 보므로 이런 줄은 줄째 가려지지도 않는다.
+  ⑦ 고정 어휘 하이픈 낱말(`LS-DYNA`, `MS-MPI` 등) 안의 짧은 이름과, pytest 노드 ID 의 시험 이름·매개변수(`[…]`) 속 긴 토큰
+  꼴, 노드 ID 의 파일 경로·시험 이름 속 키 낱말(`auth`·`token`·`license`)은 남긴다(이 PC 의 민감 값과 같은 이름과 경로는 노드
+  ID 안에서도 가린다).
+  ⑧ 튜닝 변수(`OMP_*`, `KMP_*`, `I_MPI_*`, `MKL_*` 등)의 값이 고정 튜닝 키워드와 같은 이름(`service`, `core`)이면 그 변수에서는
+  넣지 않는다(다른 변수·배치 인자에서는 넣는다).
+  그런 단어는 `--mask 단어`(또는 `MATOBSERVER_G3_MASK`)로 지정한다. `--mask` 단어와 3자 이상 사용자명·호스트·도메인은 부분
+  문자열로 치환하므로 다른 낱말 일부가 가려질 수 있다.
+
+## 4. 붙여 올 것
+
+GitHub 이슈 댓글에 아래를 붙인다. 게시 전에 두 파일을 직접 읽어 회사명·서버 이름 등이 남지 않았는지 확인한다(§3 한계).
+
+| # | 파일 | 붙이는 방법 |
 | --- | --- | --- |
-| `solver.yaml` → `rcforc_side_codes` | `{slave: 0, master: 1}` | 샘플 실행의 binout rcforc metadata `side`와 압자 접촉 반력 부호 대조 |
-| binout 변수명 | elout/solid `sig_xx`, nodout `x_displacement` | 실제 binout 키 목록 출력 |
-| `solver.lsdyna.termination_patterns` | Normal/Error termination(공백 포함 2종) | d3hsp·messag 끝부분 |
-| `solver.lsdyna.license_error_patterns` | license, lmgrd, FlexNet, Unable to checkout | 라이선스 없는 상태로 1회 실행한 로그 |
-| `solver.lsdyna.version_pattern` | `R\d+…(SMP|MPP)` | d3hsp 머리말 |
-| 초기 관통·수렴 실패 문구 | 정규식 기본값 | 의도적으로 관통·발산시킨 덱의 d3hsp |
-| `solver.yaml` → `long_format` | `auto` | 고정밀 카드에서 ` +` long 형식 키워드 읽기 |
-| `*PARAMETER` 자유 형식 `R name,value` | `%.10e` | 샘플 덱에서 값 반영 여부 |
-| d3plot 유효소성변형률 읽기 | field_max | 유효 범위(εp_valid) 값과 비교 |
+| 1 | `data\g3\g3_report_<UTC>.json` (가장 최근 것) | 파일 첨부 또는 코드 블록 |
+| 2 | `data\g3\pytest_lsdyna.txt` | 파일 첨부 또는 코드 블록 |
+| 3 | (선택) 라이선스 없는 상태 보고서(`--label no-license`) | 파일 첨부 |
+| 4 | 실행한 PC의 코어 수·메모리, SMP/MPP 구분 | 한 줄 |
 
-## 4. 결과 처리
+붙이지 않는 것: `pytest_lsdyna_raw.txt`(마스킹 전), `config\matobserver.yaml`, 배치 스크립트, `dev_update.bat` 화면 출력(경로 포함), `data\g3\work` 폴더.
 
-- 실패 항목은 로그(d3hsp, messag)와 함께 기록하고, 설정만 고치면 되는지 코드 수정이 필요한지 판단한다.
-- 설정 변경으로 해결되면 결정 기록(`docs/decisions.md`)에 1줄 남긴다. 계약 변경이 필요하면 MINOR 개정으로 처리한다.
+## 5. 실패 유형별 다음 조치
+
+수집 스크립트:
+
+| 증상 | 뜻 | 다음 조치 |
+| --- | --- | --- |
+| `LS-DYNA not available (LS-DYNA 없음)` | 배치 스크립트 미설정·파일 없음·실행 불가 | §1 설정 확인 후 3번 재실행. `matobserver doctor`의 D03·D04도 확인 |
+| `FAILED ... .venv not found` (코드 32) | 2번을 건너뜀 | `scripts\windows\dev_update.bat` 실행 |
+| 종료 코드 1 (`FAILED: unexpected <예외 종류> during stage '<단계>'`) | 처리되지 않은 예외(폴더 권한 오류 등). 트레이스백·예외 메시지는 경로가 들 수 있어 화면에 내지 않고 예외 종류와 단계 이름(`setup`·`mask`·`config`·`collect`·`check`·`write`·`summary`)만 나온다. 쓰다 만 출력 파일은 지운다 | 그 한 줄을 게시. `collect` 단계의 `PermissionError`면 `data\g3\work`(또는 `--workdir`)를 다른 프로그램이 열고 있지 않은지·쓸 수 있는지 확인 후 재실행 |
+| 종료 코드 2 | 설정 파일 없음·YAML 오류·인자 오류 | 메시지대로 수정 |
+| `--mask-file`이 `FAILED: the input file is not text in UTF-8, UTF-16, UTF-32 or cp949` (코드 2) | 입력 파일을 어느 인코딩으로도 깨짐 없이 읽지 못함(깨진 글자로 읽으면 이름이 남을 수 있어 거부). 마스킹본은 없다(이전 파일도 지워짐) | pytest 출력을 UTF-8로 다시 저장(`Out-File -Encoding utf8`)하거나 `scripts\windows\g3_pytest.bat`으로 다시 실행 |
+| `--mask-file`(또는 `g3_pytest.bat`)이 `WARNING: could not read the matobserver config (...)` | 설정을 읽지 못해(파일 없음·YAML 오류) 배치 설정 값(`batch_command`·`batch_env`)의 서버·노드 이름이 가리기 대상에서 빠졌다. 마스킹본은 만들어진다 | `--config`·`MATOBSERVER_CONFIG`·YAML을 고친 뒤 다시 실행. 그럴 수 없으면 게시 전에 마스킹본에서 배치 설정의 서버·노드 이름을 찾아 `--mask 단어`로 다시 실행 |
+| 종료 코드 3 (쓰기 전 검사에 걸림) | 보고서를 쓰지 않음. 화면에 걸린 필드 경로와 종류만 나온다(`format`·`unlisted_field`·`key`, `known_value (equals this PC's user name)`처럼 이름의 종류, `hostname`·`ip_address` 등). 값은 화면에도 나오지 않는다 | `format`·`unlisted_field`·`key`는 도구 문제 — 화면의 `field ...` 줄을 그대로 게시. `known_value`가 숫자 필드면 우연 일치이므로 재실행. 그 밖은 `--log-excerpts`를 썼다면 빼고 재실행, 그래도 같으면 화면 줄을 게시 |
+| `g3_pytest.bat`이 `FAILED: masking did not succeed` (코드 3) | 마스킹본이 없다(이전 파일도 지워짐) | `pytest_lsdyna_raw.txt`는 게시하지 않는다. 통과·실패 테스트 이름만 손으로 적어 게시 |
+| 케이스 `state=timeout` | 케이스 상한 초과 | `--timeout`을 늘리거나 `--skip-dense`. 경과 시간·`first_file_s`를 그대로 게시 |
+| `error_deck`이 `state=timeout`, 뒤 케이스 `skipped` | 몇 초면 끝날 덱이 300초 안에 끝나지 않음 — 라이선스 대기열이거나 배치 기동이 멈춤 | 보고서 게시(`first_file_s`·`logs` 확인용). 라이선스 상태 확인 후 재실행 |
+| 케이스 `state=license_timeout`, 뒤 케이스 `skipped` | 라이선스를 받지 못함 | 라이선스 상태 확인 후 재실행. 보고서는 게시(문구 확인용) |
+| G3-V FAIL | 버전 문구가 정규식과 다름, 또는 정규식이 버전 꼴이 아닌 것(`Hostname R740` 같은 이름)을 잡아 `solver_version`이 `other` | 게시(`log_probes.version_line.captures` — 버전·리비전·smp/mpp·정밀도 캡처가 근거) → `version_pattern` 수정안 회신(설정만). 캡처가 비어 있으면 `--log-excerpts --only error`로 한 번 더(d3hsp 앞 줄의 고정 어휘·점이 든 버전 토큰이 남는다) |
+| G3-T1 FAIL | 정상 종료 문구 불일치, 또는 정상 문구가 있는데 배치 종료 코드 ≠ 0 | 게시 → `termination_patterns` 또는 배치 스크립트 종료 코드 처리 회신 |
+| G3-T2 FAIL (`verdict=unknown`) | 오류 종료 문구 불일치 | 게시 → `termination_patterns.error` 수정안 회신 |
+| G3-T2 FAIL (`verdict=license`) | 오류 덱이 라이선스 단계에서 끝남 | 라이선스 확인 후 재실행 |
+| G3-B FAIL | binout 변수명·블록 구조가 추정과 다름 | 게시 → 추출기 코드 수정(개발 측). `binout.blocks` 전체가 근거 |
+| G3-I FAIL | implicit 발산 또는 explicit 폴백 사용 | 게시(`implicit_judge`·`implicit_log_probes` 포함) → 레시피 implicit 제어 카드 조정(개발 측) |
+| G3-S FAIL (`n_steps` 없음) | glstat `cycle`·로그 `Problem cycle`을 찾지 못함 | 게시 → 로그 발췌로 스텝 수 문구 확인(개발 측) |
+| G3-S 통과지만 평가 1회가 수 분 이상 | 잡 1건이 하루 단위가 될 수 있음(H3) | 게시 → 임시 완화값(`alignment.output_oversample` 4 → 1–2, `alignment.elastic_min_points` 축소) 회신 후 적용 |
+| G3-L FAIL | 라이선스 재시도가 있었거나 첫 로그가 120초 넘게 늦음(대기열 의심) | 게시 → 대기열 설정이면 `license_error_patterns`로는 잡히지 않으므로 아래 「잡 실행 중 수동 중단」 절차 적용 |
+| G3-D FAIL | 평가 폴더 크기 × 기본 평가 횟수 > 여유 공간 | 디스크 확보 또는 `solver.keep_all_files: false`·`keep_d3plot` 확인. binout 크기를 게시 |
+
+`pytest -m lsdyna`:
+
+| 테스트 | 확인 내용 | 통과 기준 | 실패 시 |
+| --- | --- | --- | --- |
+| `test_g3_collect_item[G3-*]` | §3 판정 항목 | `pass` | 위 표 |
+| `test_s6_bending_sample_deck_implicit_matches_beam_theory` | 3점굽힘 implicit 정상 종료, F-δ 추출 | 초기 기울기가 보 이론과 ≤5% | 기울기 비를 게시 → 단위·반력 부호(`rcforc_side_codes`)·대칭 배율 확인(개발 측) |
+| `test_s11_explicit_check_run_records_ke_ie` | explicit 재현 검사 덱(ELFORM 1, IHQ 6), KE/IE 기록 | 정상 종료, 에너지 기록 | glstat 에너지 변수명(G3-B) 확인 |
+| `test_tet_specimen_runs_without_negative_volume[tet4]` | 사면체 시편 실행 | 음의 체적 없음 | d3hsp 문구 게시 |
+| `test_tet10_mesh_fixture_runs` | tet10 `*ELEMENT_SOLID` 2줄 형식·절점 순서 | 정상 읽기·종료 | 키워드 형식 오류 문구 게시 → writer 수정(개발 측) |
+| `test_s9_single_element_real_run` | 1요소 단축 왕복 | 입력 테이블 재현 | elout 변수명(`sig_xx`)·`long_format` 확인 |
+| `test_s16_axisym_cylinder_implicit_slope_and_g3_data` | 축대칭 원기둥 implicit, 2D 접촉 반력, ELFORM 14·15·hex8 비교 | 무마찰 초기 기울기 vs E·A₀/h₀ ≤3% | 출력의 `[G3] s16_axisym` JSON 게시 → 축대칭 반력 배율(2π)·두께 칸 가정 확인(개발 측) |
+| `test_s17_eighth_box_slope_and_quarter_comparison` | 1/8 육면체 기울기, 1/4 모델과 비교 | 기울기 ≤3%, 하중 차 ≤1% | `[G3] s17_eighth` JSON 게시 |
+| `test_g3_9_axisym_mu03_to_nominal_06_implicit` | 축대칭 μ 0.3, 공칭 0.6까지 implicit | 정상 종료 | 발산 문구 게시 → 제어 카드·폴백 정책 결정 |
+
+`skipped`만 나오면 설정을 읽지 못한 것이다(`solver.lsdyna.script not configured`). clone 최상위에서 실행했는지, `config\matobserver.yaml`이 있는지 확인한다.
+
+## 6. 추정값으로 둔 설정 (실제 출력과 대조 후 수정)
+
+| 설정 키 | 현재 값 | 확인 근거(보고서) |
+| --- | --- | --- |
+| `solver.yaml` → `rcforc_side_codes` | `{slave: 0, master: 1}` | `cases.*.binout.blocks.rcforc.side`·`ids`, S-6·S-16 기울기 |
+| binout 변수명 | elout/solid `sig_xx`, nodout `x_displacement` | `cases.*.binout.blocks` |
+| `solver.lsdyna.termination_patterns` | Normal/Error termination(공백 포함 2종) | G3-T1·T2, `log_probes.normal_termination`·`error_termination`의 `forms`(일치한 글자·공백 꼴) |
+| `solver.lsdyna.license_error_patterns` | license, lmgrd, FlexNet, Unable to checkout | 라이선스 없는 상태 보고서(§2 선택 항목)의 `judge.license_pattern_hits`·`log_probes.license.count`. 문구 원문은 보고서에 없으므로, 일치 횟수가 0이면 `data\g3\work`의 로그를 직접 열어 문구만 옮겨 적는다(서버 이름 제외) |
+| `solver.lsdyna.version_pattern` | `R\d+…(SMP|MPP)` | G3-V, `log_probes.version_line.captures` |
+| 초기 관통·수렴 실패 문구 | 정규식 기본값 | `log_probes.penetration`·`convergence` 예시 줄 |
+| `solver.yaml` → `long_format` | `auto` | S-9 |
+| `*PARAMETER` 자유 형식 `R name,value` | `%.10e` | S-6(값이 반영되지 않으면 기울기가 어긋남) |
+| d3plot 유효소성변형률 읽기 | field_max | S-16·S-17 |
+| MPP `memory=`(랭크당) | 배치 스크립트 값 | `log_probes.memory` 예시 줄 |
+
+## 7. G3 이후 절차
+
+| 순서 | 항목 | 내용 |
+| --- | --- | --- |
+| 1 | 결과 반영 | 설정만 고치면 되는 항목은 `config\matobserver.yaml` 수정 후 3·4번 재실행. 코드 수정이 필요하면 개발 측 수정 → `git pull`부터 다시 |
+| 2 | 가상 시험 역식별 | 참값 카드로 LS-DYNA를 1회 돌려 만든 곡선(메시 크기를 달리하고 잡음을 더함)을 시험 곡선으로 넣어 식별한다. 참값을 아는 상태에서 솔버 루프·정렬·추출 전체를 확인하는 단계(설계 검토 M9). 절차·도구는 G3 수집 결과를 본 뒤 정한다 |
+| 3 | 잡 실행 중 수동 중단 | 연속 실패 차단기가 들어가기 전(계약 1.7 예정)에는 요청 `budget.run_timeout_s`를 평가 1회 실측 시간의 2–3배로 짧게 주고, `GET /v1/calibrations/{job_id}`의 진행을 지켜본다. 평가가 연달아 시간 초과로 끝나면 `POST /v1/calibrations/{job_id}/cancel`로 끊는다([api.md §4.6·§4.12](contracts/api.md)) |
+| 4 | 기록 | 설정 변경으로 해결한 항목은 [decisions.md](decisions.md)에 1줄. 계약 변경이 필요하면 MINOR 개정 |
