@@ -15,6 +15,10 @@
      "mpp": true,                         # MPP 산출물: d3hsp + mes0000..mes{n-1}(messag 없음), binout0000
      "exit_code": 0}                      # normal 이어도 이 종료 코드로 끝낸다
     동작 "batch_fail": 사내 .bat 의 환경 초기화 실패 모사(로그 없음, "E r r o r: ..." 출력, exit 1).
+    (1.7) 동작 "license_wait": 라이선스 대기열 모사 — 대기 문구 `wait_message`(기본 WAIT_MESSAGE)를 `wait_logs`
+    (기본 ["stdout"]; "stdout"|"d3hsp"|"messag")에 쓰고, `acquired_message`가 있으면 그 뒤에 획득 문구를, `partial_output`이
+    참이면 binout 시간 단계 1건(t = 0)을 쓴 다음 시간 초과까지 머문다(S19). "license_wait_then_normal": 처음
+    `license_failures`회는 "license_wait", 그 뒤 정상.
 
 물리: 3점굽힘 보 이론 F = 48EI/L³·δ (σy가 있으면 F_y = 2σy·b·h²/(3L) 이후 기울기 10%), 대칭 배율로 나눈 힘을
 압자 접촉 master(z 음수)/slave(z 양수)에 쓴다. 1요소 덱(제목 "matobserver single element uniaxial")은 단축 J2 응답.
@@ -51,6 +55,11 @@ HEADER_MPP = ("     |  Version : mpp d R16.1.0    Date: 06/27/2025    |\n"
               "     |  Revision: R16.1-117-g4b5b2b2   Time: 10:00:00  |\n"
               "     |    Distributed Memory Parallel                  |\n"
               "     |  Precision  : Double precision (I8R8)           |\n")
+
+
+#: (1.7) 가짜 대기 문구 — 실제 LS-DYNA 문구가 아니다(G3-16 확인 전, 시험 전용)
+WAIT_MESSAGE = "fake-lsdyna: all license tokens in use, request queued"
+ACQUIRED_MESSAGE = "fake-lsdyna: license token granted"
 
 
 def behavior() -> dict:
@@ -360,6 +369,24 @@ def compression(d: Path, beh: dict, mode: str) -> None:
     write_logs(d, f"analysis {mode} compression\n", NORMAL)
 
 
+def license_wait(d: Path, beh: dict) -> None:
+    """(1.7) 라이선스 대기열 모사: 대기 문구(+ 선택: 획득 문구, binout 1단계)를 쓰고 시간 초과까지 머문다."""
+    where = list(beh.get("wait_logs") or ["stdout"])
+    lines = [str(beh.get("wait_message") or WAIT_MESSAGE)]
+    if beh.get("acquired_message"):
+        lines.append(ACQUIRED_MESSAGE if beh["acquired_message"] is True else str(beh["acquired_message"]))
+    text = "\n".join(lines) + "\n"
+    if "stdout" in where:
+        print(text, end="", flush=True)
+    for name in ("d3hsp", "messag"):
+        if name in where:
+            (d / name).write_text(HEADER + text)
+    if beh.get("partial_output"):  # 라이선스를 받고 첫 출력(t = 0)까지 간 계산
+        write_binout(binout_path(d), {"glstat": {"time": [0.0], "series": {"kinetic_energy": [0.0],
+                                                                            "internal_energy": [0.0]}}})
+    time.sleep(600)
+
+
 ARGS: dict = {}
 
 
@@ -401,6 +428,10 @@ def main() -> int:
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
         (d / "fake_child.pid").write_text(str(child.pid))
         time.sleep(600)
+        return 0
+    if action == "license_wait" or (action == "license_wait_then_normal"
+                                    and bump_counter(d, "license_wait") <= int(beh.get("license_failures", 1))):
+        license_wait(d, beh)
         return 0
     if action == "hang":
         (d / "d3hsp").write_text(HEADER + "running...\n")
