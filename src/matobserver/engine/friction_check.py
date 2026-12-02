@@ -8,6 +8,7 @@
     d_t = mean_r ‖F_sim(μ_hi) − F_sim(μ_lo)‖₂,Ω2,r / ‖F_exp‖₂,Ω2,r   (두 해석 모두 범위 안인 Ω2 격자점)
     d_b = mean_r |D(μ_hi) − D(μ_lo)| / max(|D_exp − D₀|, scalar_baseline_floor_rel·D₀)   (배럴링 응답이 있을 때)
     ν_t = mean_r σ̂_r / RMS(y_r),  σ̂_r = 1.4826·median(|Δy − median(Δy)|)/√2  (Ω2 범위 안 1단계 정규화 원본 점)
+          (1.7) 그 run의 백색성 비 R > alignment.noise_ratio_max(시험측 정렬 `noise_corrected`)면 σ̂_r ← σ̂_r/R (§5.4)
     τ_t = max(mu_sensitivity_tol_floor, mu_sensitivity_noise_factor·ν_t)
 판정: max(d_t, d_b) ≤ τ_t → μ 고정(요청 friction.initial, 없으면 testspec.compression.mu_initial) + `FRICTION_CHECK_FIXED`.
 생략: Ω2 = ∅ → μ 고정(no_plastic_region), 체크 해석 실패 → 식별 유지(run_failed), 예산 → 식별 유지(budget).
@@ -42,7 +43,9 @@ def _cfg(cfg: Any, key: str, default: Any) -> Any:
 
 
 def run_noise(at: AL.AlignedTest) -> float | None:
-    """run 하나의 ν_r = σ̂_r / RMS(y_r) (Ω2 범위 [x_e, X_u] 안 원본 점, 정렬 후 좌표)."""
+    """run 하나의 ν_r = σ̂_r / RMS(y_r) (Ω2 범위 [x_e, X_u] 안 원본 점, 정렬 후 좌표).
+    (1.7, testspec.md §8.4·§5.4) 시험측 정렬이 비백색(R > noise_ratio_max)으로 판정한 run이면 σ̂_r ← σ̂_r/R — 판정은
+    `prepare_test` 한 곳(`at.noise_corrected`), R ≤ 임계면 1.6과 비트 동일."""
     if not at.ok or at.n_plastic == 0:
         return None
     x, y = np.asarray(at.x), np.asarray(at.y)
@@ -52,6 +55,8 @@ def run_noise(at: AL.AlignedTest) -> float | None:
         return None
     dy = np.diff(yy)
     sig = 1.4826 * float(np.median(np.abs(dy - np.median(dy)))) / math.sqrt(2.0)
+    if at.noise_corrected and at.noise_ratio:
+        sig = sig / float(at.noise_ratio)
     rms = math.sqrt(float(np.mean(yy * yy)))
     return sig / rms if rms > 0 else None
 

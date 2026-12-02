@@ -7,8 +7,9 @@ G2-압축 기본 픽스처(`cmp_g2`, `compression/g2_compression.json`)는 폴�
 * 곡선 경로: ``uniform``(균일 5000점에 잡음 — 기존 G2 경로) · ``lttb``(원시 20000점에 잡음 → LTTB 5000점. MatNexus
   `/curve`가 주는 축약 곡선과 같은 종류) · ``raw``(원시 20000점 그대로 — `/source` 경로)
 
-조합을 만든다. `align_metrics`는 정렬 단계(normalize → origin_align, `toe_method = max_slope`, 기본 설정)의 k₀·x₀·σ̂·창 폭을,
-`run_ident`는 O-23과 같은 구성(μ 고정 0.1, h₀/D₀ = 1.0, `mat024_table`)의 전체 식별 결과를 돌려준다.
+조합을 만든다. `align_metrics`는 정렬 단계(시험측 `prepare_test`, `toe_method = max_slope`, 기본 설정 — 1.7 §5.2 직선성
+검사·탐색 영역 축소와 §5.4 R 보정 포함)의 k₀·x₀·σ̂·창 폭·경고를, `run_ident`는 O-23과 같은 구성(μ 고정 0.1, h₀/D₀ = 1.0,
+`mat024_table`)의 전체 식별 결과를 돌려준다.
 
 LTTB(Largest-Triangle-Three-Buckets, Steinarsson 2013)는 공개 알고리즘을 여기서 독립 구현한 것이다.
 """
@@ -93,23 +94,36 @@ def make_curve(material: str, strain_max: float, noise: float, seed: int, path: 
             "x_yield": yield_ratio(material) * h0, "h0": h0, "eps_p_end": ep_end, "material": material}
 
 
-def _cfg():
-    return load_config().with_overrides({"alignment.toe_method": "max_slope"})
+def _cfg(overrides: dict[str, Any] | None = None):
+    return load_config().with_overrides({"alignment.toe_method": "max_slope", **dict(overrides or {})})
 
 
-def align_metrics(material: str, strain_max: float, noise: float, seed: int, path: str = "uniform") -> dict[str, Any]:
-    """정렬 단계만: k₀ 오차(E·A₀/h₀ 대비), x₀/항복 변위, σ̂/σ(탐색 영역 [x_s, x_half]), 창 폭 w/항복 변위, 상한 걸림."""
+def align_metrics(material: str, strain_max: float, noise: float, seed: int, path: str = "uniform",
+                  overrides: dict[str, Any] | None = None) -> dict[str, Any]:
+    """정렬 단계만(시험측 `prepare_test`, 기본 설정 + `overrides`): k₀ 오차(E·A₀/h₀ 대비), x₀/항복 변위, σ̂/σ(처음 탐색 영역
+    [x_s, x_half] — `sigma_ratio`는 §5.4 R 보정 후, `sigma_ratio_raw`는 보정 전), 창 폭 w/항복 변위(`w_over_xy` = 최종 영역,
+    `w0_over_xy` = 처음 영역 — 직선성 검사가 없으면 쓰였을 폭), 상한 걸림(최종 영역), 이슈·경고 코드, 축소 횟수·ρ·R."""
     c = make_curve(material, strain_max, noise, seed, path)
-    cfg = _cfg()
+    cfg = _cfg(overrides)
+    at = AL.prepare_test(c["x"], c["F"], None, cfg)
     nm = AL.normalize(c["x"], c["F"], cfg, is_test=True)
     Fp = float(np.max(nm.y))
     ih = int(np.argmax(nm.y >= 0.5 * Fp))
-    w, w_n, capped = AL.max_slope_window(nm.x, nm.y, ih, Fp, cfg)
-    oa = AL.origin_align(nm.x, nm.y, cfg, quasi_static=True, strict=True, toe_method="max_slope")
-    k0 = oa.k0 if oa.k0 is not None else math.nan
-    return {"k0_err": k0 / c["k_ref"] - 1.0, "x0_over_xy": oa.x0 / c["x_yield"],
-            "sigma_ratio": (AL.noise_sigma(nm.y[: ih + 1]) / c["sigma"]) if c["sigma"] > 0 else math.nan,
-            "w_over_xy": w / c["x_yield"], "capped": bool(capped), "issues": [i.code for i in oa.issues]}
+    div = float(at.noise_ratio) if at.noise_corrected else None
+    w0, _, _ = AL.max_slope_window(nm.x, nm.y, ih, Fp, cfg, noise_div=div)
+    sig_raw = AL.noise_sigma(nm.y[: ih + 1])
+    sig = sig_raw / div if div else sig_raw
+    k0 = at.k0 if at.k0 is not None else math.nan
+    codes = [w.code for w in at.warnings]
+    xy = c["x_yield"]
+    return {"k0_err": k0 / c["k_ref"] - 1.0, "x0_over_xy": at.x0 / xy,
+            "sigma_ratio": (sig / c["sigma"]) if c["sigma"] > 0 else math.nan,
+            "sigma_ratio_raw": (sig_raw / c["sigma"]) if c["sigma"] > 0 else math.nan,
+            "w_over_xy": (at.x_toe_window_m or math.nan) / xy, "w0_over_xy": w0 / xy,
+            "capped": "ALIGN_TOE_WINDOW_CAPPED" in codes, "issues": [i.code for i in at.issues], "warnings": codes,
+            "reductions": at.toe_search_reductions, "rho": at.toe_fit_rho, "noise_ratio": at.noise_ratio,
+            "x_srch_over_xy": (at.x_toe_search_hi / xy) if at.x_toe_search_hi is not None else math.nan,
+            "x0": at.x0, "k0": k0, "w": at.x_toe_window_m, "x_fit_hi": at.x_toe_fit_hi}
 
 
 @G.with_root
