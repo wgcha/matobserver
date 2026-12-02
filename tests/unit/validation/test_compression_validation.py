@@ -109,7 +109,7 @@ def test_compression_cylinder_request_validates_and_snapshot_has_1_4_fields(cenv
     assert t["extensometer"] is None and t["region_weights"] is None and t["compliance"] is None
     rt = v.spec.tests[0]
     assert rt.test_type == "compression" and rt.geometry["kind"] == "cylinder" and rt.friction == {"mode": "identify"}
-    assert v.spec.schema_version == "1.6"
+    assert v.spec.schema_version == "1.7"
     assert v.runs["inline:cmp01"].specimen_meta["cross_section"] == "circle"
 
 

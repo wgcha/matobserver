@@ -352,6 +352,10 @@ EXTRA = [
 # ---------------------------------------------------------------- (1.4) 신규 코드 10종 + 더 이상 나오지 않는 코드 (B-23)
 #: 1.4 에서 발생하지 않게 된 코드(계약 호환 목록에만 남김): 모드 B 소성 변수 식별 해제
 NOT_PRODUCED_1_4 = frozenset({"MODE_B_PLASTIC_UNSUPPORTED"})
+#: (1.7 P0) 계약 1.7 §7.4 신규 코드 중 요청 시험이 아직 없는 것 — P0는 상수만 추가했다(core/errors.py). E 묶음이 B-36
+#: (`CURVE_TOO_MANY_POINTS`)·B-40(`SOURCE_*`) 시험을 CASES 에 넣으면서 여기서 뺀다(넣고도 남겨 두면 아래 시험이 실패한다).
+PENDING_1_7 = frozenset({"CURVE_TOO_MANY_POINTS", "SOURCE_NOT_AVAILABLE", "SOURCE_FORMAT_UNSUPPORTED",
+                         "SOURCE_FORMAT_MISMATCH", "SOURCE_TOO_LARGE"})
 
 def c_scalar_input_invalid(e):
     return cmp_post(e, inline_runs=[compression_inline_run(scalars={"barrel_diameter": 0.011})])  # 초기 지름 0.012 이하
@@ -491,7 +495,10 @@ def test_all_codes_from_api_md_are_covered():
     sec = text.split("### 7.4", 1)[1].split("\n## 8.", 1)[0]
     codes = set(re.findall(r"`([A-Z][A-Z0-9_]{3,})`", sec))
     codes -= {"VALIDATION_FAILED", "MAJOR", "MINOR"}
-    missing = sorted(codes - set(CASES) - set(CASES_1_4) - NOT_PRODUCED_1_4)
+    codes -= {"SOURCE_FETCH_FALLBACK"}  # (1.7) 경고 코드(result.md §4.10) — §7.4 본문이 `auto` 대체 설명에서 인용할 뿐 400 코드가 아님
+    assert PENDING_1_7 <= codes, "PENDING_1_7 은 api.md §7.4 코드여야 한다"
+    assert not (PENDING_1_7 & (set(CASES) | set(CASES_1_4))), "시험이 생긴 1.7 코드는 PENDING_1_7 에서 뺀다"
+    missing = sorted(codes - set(CASES) - set(CASES_1_4) - NOT_PRODUCED_1_4 - PENDING_1_7)
     assert not missing, f"api.md §7.4 의 코드 중 시험이 없는 것: {missing}"
     assert not ((set(CASES) | set(CASES_1_4)) - codes), f"표에 없는 코드: {sorted((set(CASES) | set(CASES_1_4)) - codes)}"
 
