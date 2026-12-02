@@ -1,0 +1,42 @@
+{
+ "id": "00000000-0000-4000-8000-000000000000",
+ "code": "TR-0201",
+ "status": "parsed",
+ "parse_error": null,
+ "test_type_key": "flexural",
+ "channels": [
+  "time",
+  "displacement",
+  "force"
+ ],
+ "conditions": {
+  "temperature": 296.15,
+  "test_speed": 8.333333e-05
+ },
+ "instrument": "UTM-01",
+ "specimen_id": "5a5a5a5a-0000-4000-8000-000000000001",
+ "material_id": "3c3c3c3c-0000-4000-8000-000000000001",
+ "material_name": "PC-ABS",
+ "curve_origin": "measured",
+ "curve_origin_label": "실측",
+ "source_filename": "spec01.tra",
+ "source_bytes": 0,
+ "source_sha256": null,
+ "source_replaced_at": null,
+ "parser_version": "zwick_tra:1",
+ "parse_profile_key": null,
+ "curves": [
+  {
+   "key": "raw",
+   "label": "원시",
+   "kind": "raw",
+   "row_count": 0,
+   "channels": [
+    "time",
+    "displacement",
+    "force"
+   ]
+  }
+ ],
+ "created_at": "2026-12-01T00:00:00Z"
+}
