@@ -35,8 +35,15 @@ def _spec(tmp: Path, *, solver=("surrogate_beam", {}), n_eval=30):
                        optimizer=("bo", {}), solver=solver, max_evaluations=n_eval, seed=20261108)
 
 
-def _svc(tmp: Path, sub: str):
-    return D.FakeServices(tmp / sub, D.make_registry(D.double_entries()), Config({}))
+def _svc(tmp: Path, sub: str, cfg=None):
+    return D.FakeServices(tmp / sub, D.make_registry(D.double_entries()), Config(dict(cfg or {})))
+
+
+# (1.7) 1.6 규칙 키(deploy.md §3.5 중 이 엔진 경로에 닿는 것 — 굽힘은 출력 간격이 같고 정렬 가드는 폴리머 곡선에서 발동 안 함)
+RULES_16 = {"engine.selection_objective": "j_plus_reg", "engine.stages.joint.min_iterations": 0,
+            "engine.stages.plastic.two_phase.enabled": False, "alignment.output_rule": "grid_min",
+            "engine.abort_consecutive_failures": 0}
+_CORE = ("reason", "evaluations", "best_eval_index", "accepted")
 
 
 def _strip(obj):
@@ -169,10 +176,11 @@ def test_optimizer_stop_on_last_budget_evaluation_keeps_budget_reason(tmp_path, 
     caplog.clear()
     spec = dataclasses.replace(_spec(tmp_path, n_eval=17), elastic_optimizer=("lsq", {}))
     with caplog.at_level(logging.INFO, logger=LOGGER):
-        res = run_calibration(spec, _svc(tmp_path, "tight"))
+        res = run_calibration(spec, _svc(tmp_path, "tight", RULES_16))
     term = res["metadata"]["termination"]
-    # main(07dede4, lsq 1.0.0)으로 같은 요청을 돌린 termination(wall_time_s 빼고 e_by_stage 까지 같음)
-    assert term["per_stage"] == {
+    # main(07dede4, lsq 1.0.0)으로 같은 요청을 돌린 termination(wall_time_s 빼고 e_by_stage 까지 같음) — (1.7) 1.6 규칙 키로
+    # 되돌리면 1.6 값 그대로(1.7 추가 필드는 _CORE 밖)
+    assert {st: {k: v[k] for k in _CORE if k in v} for st, v in term["per_stage"].items()} == {
         "elastic": {"reason": "budget", "evaluations": 6, "best_eval_index": 2},
         "plastic": {"reason": "budget", "evaluations": 7, "best_eval_index": 6},
         "joint": {"reason": "budget", "evaluations": 4, "best_eval_index": 13, "accepted": True}}
@@ -180,6 +188,22 @@ def test_optimizer_stop_on_last_budget_evaluation_keeps_budget_reason(tmp_path, 
     ends = _stage_ends(caplog)
     assert ends["elastic"] == ("budget", "converged")
     assert {st: r for st, (r, _) in ends.items()} == {st: v["reason"] for st, v in term["per_stage"].items()}
+    # (1.7) 겹침의 reason_detail = 최적화기 StopSignal.detail(로그 opt_stop 과 같은 판정), 엔진이 끝낸 단계는 reason
+    per = term["per_stage"]
+    assert per["elastic"]["reason_detail"] in ("small_steps", "radius_collapsed", "zero_gradient", "all_at_bounds",
+                                               "no_trial_point", "zero_objective", "no_variables")
+    for st in ("plastic", "joint"):
+        assert (per[st]["reason_detail"] == per[st]["reason"]) == (ends[st][1] == "none"), (st, per[st], ends)
+    # (1.7) 기본 설정: joint 예약 하한 max(ceil(0.2·17), 3·(d_j + 1) = 15) → plastic 시작 시 클램프(P_min = d_p + 1 = 4):
+    # 남은 11 − 15 = −4 < 4 → 예약 15 − 8 = 7(R_base 4 위), plastic 상한 4 (testspec.md §8.2)
+    res17 = run_calibration(spec, _svc(tmp_path, "tight17"))
+    t17 = res17["metadata"]["termination"]
+    assert (t17["per_stage"]["plastic"]["evaluations"], t17["per_stage"]["joint"]["reserved_evaluations"],
+            t17["per_stage"]["joint"]["evaluations"]) == (4, 7, 7)
+    assert t17["budget_recommended"] == 3 * ((1 + 1) + (3 + 1) + (4 + 1)) and t17["evaluations"] == 17
+    bw = [w for w in res17["metadata"]["warnings"] if w["code"] == E.BUDGET_BELOW_RECOMMENDED]
+    assert len(bw) == 1 and bw[0]["context"] == {"max_evaluations": 17, "recommended": 33, "d_elastic": 1,
+                                                 "d_plastic": 3, "d_joint": 4}
 
 
 class _StubOpt:

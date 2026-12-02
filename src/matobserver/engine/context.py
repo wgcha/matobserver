@@ -94,6 +94,18 @@ def warn(code: str, message: str, **kw: Any) -> dict[str, Any]:
     return out
 
 
+ROUTING_KEYS = ("test_key", "run_id", "slot", "param")
+
+
+def warning_context(code: str, ctx: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """(1.7, result.md §4.10) 결과 `Warning.context`: 1.7 경고 코드만 싣는다(1.6 이하 코드는 context 없음). 라우팅 키
+    (test_key·run_id·slot·param)는 최상위 필드라 뺀다. 부가 정보가 없으면 None(키 없음)."""
+    if code not in E.WARNING_CODES_1_7:
+        return None
+    out = {k: v for k, v in dict(ctx or {}).items() if k not in ROUTING_KEYS}
+    return out or None
+
+
 def neutral_from_any(ref: Any, default_density: float) -> tuple[NeutralMaterial | None, bool]:
     """NeutralMaterial 또는 card_blocks dict → NeutralMaterial. (값, density 기본값 사용 여부)."""
     if ref is None:
@@ -204,6 +216,7 @@ class CaseCtx:
     X_u: float = 0.0
     dx_min: float = math.inf
     X_final_max: float | None = None  # (1.4) 배럴링 응답 활성 run의 max x_final (testspec.md §13.9 X_d)
+    output_steps: int | None = None  # (1.7) 1차 해석 방식의 출력 스텝 수 mo_tend/dt_out 반올림 (result.md §4.1 cases[].output_steps)
 
 
 @dataclass
@@ -262,6 +275,7 @@ class Prepared:
     friction_checks: dict[str, dict[str, Any]] = field(default_factory=dict)  # (1.4) test_key → check 기록
     friction_check_evals: int = 0
     fixed_test_params: dict[str, float] = field(default_factory=dict)  # (1.4) 체크로 고정된 비재료 변수 θ 값
+    budget_recommended: int | None = None  # (1.7) 권장 최소 예산 N_rec (testspec.md §8.2, result.md §4.8)
 
 
 def _plugin_options(services: Any, plugin_type: str, name: str, inject: Mapping[str, Any]) -> dict[str, Any]:
@@ -456,8 +470,9 @@ def prepare_tests(spec: CalibrationSpec, services: Any, has_plastic: bool, warni
                 rc.aligned[resp.response_key] = at
                 for i in at.issues:
                     issues.append(replace(i, context={**dict(i.context), "test_key": t.test_key, "run_id": rc.run.run_id}))
-                for w in at.warnings:
-                    warnings.append(warn(w.code, w.message, test_key=t.test_key, run_id=rc.run.run_id))
+                for w in at.warnings:  # (1.7) 1.7 경고 코드는 Issue.context를 결과 Warning.context로 옮긴다(result.md §4.10)
+                    warnings.append(warn(w.code, w.message, test_key=t.test_key, run_id=rc.run.run_id,
+                                         context=warning_context(w.code, w.context)))
         # 컴플라이언스 정보 (result.md §4.6)
         src = datas[0].displacement_source if datas else "crosshead"
         cinfo: dict[str, Any] = {"test_key": t.test_key, "displacement_channel": xq, "applied": False,
@@ -707,7 +722,8 @@ def build_cases(tc: TestCtx, cfg: Any) -> None:
         for r in gr:
             r.case_id = cid
         xu = max((at.X_u for r in gr for at in r.aligned.values() if at.ok), default=0.0)
-        dx = min((at.grid_dx_min for r in gr for at in r.aligned.values() if at.ok), default=math.inf)
+        # (1.7) testspec.md §5.3: 케이스 출력 기준 간격 = min over run·응답 output_dx (`grid_min`이면 1.6 grid_dx_min 그대로)
+        dx = min((AL.output_dx(at, cfg) for r in gr for at in r.aligned.values() if at.ok), default=math.inf)
         xf = [r.x_final for r in gr for resp in tc.responses
               if resp.kind == "scalar" and getattr(resp, "evaluate_at", None) == "final_x"
               and resp.response_key not in r.scalar_excluded and resp.response_key in (r.data.scalars or {})
@@ -829,13 +845,15 @@ def _history_nodes(responses: Sequence[ResponseDef], mesh: MeshResult, jig: JigR
     return tuple(sorted(ids))
 
 
-def engine_params_for(tc: TestCtx, cc: CaseCtx, mode: str, cfg: Any, *, velocity: float | None = None) -> dict[str, float]:
+def engine_params_for(tc: TestCtx, cc: CaseCtx, mode: str, cfg: Any, *, velocity: float | None = None,
+                      info: dict[str, Any] | None = None) -> dict[str, float]:
+    """(1.7) `info`(선택): 7단계 출력 스텝 수(`steps_requested`·`steps_applied`·`capped`, alignment.output_intervals)."""
     assert cc.mesh is not None
     ep = dict(tc.spec.engine_params(engine_window(tc, cc), mode, cc.mesh))
     if velocity is not None:
         ep["mo_tend"] = ep["mo_dend"] / velocity
     axis = tc.responses[0].axis if tc.responses else "displacement"
-    ep.update(AL.output_intervals(cc.dx_min, ep["mo_dend"], ep["mo_tend"], cfg, axis=axis or "displacement"))
+    ep.update(AL.output_intervals(cc.dx_min, ep["mo_dend"], ep["mo_tend"], cfg, axis=axis or "displacement", info=info))
     return {k: float(v) for k, v in ep.items()}
 
 
@@ -877,14 +895,26 @@ def field_percentile_p(tc: TestCtx, cfg: Any) -> float | None:
     return None
 
 
-def build_sim_case(tc: TestCtx, cc: CaseCtx, slot_names: Sequence[str], cfg: Any) -> SimulationCase:
+def build_sim_case(tc: TestCtx, cc: CaseCtx, slot_names: Sequence[str], cfg: Any,
+                   warnings: list[dict[str, Any]] | None = None) -> SimulationCase:
+    """(1.7) 1차 해석 방식의 출력 스텝 수를 `cc.output_steps`에 두고, 스텝 수 상한(`alignment.output_max_steps`)에 걸리면
+    경고 `OUTPUT_INTERVAL_CAPPED`(test_key, context {steps_requested, steps_applied}, testspec.md §5.3)."""
     assert cc.mesh is not None
     an = (tc.manifest.get("solver") or {}).get("analysis") or {}
     primary = an.get("primary", "implicit")
     fallback = an.get("fallback", "none")
     modes = [primary] + ([fallback] if fallback not in (None, "none", primary) else [])
-    eng = {m: engine_params_for(tc, cc, m, cfg) for m in modes}
+    infos: dict[str, dict[str, Any]] = {m: {} for m in modes}
+    eng = {m: engine_params_for(tc, cc, m, cfg, info=infos[m]) for m in modes}
     p = eng[primary]
+    info = infos[primary]
+    cc.output_steps = info.get("steps_applied")
+    if info.get("capped") and warnings is not None:
+        w = warn(E.OUTPUT_INTERVAL_CAPPED, f"{cc.case_id}: 해석 출력 스텝 수 {info.get('steps_requested')} > "
+                 f"alignment.output_max_steps — 간격을 늘려 {info.get('steps_applied')}스텝(Ω2 보간 오차가 늘 수 있음)",
+                 test_key=tc.key)
+        w["context"] = {"steps_requested": info.get("steps_requested"), "steps_applied": info.get("steps_applied")}
+        warnings.append(w)
     kw: dict[str, Any] = {"dt_out_s": p["mo_dtout"], "dt_plot_s": p["mo_dtplt"], "dt_max_s": p["mo_dtmax"],
                           "history_nodes": _history_nodes(tc.responses, cc.mesh, cc.jig)}
     fp = field_percentile_p(tc, cfg)
@@ -955,5 +985,5 @@ def preprocess(spec: CalibrationSpec, services: Any, *, with_meshes: bool = True
         for tc in tests:
             for cc in tc.cases:
                 mesh_case(tc, cc, slots, services, warnings)
-                cc.sim_case = build_sim_case(tc, cc, names, cfg)
+                cc.sim_case = build_sim_case(tc, cc, names, cfg, warnings)
     return prep

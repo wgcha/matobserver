@@ -447,7 +447,7 @@ def test_o42d_polymer_lttb_k0():
 # ======================================================================================
 #: O-43 합성 곡선용(토우 맞춤 max_slope) 설정
 CMS = {"alignment.toe_method": "max_slope"}
-X_Y_SHORT = 1.2e-5  # Ω1 ≈ 1.5%: (x_e − X_l)/n_e 항이 Δx_Ω2/k보다 작다(n_e 12·14 모두)
+X_Y_SHORT = 1.2e-5  # Ω1 ≈ 1.5%: (x_e − X_l)/n_e 항이 Δx_Ω2/k보다 작다(n_e 20·24 모두)
 
 
 def _cms(**kw):
@@ -470,7 +470,7 @@ def test_o43_formula(x_y):
     assert at.ok and at.n_plastic > 0 and at.x_e > at.X_l
     k = 4.0
     dx2 = (at.X_u - at.x_e) / at.n_plastic
-    for ne in (12, 30, 200):
+    for ne in (20, 30, 200):  # 적용값 하한 4·toe_fit_min_points = 20 이상
         cfg = _cms(output_elastic_min_steps=ne)
         want = min(dx2 / k, (at.x_e - at.X_l) / ne)
         assert AL.output_dx(at, cfg) / k == pytest.approx(want, rel=1e-12)
@@ -478,20 +478,21 @@ def test_o43_formula(x_y):
         assert o["mo_dtout"] == pytest.approx(want / (0.002 / 4.0), rel=1e-12) and o["mo_dtmax"] == o["mo_dtout"]
     # 시간 기준축: dt_out = Δx_out(시간 격자) 그대로
     assert AL.output_intervals(AL.output_dx(at, _cms()), 1.0, 1.0, _cms(), axis="time")["mo_dtout"] == pytest.approx(
-        min(dx2 / k, (at.x_e - at.X_l) / 12), rel=1e-12)
+        min(dx2 / k, (at.x_e - at.X_l) / 20), rel=1e-12)
 
 
 def test_o43_elastic_min_steps_applied_value():
-    assert AL.elastic_min_steps(Config()) == 12
-    assert AL.elastic_min_steps(Config({"alignment.toe_fit_min_points": 6})) == 14
-    assert AL.elastic_min_steps(Config({"alignment.output_elastic_min_steps": 1})) == 12  # 2·5 + 2, 오류 없이 올려 씀
+    """(12-03 메인 결정) n_e 적용값 = max(설정값, 4·toe_fit_min_points), 기본 설정값 20(1.7 초안: 12, 2·toe_fit_min_points + 2)."""
+    assert AL.elastic_min_steps(Config()) == 20
+    assert AL.elastic_min_steps(Config({"alignment.toe_fit_min_points": 6})) == 24
+    assert AL.elastic_min_steps(Config({"alignment.output_elastic_min_steps": 1})) == 20  # 4·5, 오류 없이 올려 씀
     assert AL.elastic_min_steps(Config({"alignment.output_elastic_min_steps": 30})) == 30
     x, y = _bilinear(x_y=X_Y_SHORT)
     at = AL.prepare_test(x, y, None, _cms())
     L1 = at.x_e - at.X_l
-    assert 4.0 * L1 / 12 < (at.X_u - at.x_e) / at.n_plastic  # 이 곡선은 탄성 항이 지배
-    assert AL.output_dx(at, _cms(toe_fit_min_points=6)) == pytest.approx(4.0 * L1 / 14, rel=1e-12)
-    assert AL.output_dx(at, _cms()) == pytest.approx(4.0 * L1 / 12, rel=1e-12)
+    assert 4.0 * L1 / 20 < (at.X_u - at.x_e) / at.n_plastic  # 이 곡선은 탄성 항이 지배
+    assert AL.output_dx(at, _cms(toe_fit_min_points=6)) == pytest.approx(4.0 * L1 / 24, rel=1e-12)
+    assert AL.output_dx(at, _cms()) == pytest.approx(4.0 * L1 / 20, rel=1e-12)
     assert AL.output_dx(at, _cms(output_elastic_min_steps=1)) == AL.output_dx(at, _cms())
 
 
@@ -565,8 +566,8 @@ def test_o43_short_elastic_bending_like_curve_differs():
 
 def test_o43_compression_polymer_steps(tmp_path):
     """압축 폴리머 픽스처(O-23 구성 h₀/D₀ 1.0, 5000점, 잡음 0.5%, 시드 1–13, 엔진 전처리) 출력 스텝 수 중앙값(계산값
-    X_u·k/Δx_ref): 1.6 1,711 → 1.7 729(±1), n_e 8·12·30 같은 값(Ω2 간격 지배)."""
-    old, new = [], {8: [], 12: [], 30: []}
+    X_u·k/Δx_ref): 1.6 1,711 → 1.7 729(±1), n_e 8·20(기본)·30 같은 값(Ω2 간격 지배)."""
+    old, new = [], {8: [], 20: [], 30: []}
     for s in SEEDS13:
         root = tmp_path / f"c{s}"
         root.mkdir()
@@ -579,9 +580,9 @@ def test_o43_compression_polymer_steps(tmp_path):
         old.append(at.X_u * 4.0 / at.grid_dx_min)
         for ne in new:
             new[ne].append(at.X_u * 4.0 / AL.output_dx(at, Config({"alignment.output_elastic_min_steps": ne})))
-    print(f"\nO-43 압축 폴리머 스텝 수 중앙값 1.6 {np.median(old):.1f} → 1.7 {np.median(new[12]):.1f}")
-    assert abs(np.median(old) - 1711) <= 1 and abs(np.median(new[12]) - 729) <= 1
-    assert new[8] == new[12] == new[30]
+    print(f"\nO-43 압축 폴리머 스텝 수 중앙값 1.6 {np.median(old):.1f} → 1.7 {np.median(new[20]):.1f}")
+    assert abs(np.median(old) - 1711) <= 1 and abs(np.median(new[20]) - 729) <= 1
+    assert new[8] == new[20] == new[30]
 
 
 def test_o43_output_max_steps_cap():

@@ -11,6 +11,17 @@
 * 잔차 벡터를 `EvalOutcome.components["residual:NNNNNNN"]`로 최적화기에 넘긴다(lsq Gauss–Newton용, 다른 최적화기는 무시).
   explicit 폴백 여부는 최적화기에 넘기지 않는다(폴백 평가도 다른 평가와 같이 쓴다) — 평가·케이스 로그 줄에만 남는다.
 
+(1.7) 계약 testspec.md §8·§8.2·§8.7·§8.8:
+* 선택 목적 Φ = ‖r‖²(잔차 벡터 전체 = 데이터 + 정칙화): 단계 최적 선택·정체 판정·joint 채택(`engine.selection_objective`
+  = `residual_sq`, `j_plus_reg`면 1.2–1.6 규칙 — 최적 선택·정체는 J + J_reg, joint 채택은 J). 보고 J는 그대로.
+* joint 예약 R_j: `engine.stages.joint.max_evaluations` 명시값이면 그대로, null이면 max(ceil(0.2·N), n_it·(d_j + 1)).
+  plastic 시작 시 cap_p = 남은 평가 − 뒤 단계 수 − R_j < P_min이고 R_j > R_base이면 R_j를 R_base까지 줄여 plastic 몫을 먼저 채운다.
+  권장 예산 N_rec 미달·명시 예약 < 하한이면 경고 `BUDGET_BELOW_RECOMMENDED`(preflight와 결과 둘 다).
+* 모드 B plastic 2구간(소성 슬롯 ≥ `two_phase.min_plastic_slots`, MaterialModel `plastic_phase1_fixed` 선언, 예산 조건 (e)):
+  1구간 = 고정 집합 F를 초기값으로 둔 나머지 변수(상한 cap₁), 2구간 = 전부(남은 몫). 구간마다 새 최적화기 인스턴스.
+* 단계 기록: `reason_detail`(최적화기가 멈췄으면 `StopSignal.detail`, 아니면 엔진 사유 — 로그 `opt_stop`과 같은 판정),
+  `optimizer_stats`(`diagnostics()`, 없으면 {}), 실패·벌점·폴백 평가 수. 연속 실패 차단은 evaluate.py(`FailureStreak`).
+
 로그(`matobserver.engine`, 표준 logging — 워커의 `<logging.dir>/worker.log`로 간다): 잡 시작·종료, 단계 시작·종료(종료 사유·평가 수·
 최적 J), 평가별 요약(evaluate.py), `EngineFailure` 코드. 같은 내용을 잡 작업 폴더 `engine.log`에도 쓴다(`worker_error.log`와 같은 폴더).
 로그는 수치·흐름을 바꾸지 않는다(읽기 전용, 파일 열기 실패는 무시). 절대 경로는 `<path>`로 가린다.
@@ -34,7 +45,7 @@ from matobserver.core.types import CalibrationSpec, Issue, ParamSpace
 
 from . import identifiability as IDF
 from .context import Prepared, preprocess
-from .evaluate import CalibrationCancelled, EvalRecord, Evaluator, log, log_text
+from .evaluate import CalibrationCancelled, EvalRecord, Evaluator, fallback_used, log, log_text
 from . import friction_check as FC
 from .finalize import finalize
 
@@ -141,6 +152,14 @@ class StageResult:
     best_J_history: list[float] = field(default_factory=list)
     optimizer: tuple[str, str] = ("", "")  # (name, version)
     accepted: bool | None = None  # joint 단계만: 채택 여부 (testspec.md §8.2)
+    # (1.7) result.md §4.8 단계 세부 필드
+    reason_detail: str = ""  # 최적화기 정지면 StopSignal.detail, 아니면 reason
+    optimizer_stats: dict[str, Any] = field(default_factory=dict)  # Optimizer.diagnostics() (없으면 {})
+    penalized: int = 0  # 벌점 평가 수
+    fallback: int = 0  # explicit 폴백을 쓴 평가 수
+    opt_stopped: bool = False  # 최적화기 정지로 끝남(converged 또는 예산·정체와 겹친 정지) — OPTIMIZER_STOP_DEGRADED 조건
+    phases: list[dict[str, Any]] | None = None  # plastic 2구간일 때만
+    reserved_evaluations: int | None = None  # joint 단계만: 예약 평가 수(하한·클램프 적용값)
 
 
 def _budget(spec: CalibrationSpec, cfg: Any) -> tuple[int, float, float]:
@@ -165,11 +184,37 @@ def _subset(space: ParamSpace, stage: str) -> ParamSpace:
     return ParamSpace(kept, tuple(c for c in space.constraints if all(n in names for n in c.params)))
 
 
-def _better(a: EvalRecord, b: EvalRecord | None) -> bool:
-    """단계 최적: 유효 평가 우선, 그다음 최적화 목적(J + J_reg, 1.2)."""
+SELECTION_OBJECTIVES = ("residual_sq", "j_plus_reg")
+
+
+def selection_mode(cfg: Any) -> str:
+    """(1.7) `engine.selection_objective`: `residual_sq`(기본, Φ = ‖r‖²) | `j_plus_reg`(1.2–1.6 규칙)."""
+    from .context import cfg_get
+
+    v = str(cfg_get(cfg, "engine.selection_objective", "residual_sq") or "residual_sq")
+    if v not in SELECTION_OBJECTIVES:
+        raise EngineFailure(E.INTERNAL_ERROR, f"engine.selection_objective {v!r} not in {SELECTION_OBJECTIVES}")
+    return v
+
+
+def phi(rec: Any) -> float:
+    """(1.7) 선택 목적 Φ = ‖r‖² = 데이터 잔차² 합 + 정칙화 잔차² 합(최적화기에 넘긴 잔차 벡터 전체, testspec.md §8 표).
+    잔차가 없는 평가(최적화기 대역 등)는 최적화 목적 J + J_reg로 대신한다."""
+    r = getattr(rec, "residual", None)
+    if r is None or not np.size(r):
+        return float(rec.objective)
+    return float(np.dot(r, r)) + float(getattr(rec, "J_reg", 0.0))
+
+
+def selection_value(rec: Any, mode: str) -> float:
+    return phi(rec) if mode == "residual_sq" else float(rec.objective)
+
+
+def _better(a: EvalRecord, b: EvalRecord | None, mode: str = "j_plus_reg") -> bool:
+    """단계 최적: 유효 평가 우선, 그다음 선택 목적((1.7) Φ = ‖r‖², `j_plus_reg`면 1.2–1.6의 J + J_reg)."""
     if b is None:
         return True
-    return (not a.valid, a.objective) < (not b.valid, b.objective)
+    return (not a.valid, selection_value(a, mode)) < (not b.valid, selection_value(b, mode))
 
 
 def _opt_stop_detail(opt: Any) -> str:
@@ -184,18 +229,52 @@ def _opt_stop_detail(opt: Any) -> str:
 
 
 def _opt_stopped(opt: Any) -> bool:
-    """최적화기가 정지 신호를 내고 있는가(로그 전용 — 실패하면 False)."""
+    """최적화기가 정지 신호를 내고 있는가(로그·reason_detail 판정 — 실패하면 False)."""
     try:
         return bool(opt.suggest_stop().stop)
     except Exception:  # noqa: BLE001
         return False
 
 
+def _stop_signal_detail(opt: Any) -> str:
+    """(1.7) `StopSignal.detail`(1.6 플러그인·빈 값이면 "")."""
+    try:
+        return str(getattr(opt.suggest_stop(), "detail", "") or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _opt_diagnostics(opt: Any) -> dict[str, Any]:
+    """(1.7, plugins.md §4.1) `Optimizer.diagnostics()`(선택 메서드, 없거나 실패하면 {})."""
+    f = getattr(opt, "diagnostics", None)
+    if not callable(f):
+        return {}
+    try:
+        return dict(f() or {})
+    except Exception:  # noqa: BLE001
+        return {}
+
+
 def run_stage(stage: str, space: ParamSpace, opt_spec: tuple[str, Mapping[str, Any]], base_theta: dict[str, float],
               cap: int, ev: Evaluator, services: Any, spec: CalibrationSpec, t_start: float, wall: float,
               first_stage: bool, total_offset: int, total_budget: int, *, record_stage: str | None = None,
-              elastic_only: bool | None = None) -> StageResult:
+              elastic_only: bool | None = None, phase: int | None = None) -> StageResult:
+    """단계 1회(또는 plastic 2구간의 한 구간 — `phase` 1|2, history `stage_phase`). 최적화기 인스턴스는 호출마다 새로 만든다."""
+    prev_phase = getattr(ev, "stage_phase", None)
+    ev.stage_phase = phase
+    try:
+        return _run_stage(stage, space, opt_spec, base_theta, cap, ev, services, spec, t_start, wall, first_stage,
+                          total_offset, total_budget, record_stage=record_stage, elastic_only=elastic_only, phase=phase)
+    finally:
+        ev.stage_phase = prev_phase
+
+
+def _run_stage(stage: str, space: ParamSpace, opt_spec: tuple[str, Mapping[str, Any]], base_theta: dict[str, float],
+               cap: int, ev: Evaluator, services: Any, spec: CalibrationSpec, t_start: float, wall: float,
+               first_stage: bool, total_offset: int, total_budget: int, *, record_stage: str | None,
+               elastic_only: bool | None, phase: int | None) -> StageResult:
     cfg, reg = services.config, services.registry
+    sel = selection_mode(cfg)
     oname = reg.resolve_name("optimizer", opt_spec[0])
     oentry = reg.enabled_entry("optimizer", oname)
     opt = reg.create("optimizer", oname, dict(opt_spec[1] or {}))
@@ -211,13 +290,16 @@ def run_stage(stage: str, space: ParamSpace, opt_spec: tuple[str, Mapping[str, A
     n_check = max(1, min(3, cap))
     abort_cfg = bool(cfg.get("engine.abort_if_initial_all_failed"))
     best: EvalRecord | None = None
-    hist: list[float] = []
-    n = failed = 0
+    hist: list[float] = []  # 단계 최적의 J + J_reg(convergence 산출물, 1.6과 같은 값)
+    key_hist: list[float] = []  # (1.7) 정체 판정 = 단계 최적의 선택 목적(Φ 또는 1.6 J + J_reg)
+    n = failed = n_pen = n_fb = 0
     reason = "budget"
     first_failed = 0
     tag = ev.log_tag
-    log.info("%sstage %s start: optimizer=%s/%s params=[%s] cap=%d used=%d/%d elastic_only=%d window=%d", tag, hstage,
-             oname, oentry.version, ",".join(names), cap, total_offset, total_budget, int(bool(elastic_only)), window)
+    ptag = f" phase={phase}" if phase is not None else ""
+    log.info("%sstage %s start:%s optimizer=%s/%s params=[%s] cap=%d used=%d/%d elastic_only=%d window=%d", tag, hstage,
+             ptag, oname, oentry.version, ",".join(names), cap, total_offset, total_budget, int(bool(elastic_only)),
+             window)
     while True:
         # 판정 순서(계약 1.6·1.7): 예산 → 시간 → 최적화기 정지, 정체는 평가 직후. 최적화기 정지가 예산·정체와 같은 평가에서
         # 겹치면 per_stage.reason 은 엔진 사유(budget·stagnation) — 최적화기 사유는 로그 opt_stop 에만 남는다
@@ -234,11 +316,15 @@ def run_stage(stage: str, space: ParamSpace, opt_spec: tuple[str, Mapping[str, A
         th = opt.ask(1)[0]
         rec = ev.evaluate({**base_theta, **th}, hstage, elastic_only=elastic_only)
         n += 1
-        is_best = _better(rec, best)
+        is_best = _better(rec, best, sel)
         if is_best:
             best = rec
         ev.finish(rec, is_best=is_best)
         opt.tell([th], [rec.outcome()])
+        if getattr(rec, "penalized", False):
+            n_pen += 1
+        if fallback_used(rec):
+            n_fb += 1
         if rec.failed:
             failed += 1
             if n <= n_check:
@@ -248,20 +334,24 @@ def run_stage(stage: str, space: ParamSpace, opt_spec: tuple[str, Mapping[str, A
                       n_check)
             raise EngineFailure(E.ALL_INITIAL_RUNS_FAILED, f"first {n_check} evaluations all failed")
         hist.append(best.objective if best is not None else math.inf)
+        key_hist.append(selection_value(best, sel) if best is not None else math.inf)
         services.progress(hstage, stage_iter=n, iter=total_offset + n, max_evaluations=total_budget,
                           evaluations_failed=failed, best_J_stage=float(best.J) if best else None,
                           best_J=float(best.J) if best else None, elapsed_s=time.monotonic() - t_start)
         if n > window:
-            old = hist[-window - 1]
-            if math.isfinite(old) and old > 0 and (old - hist[-1]) / old < rel_tol:
+            old = key_hist[-window - 1]
+            if math.isfinite(old) and old > 0 and (old - key_hist[-1]) / old < rel_tol:
                 reason = "stagnation"
                 break
     # reason = 단계 종료 사유(결과 JSON per_stage.reason 과 같은 값, 계약 1.6 그대로). opt_stop = 최적화기 내부 종료 사유(로그
     # 전용, 계약 1.7 로그 키): 최적화기가 스스로 멈췄으면 그 사유(lsq: converged·max_iter·frozen — 예산·정체와 같은 평가에서
-    # 겹쳐 reason 이 budget·stagnation 이어도), 멈추지 않았는데 엔진이 단계를 끝냈으면 none
-    opt_stop = _opt_stop_detail(opt) if (reason == "converged" or _opt_stopped(opt)) else "none"
-    log.info("%sstage %s end: reason=%s opt_stop=%s evals=%d failed=%d best_eval=%s best_J=%s best_valid=%s "
-             "elapsed_s=%.1f", tag, hstage, reason, opt_stop, n, failed,
+    # 겹쳐 reason 이 budget·stagnation 이어도), 멈추지 않았는데 엔진이 단계를 끝냈으면 none. (1.7) reason_detail 도 같은 판정:
+    # 최적화기가 멈췄으면 StopSignal.detail(빈 값이면 reason), 아니면 reason
+    stopped = reason == "converged" or _opt_stopped(opt)
+    opt_stop = _opt_stop_detail(opt) if stopped else "none"
+    detail = (_stop_signal_detail(opt) or reason) if stopped else reason
+    log.info("%sstage %s end:%s reason=%s opt_stop=%s evals=%d failed=%d best_eval=%s best_J=%s best_valid=%s "
+             "elapsed_s=%.1f", tag, hstage, ptag, reason, opt_stop, n, failed,
              f"{best.eval_index:05d}" if best is not None else "-",
              f"{best.J:.6e}" if best is not None else "-", int(best.valid) if best is not None else "-",
              time.monotonic() - t_start)
@@ -269,7 +359,8 @@ def run_stage(stage: str, space: ParamSpace, opt_spec: tuple[str, Mapping[str, A
         log.error("%sstage %s abort: %s (all %d initial evaluations failed)", tag, hstage, E.ALL_INITIAL_RUNS_FAILED, n)
         raise EngineFailure(E.ALL_INITIAL_RUNS_FAILED, f"all {n} initial evaluations failed")
     return StageResult(stage=hstage, names=names, space=space, best=best, evaluations=n, failed=failed, reason=reason,
-                       best_J_history=hist, optimizer=(oname, oentry.version))
+                       best_J_history=hist, optimizer=(oname, oentry.version), reason_detail=detail,
+                       optimizer_stats=_opt_diagnostics(opt), penalized=n_pen, fallback=n_fb, opt_stopped=bool(stopped))
 
 
 def _diagnostics(prep: Prepared, ev: Evaluator, stage_results: list[StageResult], final_theta: dict[str, float],
@@ -374,12 +465,14 @@ def _run_calibration(spec: CalibrationSpec, services: Any, tag: str) -> Mapping[
     used = 0
     from .context import cfg_get
 
-    joint_on = bool(cfg_get(cfg, "engine.stages.joint.enabled")) and "plastic" in stages
-    joint_cap_cfg = cfg_get(cfg, "engine.stages.joint.max_evaluations")
-    joint_reserve = (int(joint_cap_cfg) if joint_cap_cfg else int(math.ceil(0.2 * n_budget))) if joint_on else 0
+    plan = budget_plan(prep, cfg, n_budget, stages)
+    prep.budget_recommended = plan.recommended
+    if plan.warning is not None:
+        prep.warnings.append(plan.warning)
+    joint_on = plan.joint_on
+    joint_reserve = plan.joint_reserve  # (1.7) 하한 적용값. plastic 시작 시 클램프로 줄 수 있다(testspec.md §8.2)
     # (1.4) friction_check 예약: 2·(체크 대상 시험 수), plastic 단계가 있을 때 (testspec.md §8.4)
-    fc_on = bool(cfg_get(cfg, "engine.stages.friction_check.enabled", True)) and "plastic" in stages
-    fc_targets = FC.check_targets(prep) if fc_on else []
+    fc_targets = plan.fc_targets
     fc_reserve = 2 * len(fc_targets)
     fc_done = not fc_targets
     space = prep.space
@@ -411,15 +504,30 @@ def _run_calibration(spec: CalibrationSpec, services: Any, tag: str) -> Mapping[
             results.append(StageResult(st, sub.names(), sub, None, 0, 0, "budget"))
             continue
         later = len(stages) - si - 1
+        two: tuple[tuple[str, ...], int] | None = None
         if st == "elastic" and later > 0:
             cap = max(1, min(remaining - later, int(math.ceil(0.3 * n_budget))))
+        elif st == "plastic":
+            # (1.7) 예약 클램프·2구간 조건 (testspec.md §8.2·§8.7)
+            F = phase1_fixed(prep, sub, cfg)
+            d_p = len(sub.params)
+            d_1 = (d_p - len(F)) if F else None
+            cap, joint_reserve, use_two = plastic_cap(remaining - later - fc_reserve, joint_reserve if joint_on else 0,
+                                                      plan.joint_base if joint_on else 0, d_p, d_1)
+            if use_two:
+                two = (F, int(d_1))  # type: ignore[arg-type]
+            if joint_reserve != plan.joint_reserve:
+                log.info("%sjoint reserve clamped: %d -> %d (plastic cap=%d)", tag, plan.joint_reserve, joint_reserve, cap)
         else:
-            reserve = joint_reserve if (st == "plastic" and joint_on) else 0
-            reserve += fc_reserve if st != "elastic" else 0
+            reserve = fc_reserve if st != "elastic" else 0
             cap = max(1, remaining - later - reserve)
         opt_spec = _stage_optimizer(spec, cfg, st)
         services.progress(st)
-        sr = run_stage(st, sub, opt_spec, theta, cap, ev, services, spec, t_start, wall, si == 0, used, n_budget)
+        if two is not None:
+            sr = _plastic_two_phase(sub, two[0], opt_spec, theta, cap, ev, services, spec, t_start, wall, si == 0, used,
+                                    n_budget)
+        else:
+            sr = run_stage(st, sub, opt_spec, theta, cap, ev, services, spec, t_start, wall, si == 0, used, n_budget)
         used += sr.evaluations
         results.append(sr)
         if sr.best is None or not sr.best.valid:
@@ -430,6 +538,7 @@ def _run_calibration(spec: CalibrationSpec, services: Any, tag: str) -> Mapping[
         if st == "plastic" and joint_on and n_budget - used > 0:
             jr = _joint_stage(prep, ev, services, spec, theta, sr, min(joint_reserve, n_budget - used), t_start, wall,
                               used, n_budget)
+            jr.reserved_evaluations = int(joint_reserve)
             used += jr.evaluations
             results.append(jr)
             if jr.accepted:
@@ -485,12 +594,186 @@ def _joint_stage(prep: Prepared, ev: Evaluator, services: Any, spec: Calibration
     services.progress("joint")
     jr = run_stage("joint", space, (oname, {}), theta, cap, ev, services, spec, t_start, wall, False, used, n_budget,
                    record_stage="joint", elastic_only=False)
-    jr.accepted = bool(jr.best is not None and jr.best.valid and plastic.best is not None
-                       and jr.best.J <= plastic.best.J)
-    log.info("%sstage joint result: accepted=%d J_joint=%s J_plastic=%s", ev.log_tag, int(jr.accepted),
-             f"{jr.best.J:.6e}" if jr.best is not None else "-",
-             f"{plastic.best.J:.6e}" if plastic.best is not None else "-")
+    # (1.7) 채택 비교 = 선택 목적: Φ_joint ≤ Φ_plastic (`j_plus_reg`면 1.2–1.6의 J_joint ≤ J_plastic)
+    sel = selection_mode(services.config)
+    if sel == "residual_sq":
+        ok = jr.best is not None and plastic.best is not None and phi(jr.best) <= phi(plastic.best)
+    else:
+        ok = jr.best is not None and plastic.best is not None and jr.best.J <= plastic.best.J
+    jr.accepted = bool(ok and jr.best is not None and jr.best.valid)
+    log.info("%sstage joint result: accepted=%d J_joint=%s J_plastic=%s Phi_joint=%s Phi_plastic=%s", ev.log_tag,
+             int(jr.accepted), f"{jr.best.J:.6e}" if jr.best is not None else "-",
+             f"{plastic.best.J:.6e}" if plastic.best is not None else "-",
+             f"{phi(jr.best):.6e}" if jr.best is not None else "-",
+             f"{phi(plastic.best):.6e}" if plastic.best is not None else "-")
     return jr
+
+
+def _plastic_two_phase(sub: ParamSpace, fixed: tuple[str, ...], opt_spec: tuple[str, Mapping[str, Any]],
+                       theta: dict[str, float], cap_p: int, ev: Evaluator, services: Any, spec: CalibrationSpec,
+                       t_start: float, wall: float, first_stage: bool, used: int, n_budget: int) -> StageResult:
+    """(1.7, testspec.md §8.7) 모드 B plastic 2구간. 1구간: 변수 = plastic 식별 변수 − F(F는 단계 초기값으로 고정), 상한
+    cap₁ = min(max(d₁ + 1, ⌊r·cap_p⌋), cap_p − (d_p + 1)). 2구간: 변수 전부, 초기점 = 1구간 최적(유효 평가가 없으면 단계
+    초기점), 상한 cap₂ = cap_p − 1구간 사용 수. 구간마다 새 최적화기 인스턴스. 단계 최적 = 두 구간 평가 전체에서 선택 목적으로
+    고른 점, 평가·실패 수는 합, 종료 사유·reason_detail·optimizer_stats = 2구간 것. history `stage = plastic` + `stage_phase`."""
+    from dataclasses import replace as _r
+
+    from .context import cfg_get
+
+    cfg = services.config
+    sel = selection_mode(cfg)
+    r = float(cfg_get(cfg, "engine.stages.plastic.two_phase.first_fraction", 0.4))
+    fs = set(fixed)
+    p1 = tuple(p for p in sub.params if p.name not in fs)
+    d_p, d_1 = len(sub.params), len(p1)
+    cap1 = phase1_cap(cap_p, d_1, d_p, r)
+    n1 = {p.name for p in p1}
+    sp1 = ParamSpace(p1, tuple(c for c in sub.constraints if all(n in n1 for n in c.params)))
+    s1 = run_stage("plastic", sp1, opt_spec, theta, cap1, ev, services, spec, t_start, wall, first_stage, used, n_budget,
+                   phase=1)
+    base2 = dict(theta)
+    if s1.best is not None and s1.best.valid:
+        base2.update({n: s1.best.theta[n] for n in s1.names})
+    cap2 = cap_p - s1.evaluations
+    s2: StageResult | None = None
+    if cap2 > 0:
+        sp2 = ParamSpace(tuple(_r(p, initial=min(max(float(base2[p.name]), p.lower), p.upper)) for p in sub.params),
+                         sub.constraints)
+        s2 = run_stage("plastic", sp2, opt_spec, base2, cap2, ev, services, spec, t_start, wall, False,
+                       used + s1.evaluations, n_budget, phase=2)
+    best = s1.best
+    if s2 is not None and s2.best is not None and _better(s2.best, best, sel):
+        best = s2.best
+    last = s2 if s2 is not None else s1
+    reason = s2.reason if s2 is not None else "budget"
+    detail = s2.reason_detail if s2 is not None else "budget"
+
+    def _ph(i: int, sr: StageResult, fp: list[str]) -> dict[str, Any]:
+        return {"index": i, "fixed_params": fp, "evaluations": sr.evaluations, "reason": sr.reason,
+                "reason_detail": sr.reason_detail or sr.reason,
+                "best_eval_index": (sr.best.eval_index if sr.best is not None else None)}
+
+    phases = [_ph(1, s1, sorted(fs))] + ([_ph(2, s2, [])] if s2 is not None else [])
+    parts = [s1] + ([s2] if s2 is not None else [])
+    return StageResult(stage="plastic", names=sub.names(), space=sub, best=best,
+                       evaluations=sum(x.evaluations for x in parts), failed=sum(x.failed for x in parts), reason=reason,
+                       best_J_history=[v for x in parts for v in x.best_J_history], optimizer=last.optimizer,
+                       reason_detail=detail, optimizer_stats=dict(last.optimizer_stats),
+                       penalized=sum(x.penalized for x in parts), fallback=sum(x.fallback for x in parts),
+                       opt_stopped=bool(s2.opt_stopped) if s2 is not None else False, phases=phases)
+
+
+# --------------------------------------------------------------------------------------
+# (1.7) 예산: joint 예약 하한·클램프, 2구간 조건, 권장 예산 (testspec.md §8.2·§8.7)
+# --------------------------------------------------------------------------------------
+@dataclass
+class BudgetPlan:
+    joint_on: bool
+    joint_reserve: int  # R_j (하한 적용, 클램프 전)
+    joint_base: int  # R_base (명시값 또는 ceil(0.2·N))
+    joint_explicit: int | None
+    n_it: int
+    d_elastic: int
+    d_plastic: int
+    d_joint: int
+    recommended: int  # N_rec
+    fc_targets: list[Any]
+    warning: dict[str, Any] | None = None
+
+
+def joint_reserve(n_budget: int, explicit: int | None, n_it: int, d_j: int) -> tuple[int, int]:
+    """(R_j, R_base). 명시값이면 그대로(하한 없음), null이면 max(ceil(0.2·N), n_it·(d_j + 1))."""
+    if explicit:
+        return int(explicit), int(explicit)
+    base = int(math.ceil(0.2 * n_budget))
+    return max(base, int(n_it) * (int(d_j) + 1)), base
+
+
+def plastic_cap(avail: int, r_j: int, r_base: int, d_p: int, d_1: int | None) -> tuple[int, int, bool]:
+    """plastic 단계 상한·joint 예약 클램프·2구간 조건 (e). `avail` = 남은 평가 − 뒤 단계 수(− friction_check 예약),
+    `d_1` = 1구간 변수 수(2구간 조건 (a)–(d)를 만족할 때만, 아니면 None). 반환 (cap_p, R_j(클램프 뒤), 2구간 사용).
+
+    cap_p = avail − R_j < P_min이고 R_j > R_base이면 R_j ← max(R_base, R_j − (P_min − cap_p)). P_min = d_p + 1, 2구간 후보면
+    (d₁ + 1) + (d_p + 1). 그래도 모자라면 1.6 규칙 cap_p = max(1, avail − R_j). 2구간 = 후보이고 cap_p ≥ (d₁ + 1) + (d_p + 1)."""
+    p_two = (d_1 + 1) + (d_p + 1) if d_1 is not None else None
+    p_min = p_two if p_two is not None else d_p + 1
+    cap = avail - r_j
+    if cap < p_min and r_j > r_base:
+        r_j = max(r_base, r_j - (p_min - cap))
+        cap = avail - r_j
+    cap = max(1, cap)
+    return cap, r_j, bool(p_two is not None and cap >= p_two)
+
+
+def phase1_cap(cap_p: int, d_1: int, d_p: int, r: float) -> int:
+    """cap₁ = min(max(d₁ + 1, ⌊r·cap_p⌋), cap_p − (d_p + 1))."""
+    return int(min(max(d_1 + 1, int(math.floor(r * cap_p))), cap_p - (d_p + 1)))
+
+
+def phase1_fixed(prep: Prepared, sub: ParamSpace, cfg: Any) -> tuple[str, ...]:
+    """2구간 고정 집합 F(조건 (a)–(d) 중 하나라도 아니면 ()). F = identify 슬롯마다 `plastic_phase1_fixed` 지역 이름을
+    `{slot}.{param}`으로 바꾼 것 중 plastic 단계 식별 변수인 것(fixed_value로 빠진 변수·비재료 변수는 해당 없음)."""
+    from .context import cfg_get
+
+    if not bool(cfg_get(cfg, "engine.stages.plastic.two_phase.enabled", True)):
+        return ()
+    names = set(sub.names())
+    k_p = sum(1 for sc in prep.slots if sc.identify and any(n.startswith(sc.name + ".") for n in names))
+    if k_p < int(cfg_get(cfg, "engine.stages.plastic.two_phase.min_plastic_slots", 2) or 2):
+        return ()
+    F: list[str] = []
+    for sc in prep.slots:
+        if not sc.identify:
+            continue
+        try:
+            decl = tuple(getattr(sc.model.capabilities(), "plastic_phase1_fixed", ()) or ())
+        except Exception:  # noqa: BLE001
+            decl = ()
+        F.extend(f"{sc.name}.{loc}" for loc in decl if f"{sc.name}.{loc}" in names)
+    if not F or len(F) >= len(names):
+        return ()
+    return tuple(F)
+
+
+def budget_plan(prep: Prepared, cfg: Any, n_budget: int, stages: list[str] | None = None) -> BudgetPlan:
+    """잡 시작 시 예산 계획: joint 예약(하한), 권장 예산 N_rec, `BUDGET_BELOW_RECOMMENDED` 경고(결과·preflight 공용).
+
+    d_e·d_p = elastic·plastic 단계 식별 변수 수(잡 시작 시, 비재료 포함), d_j = identify 슬롯 E 수 + d_p(μ 체크로 고정돼도
+    줄이지 않음). N_rec = n_it·[(d_e + 1) + (d_p + 1) + (d_j + 1)] + 2·(μ 체크 대상 시험 수) — 없는 단계의 항은 뺀다."""
+    from .context import cfg_get
+
+    stages = stages if stages is not None else stages_of(prep.space)
+    joint_on = bool(cfg_get(cfg, "engine.stages.joint.enabled")) and "plastic" in stages
+    fc_on = bool(cfg_get(cfg, "engine.stages.friction_check.enabled", True)) and "plastic" in stages
+    fc_targets = FC.check_targets(prep) if fc_on else []
+    n_it = int(cfg_get(cfg, "engine.stages.joint.min_iterations", 3) or 0)
+    d_e = len(_subset(prep.space, "elastic").params)
+    d_p = len(_subset(prep.space, "plastic").params)
+    n_E = sum(1 for p in prep.space.params if p.stage == "elastic" and not p.name.startswith("_test.")
+              and p.name.endswith(".E"))
+    d_j = (n_E + d_p) if joint_on else 0
+    exp_raw = cfg_get(cfg, "engine.stages.joint.max_evaluations")
+    explicit = int(exp_raw) if exp_raw else None
+    r_j, r_base = joint_reserve(n_budget, explicit, n_it, d_j) if joint_on else (0, 0)
+    rec = n_it * (((d_e + 1) if "elastic" in stages and d_e else 0) + ((d_p + 1) if "plastic" in stages and d_p else 0)
+                  + ((d_j + 1) if joint_on else 0)) + 2 * len(fc_targets)
+    cond1 = n_budget < rec
+    cond2 = joint_on and explicit is not None and explicit < n_it * (d_j + 1)
+    warning = None
+    if cond1 or cond2:
+        ctx: dict[str, Any] = {"max_evaluations": int(n_budget), "recommended": int(rec), "d_elastic": int(d_e),
+                               "d_plastic": int(d_p), "d_joint": int(d_j)}
+        msg = []
+        if cond1:
+            msg.append(f"budget.max_evaluations {n_budget} < 권장 최소 {rec}(단계마다 차분 {n_it}반복)")
+        if cond2:
+            ctx["joint_reserved"] = int(explicit)  # type: ignore[arg-type]
+            msg.append(f"engine.stages.joint.max_evaluations {explicit} < {n_it}·(d_j + 1) = {n_it * (d_j + 1)}"
+                       f"(joint가 {n_it}반복을 못 돎)")
+        warning = {"code": E.BUDGET_BELOW_RECOMMENDED, "message": "; ".join(msg) + " — 잡은 진행", "context": ctx}
+    return BudgetPlan(joint_on=joint_on, joint_reserve=int(r_j), joint_base=int(r_base), joint_explicit=explicit,
+                      n_it=n_it, d_elastic=d_e, d_plastic=d_p, d_joint=d_j, recommended=int(rec),
+                      fc_targets=list(fc_targets), warning=warning)
 
 
 def _stage_optimizer(spec: CalibrationSpec, cfg: Any, stage: str) -> tuple[str, Mapping[str, Any]]:
@@ -549,9 +832,16 @@ def preflight(spec_draft: CalibrationSpec, services: Any) -> list[Issue]:
     issues = list(prep.issues)
     for w in prep.warnings:
         ctx = {k: w[k] for k in ("test_key", "run_id", "slot") if k in w}
+        ctx.update(dict(w.get("context") or {}))  # (1.7) 1.7 경고 코드의 context(라우팅 키는 위)
         issues.append(Issue(code=w["code"], message=w["message"], severity="warning", context=ctx))
     if any(i.severity == "error" for i in issues):
         return issues
+    # (1.7) 권장 예산 경고(testspec.md §8.2 — 잡 생성 응답과 결과 양쪽)
+    n_budget = _budget(spec_draft, cfg)[0]
+    plan = budget_plan(prep, cfg, n_budget)
+    if plan.warning is not None:
+        issues.append(Issue(code=E.BUDGET_BELOW_RECOMMENDED, message=plan.warning["message"], severity="warning",
+                            context=dict(plan.warning["context"])))
     pc = _precheck(prep, cfg)
     mode = cfg.get("identifiability.precheck_mode")
     from .context import cfg_get

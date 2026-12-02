@@ -74,7 +74,7 @@ DEFAULTS: dict[str, Any] = {
     "alignment.noise_min_blocks": 32,
     "alignment.noise_ratio_max": 1.5,
     "alignment.output_rule": "region",
-    "alignment.output_elastic_min_steps": 12,
+    "alignment.output_elastic_min_steps": 20,  # (12-03 메인 결정) 1.7 초안 12
     "alignment.output_max_steps": None,
     "objective.scalar_floor": 1e-12,
     "objective.scalar_baseline_floor_rel": 0.01,
@@ -897,9 +897,11 @@ def align_pair(exp: CurveData, sim: CurveData, response: ResponseDef, cfg: Any, 
 # 7단계 출력 간격
 # --------------------------------------------------------------------------------------
 def elastic_min_steps(cfg: Any) -> int:
-    """(1.7) testspec.md §5.3 탄성 구간 출력 스텝 수 n_e **적용값** = max(`output_elastic_min_steps`, 2·`toe_fit_min_points` + 2)
-    (해석측 토우 맞춤이 원본 점 `toe_fit_min_points`개 이상을 요구하므로 하한 연동. 설정값이 작으면 올려 쓰고 오류 없음)."""
-    return max(int(cget(cfg, "alignment.output_elastic_min_steps")), 2 * int(cget(cfg, "alignment.toe_fit_min_points")) + 2)
+    """(1.7) testspec.md §5.3 탄성 구간 출력 스텝 수 n_e **적용값** = max(`output_elastic_min_steps`, 4·`toe_fit_min_points`)
+    (해석측 토우 맞춤이 원본 점 `toe_fit_min_points`개 이상을 요구하고, `elastic` 단계 해석측 `max_slope` 탐색은 x ≤ x_e로
+    한정돼 x_half ≈ x_e/2·창 중심 맞춤 구간이 Ω1의 절반 남짓이므로 4배 — 12-03 메인 결정, 1.7 초안은 2·toe_fit_min_points + 2.
+    설정값이 작으면 올려 쓰고 오류 없음)."""
+    return max(int(cget(cfg, "alignment.output_elastic_min_steps")), 4 * int(cget(cfg, "alignment.toe_fit_min_points")))
 
 
 def output_dx(test: AlignedTest, cfg: Any) -> float:

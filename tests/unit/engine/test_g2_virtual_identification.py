@@ -103,9 +103,13 @@ def test_record_v11_draft_tolerance(tmp_path):
 
 
 def test_elastic_bias_v10_tolerance(tmp_path):
-    """1.0 기본 elastic_dev_tol=0.05: 점진 항복 재료에서 탄성 단계 E 편향 −2%~−0.5% (1.0 값 기록)."""
+    """1.0 기본 elastic_dev_tol=0.05: 점진 항복 재료에서 탄성 단계 E 편향 −2%~−0.5% (1.0 값 기록).
+
+    (1.7) joint 예산 하한(testspec.md §8.2)을 끈다(`min_iterations` 0 = 1.6 예약 ceil(0.2·N)) — 켜면 N = 20에서 joint 예약이
+    4 → 10(클램프 뒤)으로 늘어 random joint가 E를 더 고쳐 이 기록(탄성 정렬 규칙의 편향)이 흐려진다."""
     res, _ = _single(tmp_path, "mat024_coeff", noise=0.0, optimizer=("random", {}), n_eval=20,
-                     cfg={"identifiability.post_fit": False, "alignment.elastic_dev_tol": 0.05})
+                     cfg={"identifiability.post_fit": False, "alignment.elastic_dev_tol": 0.05,
+                          "engine.stages.joint.min_iterations": 0})
     err = res["slots"][0]["card_blocks"]["elastic"]["youngs_modulus"] / E_TRUE - 1
     assert -0.02 <= err < -0.005
 

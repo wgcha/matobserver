@@ -253,3 +253,17 @@ def test_m12_flow_hints(make_plugin, plugin_name):
         assert hinted.flow_rms(init) <= 1e-3
     else:
         assert init == {p.name: p.initial for p in sp0.params}
+
+
+# ---- (1.7) M13 ----
+def test_m13_plastic_phase1_fixed(make_plugin, plugin_name):
+    """(1.7) 계약 M13(plugins.md §4.3): `plastic_phase1_fixed`의 이름은 모두 `param_space()`의 plastic 단계 지역 이름이고
+    plastic 변수 전부는 아니다(1구간에 풀 변수가 남음). 1.7 값: `mat024_coeff` swift = ("eps0",), 그 밖 ()."""
+    for opts in CONFIGS:
+        m = _model(make_plugin, opts) if opts else _model(make_plugin)
+        fixed = tuple(m.capabilities().plastic_phase1_fixed)
+        plastic = [p.name for p in m.param_space().params if p.stage == "plastic"]
+        assert set(fixed) <= set(plastic) and (not fixed or len(fixed) < len(plastic)), (opts, fixed, plastic)
+        law = getattr(m, "law", None)
+        want = ("eps0",) if (plugin_name == "mat024_coeff" and law == "swift") else ()
+        assert fixed == want, (plugin_name, opts, fixed)

@@ -87,6 +87,16 @@ class Mat024Coeff(_Mat024Common):
         if self.max_strain <= 0:
             raise ValueError("mat024_coeff: max_strain must be > 0")
 
+    def capabilities(self) -> MaterialCapabilities:
+        """(1.7, plugins.md §4.3·testspec.md §8.7) `plastic_phase1_fixed`: 모드 B plastic 2구간의 1구간에서 초기값으로 고정할
+        지역 변수 — Swift는 곡선 모양(형상) 변수 ε₀(O-28 측정). Voce·Swift–Voce는 측정이 없어 `()`(단일 구간)."""
+        base = super().capabilities()
+        if self.law != "swift":
+            return base
+        from dataclasses import replace
+
+        return replace(base, plastic_phase1_fixed=("eps0",))
+
     def initial_guess(self, hints):
         """(plugins.md §4.3, 1.6 명시) `max_strain_auto`(엔진이 요청·레지스트리에 max_strain이 없을 때 켬)이고 힌트에
         eps_p_max0가 있으면 max_strain = max(0.2(설정값), 1.2·(eps_p_max0 + sigma_y0/E0))로 **늘리기만** 한다(굽힘 G2는

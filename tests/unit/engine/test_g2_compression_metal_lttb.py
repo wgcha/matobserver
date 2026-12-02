@@ -213,7 +213,7 @@ def _ident_rows(material, strain, path):
 
 _IE = ("범위 밖, 경고 있음(1.7 O-41, E는 O-23 E 기준 준용 — 판정 기준 밖): 금속형·공칭 0.4 {p} — 탐색 영역 축소 1회"
        "(ALIGN_TOE_SEARCH_REDUCED)로 1.6의 E 오차 {e16}가 시드 1–3 중앙 {e}·최대 {m}로 줄었으나 이 파일 기준 |E| ≤1.5% 미달"
-       "(묶음 A 측정, 출력 간격·선택 목적 등 묶음 C 규칙 적용 전)")
+       "(1.7 기본 설정 — 묶음 C 규칙·출력 간격 n_e 20(12-03 메인 결정) 포함 — 측정)")
 IDENT_OK = [
     pytest.param("polymer", 0.4, "lttb", id="polymer-0.4-lttb"),
     pytest.param("polymer", 0.4, "raw", id="polymer-0.4-raw"),  # 사용자 결정의 지원 조합(폴리머 + /source)
@@ -225,9 +225,9 @@ IDENT_OK = [
 @pytest.mark.slow
 @pytest.mark.parametrize("material,strain,path", IDENT_OK + [
     pytest.param("metal", 0.4, "uniform", id="metal-0.4-uniform",
-                 marks=_xf(_IE.format(p="균일 5000점", e16="−49.0%", e="−0.01%", m="2.28%"))),
+                 marks=_xf(_IE.format(p="균일 5000점", e16="−49.0%", e="+0.26%", m="2.24%"))),
     pytest.param("metal", 0.4, "lttb", id="metal-0.4-lttb",
-                 marks=_xf(_IE.format(p="LTTB 2만→5천점", e16="−77.7%", e="+0.35%", m="2.26%"))),
+                 marks=_xf(_IE.format(p="LTTB 2만→5천점", e16="−77.7%", e="+0.53%", m="2.22%"))),
     # (1.7) 1.6 E 오차 중앙값 −16.4%(xfail) → 축소 1회로 중앙 −0.12%·최대 0.70%(시드 1–3, 묶음 A 측정)
     pytest.param("metal", 0.4, "raw", id="metal-0.4-raw"),
 ])
@@ -246,7 +246,8 @@ def test_ident_youngs_modulus_seeds_1_3(material, strain, path):
 @pytest.mark.parametrize("material,strain,path", IDENT_OK + [
     # (1.7) 1.6(xfail): J/J(참값) 3.0–4.3·5.8–6.2·1.7–2.0, 테이블 중앙/최대 2.9/3.2·12.0/12.7·3.1/5.2%(시드 1–3).
     # 축소 1회(+ lttb R 보정)로 J/J(참값) ≤1.035·≤1.005·≤1.035, 테이블 1.50/1.87·1.44/2.97·1.25/1.93%(묶음 A 측정,
-    # 묶음 C 규칙 적용 전 — G2 slow 재판정은 F)
+    # 묶음 C 규칙 적용 전). 묶음 C(1.7 기본, 출력 간격 n_e 20): J/J(참값) ≤1.037·≤1.002·≤1.033, 테이블 1.63/1.92·
+    # 1.44/2.85·1.48/1.88%. n_e 12(1.7 초안)에서는 uniform·lttb가 |E| −17 ~ −18%·J/J(참값) 3.3–4.9로 실패 → 12-03 메인 결정
     pytest.param("metal", 0.4, "uniform", id="metal-0.4-uniform"),
     pytest.param("metal", 0.4, "lttb", id="metal-0.4-lttb"),
     pytest.param("metal", 0.4, "raw", id="metal-0.4-raw"),
