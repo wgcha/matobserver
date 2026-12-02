@@ -1,7 +1,8 @@
 """엔진 → lsq: explicit 폴백 평가는 다른 평가와 똑같이 최적화기에 쓰인다(lsq 1.1.0 폴백 격리 제거, 사용자 결정 2026-12-02).
 
 엔진은 폴백 여부를 최적화기에 넘기지 않는다 — `components`는 1.0.0과 같이 `J_data`·`J_reg`·`residual:NNNNNNN`뿐. 폴백 사실은
-평가·케이스 로그 줄(`fallback=1`, `+fallback`)과 이력 `mode_used`에 남는다. 결과·이력 스키마는 그대로다."""
+평가·케이스 로그 줄(`fallback=1`, `+fallback`)과 이력 `mode_used`·(1.7) `run_detail.fallback_used`, 결과
+`per_stage.*.evaluations_fallback`에 남는다(계약 O-44 (b))."""
 
 from __future__ import annotations
 
@@ -71,9 +72,16 @@ def test_fallback_evaluations_feed_lsq_like_1_0_0(tmp_path, monkeypatch):
     assert r1["slots"][0]["card_blocks"] == r0["slots"][0]["card_blocks"]
     # 최적화기에 넘긴 components = J_data·J_reg·잔차(1.0.0과 같음). 폴백 키 없음
     assert seen and all(k == {"J_data", "J_reg"} for k in seen)
-    # 폴백 사실은 이력(mode_used)·결과 스키마 밖 키 없이·로그 줄에 남는다
+    # 폴백 사실은 이력(mode_used·(1.7) run_detail.fallback_used)·결과(evaluations_fallback)·로그 줄에 남는다(O-44 (b))
     jsonschema.validate(r1, RESULT_SCHEMA)
-    assert "fallback_used" not in json.dumps(s1.evals)
+    fb_idx = [i for i, m in enumerate(mode) if m == "explicit"]
+    assert [i for i, e in enumerate(s1.evals) if e["run_detail"]["t1/t1-c1"]["fallback_used"]] == fb_idx
+    per = r1["metadata"]["termination"]["per_stage"]
+    n_fb_stage = sum(1 for i in fb_idx if s1.evals[i]["stage"] in per)
+    assert sum(v["evaluations_fallback"] for v in per.values()) == n_fb_stage > 0
+    lsq_keys = {"iterations", "retries", "frozen_columns", "frozen_stalls", "scalar_fallbacks", "rejected_trials",
+                "final_radius", "degraded"}  # plugins.md §4.1 — explicit 폴백 키(fallback_used·center_*) 없음
+    assert all(set(v["optimizer_stats"]) == lsq_keys for v in per.values()), per
     log = (s1.workdir() / RUN.JOB_LOG_NAME).read_text(encoding="utf-8")
     fb_evals = {int(m) for m in re.findall(r"eval (\d{5}) stage=\S+ .* fallback=1 ", log)}
     assert fb_evals == {i for i, m in enumerate(mode) if m == "explicit"}

@@ -70,10 +70,30 @@ FRICTION = {"oneOf": [{"type": "null"}, {"type": "object", "required": ["mode", 
                                                         "check": FRICTION_CHECK}}]}
 TEST_WINDOW = {"type": "object", "required": ["axis", "x_min", "x_max", "x_elastic_end"],
                "properties": {"x_toe_fit_hi": _num_n, "x_toe_window_m": _num_n, "x_final": {"type": ["object", "null"]},
-                              "cut_by": {"enum": [None, "data_end", "failure", "user_window", "max_nominal_strain"]}}}
+                              "cut_by": {"enum": [None, "data_end", "failure", "user_window", "max_nominal_strain"]},
+                              # (1.7) result.md §4.1
+                              "x_toe_search_hi": _num_n, "toe_search_reductions": _int_n, "noise_ratio": _num_n}}
+TEST_RUN = {"type": "object", "required": ["run_id"],
+            "properties": {"curve_source": {"enum": [None, "original", "downsampled"]},  # (1.7)
+                           "curve_fetch": {"enum": [None, "source", "curve"]}}}
+TEST_CASE = {"type": "object", "required": ["case_id", "run_ids"], "properties": {"output_steps": _int_n}}  # (1.7)
 
 WARNING = {"type": "object", "required": ["code", "message"], "properties": {"code": {"type": "string"},
-                                                                             "message": {"type": "string"}}}
+                                                                             "message": {"type": "string"},
+                                                                             "context": {"type": "object"}}}
+
+# (1.7) result.md §4.8 단계 항목
+_PHASE = {"type": "object", "required": ["index", "fixed_params", "evaluations", "reason", "reason_detail",
+                                         "best_eval_index"],
+          "properties": {"index": {"enum": [1, 2]}, "fixed_params": {"type": "array", "items": {"type": "string"}},
+                         "evaluations": {"type": "integer"}, "reason": {"type": "string"},
+                         "reason_detail": {"type": "string"}, "best_eval_index": _int_n}}
+STAGE_ENTRY = {"type": "object",
+               "properties": {"reason": {"enum": ["budget", "stagnation", "converged", "wall_time"]},
+                              "reason_detail": {"type": "string"}, "optimizer_stats": {"type": "object"},
+                              "evaluations_failed": {"type": "integer"}, "evaluations_penalized": {"type": "integer"},
+                              "evaluations_fallback": {"type": "integer"}, "best_objective_sq": _num_n,
+                              "phases": {"type": "array", "items": _PHASE}, "reserved_evaluations": _int_n}}
 
 ARTIFACT = {"type": "object", "required": ["artifact_id", "kind", "media_type", "filename", "bytes", "sha256"],
             "properties": {"bytes": {"type": "integer"}, "kind": {"type": "string"}}}
@@ -89,6 +109,7 @@ METADATA = {
             "test_key", "test_type", "recipe_ref", "recipe_params", "geometry", "displacement_channel", "runs", "cases",
             "window", "identified_params", "weight"],
             "properties": {"window": TEST_WINDOW, "friction": FRICTION,
+                           "runs": {"type": "array", "items": TEST_RUN}, "cases": {"type": "array", "items": TEST_CASE},
                            "displacement_channel": {"enum": ["displacement", "deflection", "strain"]},
                            "scalars": {"type": "object"}, "sign_flipped": {"type": "object"},
                            "dimension_sources": {"type": "object"},
@@ -123,8 +144,10 @@ METADATA = {
         "termination": {"type": "object", "required": ["reason", "evaluations", "evaluations_failed", "wall_time_s",
                                                        "per_stage", "final_stage", "e_by_stage"],
                         "properties": {"reason": {"enum": ["budget", "stagnation", "converged", "wall_time"]},
-                                       "per_stage": {"type": "object", "properties": {"friction_check": {
-                                           "type": "object", "required": ["evaluations", "tests"]}}}}},
+                                       "budget_recommended": _int_n,  # (1.7)
+                                       "per_stage": {"type": "object", "properties": {
+                                           "friction_check": {"type": "object", "required": ["evaluations", "tests"]},
+                                           "elastic": STAGE_ENTRY, "plastic": STAGE_ENTRY, "joint": STAGE_ENTRY}}}},
         "roundtrip": {"type": "object", "required": ["enabled", "per_slot"],
                       "properties": {"per_slot": {"type": "array", "items": {"type": "object", "required": [
                           "slot", "passed", "max_rel_err", "tolerance", "artifact_id"]}}}},

@@ -2,6 +2,11 @@
 
 로그(`matobserver.engine`): 평가마다 INFO 1줄(평가 번호·단계·J·J_data·J_reg·상태·솔버 시간·케이스별 종료 상태·θ),
 정상 종료가 아닌 케이스마다 WARNING 1줄(오류 코드·종료 문구). 문구 안의 절대 경로는 `<path>`로 가린다. 로그는 읽기만 한다.
+
+(1.7) history 항목에 `stage_phase`(plastic 2구간이면 1|2, 그 밖 null)·`run_detail`(케이스별 `{elapsed_s, license_waits,
+fallback_used, termination_message}`, 문구는 경로 가림·240자 — api.md §4.11)을 싣는다. 연속 실패 차단(testspec.md §8.8):
+예산에 드는 단계(`elastic`·`friction_check`·`plastic`·`joint`)의 곡선 없는 평가가 연속 `engine.abort_consecutive_failures`회면
+`EngineFailure(CONSECUTIVE_RUNS_FAILED)`(곡선을 얻은 평가에서 0으로, 진단·최종 평가는 세지 않음, 0이면 끔).
 """
 
 from __future__ import annotations
@@ -102,6 +107,73 @@ def _fmt_theta(theta: Mapping[str, float]) -> str:
 
 class CalibrationCancelled(MatObserverError):
     """CancelToken 이 설정되어 식별을 중단함 (워커가 잡을 cancelled 로 바꾼다)."""
+
+
+#: (1.7) 연속 실패 차단이 세는 history 단계(예산에 드는 단계). diagnostics·roundtrip·explicit_check 는 세지 않는다
+STREAK_STAGES = frozenset({"elastic", "friction_check", "plastic", "joint"})
+
+
+def case_status_text(rec: "EvalRecord") -> str:
+    """마지막 평가의 케이스별 종료 상태(오류 message·로그용): `시험/케이스: state=… mode=… message=…`(문구는 경로 가림·240자)."""
+    parts = []
+    for cid, c in rec.cases.items():
+        st = c.status
+        msg = (st.termination_message if st is not None else None) or c.error
+        s = f"{c.test_key}/{cid}: state={c.state}"
+        if st is not None:
+            s += f" mode={st.mode_used}"
+        if msg:
+            s += f" message={log_text(msg)}"
+        parts.append(s)
+    return "; ".join(parts) or "-"
+
+
+class FailureStreak:
+    """(1.7, testspec.md §8.8) 곡선 없는 평가의 연속 수. `update`가 한도에 닿으면 `EngineFailure(CONSECUTIVE_RUNS_FAILED)`.
+
+    곡선 없는 평가 = 어느 케이스에서도 곡선을 얻지 못한 평가(`EvalRecord.failed`, 부분 곡선이 하나라도 있으면 아님).
+    `STREAK_STAGES` 단계만 세고 단계 경계를 넘어 통산한다. 곡선을 얻은 평가에서 0으로 돌아간다. `limit` 0 = 끔."""
+
+    def __init__(self, limit: int) -> None:
+        self.limit = max(0, int(limit))
+        self.count = 0
+
+    def update(self, rec: "EvalRecord", tag: str = "") -> None:
+        if rec.stage not in STREAK_STAGES:
+            return
+        self.count = self.count + 1 if rec.failed else 0
+        if self.limit and self.count >= self.limit:
+            detail = case_status_text(rec)
+            log.error("%sabort: %s (%d consecutive evaluations without curve, last eval %05d: %s)", tag,
+                      E.CONSECUTIVE_RUNS_FAILED, self.count, rec.eval_index, detail)
+            raise EngineFailure(E.CONSECUTIVE_RUNS_FAILED,
+                                f"곡선 없는 평가 {self.count}회 연속(engine.abort_consecutive_failures = {self.limit}) — "
+                                f"마지막 평가 {rec.eval_index:05d}({rec.stage}) 케이스별 종료 상태: {detail}")
+
+
+def run_detail(rec: "EvalRecord") -> dict[str, dict[str, Any]]:
+    """(1.7, api.md §4.11) history `run_detail`: `{test_key/case_id: {elapsed_s, license_waits, fallback_used,
+    termination_message}}`. 문구는 솔버 종료 문구(없으면 엔진이 잡은 준비·실행·추출 오류), 경로 가림·240자, 없으면 null."""
+    out: dict[str, dict[str, Any]] = {}
+    for cid, c in rec.cases.items():
+        st = c.status
+        msg = (st.termination_message if st is not None else None) or c.error
+        out[f"{c.test_key}/{cid}"] = {
+            "elapsed_s": float(st.elapsed_s) if st is not None else 0.0,
+            "license_waits": int(st.license_waits) if st is not None else 0,
+            "fallback_used": bool(st.fallback_used) if st is not None else False,
+            "termination_message": log_text(msg) if msg else None,
+        }
+    return out
+
+
+def fallback_used(rec: Any) -> bool:
+    """평가에 explicit 폴백을 쓴 케이스가 있는가(결과 `evaluations_fallback`·history `run_detail` 기록 전용)."""
+    for c in (getattr(rec, "cases", None) or {}).values():
+        st = getattr(c, "status", None)
+        if st is not None and bool(getattr(st, "fallback_used", False)):
+            return True
+    return False
 
 
 @dataclass
@@ -217,6 +289,12 @@ class Evaluator:
         self.solver_versions: list[str] = []
         self.history: list[dict[str, Any]] = []
         self.log_tag = ""  # 로그 줄 머리말(엔진이 "job=<id> "로 채운다)
+        self.stage_phase: int | None = None  # (1.7) plastic 2구간 실행 중이면 1|2 (history stage_phase)
+        try:
+            n_f = self.cfg.get("engine.abort_consecutive_failures")
+        except Exception:  # noqa: BLE001 — 키가 없는 설정(시험 대역)은 계약 기본값
+            n_f = 5
+        self.streak = FailureStreak(5 if n_f is None else int(n_f))
 
     # ---- 평가 ----
     def evaluate(self, theta: Mapping[str, float], stage: str, *, elastic_only: bool, record: bool = True,
@@ -520,9 +598,12 @@ class Evaluator:
                 "wall_time_s": float(rec.wall_time_s),
                 "is_best": bool(is_best),
                 "started_at": rec.started_at,
+                "stage_phase": self.stage_phase,  # (1.7) api.md §4.11
+                "run_detail": run_detail(rec),
             }
             self.history.append(item)
             self.services.record_eval(item)
+        self.streak.update(rec, self.log_tag)  # (1.7) 기록 뒤 판정 — 실패 평가도 history 에 남는다
 
     def _cleanup(self, prepared: PreparedRun, keep: str) -> None:
         try:
