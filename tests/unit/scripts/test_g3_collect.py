@@ -1618,3 +1618,166 @@ def test_long_lines_take_linear_time(shape):
     took, (_text, _n, left) = _timed_mask(LONG_LINE_SHAPES[shape](100_000), PERF_SENSITIVE)
     assert took < 3.0, took  # 이전: 낱말 연속 2만 자 21초·4만 자 71초, `1.` 2만 자 12.8초
     assert left == []
+
+
+# ================================================================ 6차 Verifier: UTF-16 입력, 튜닝 변수 값, 노드 ID 의 키 낱말, 설정 경고
+#: 권고 1: Windows PowerShell 5.1 의 `>`·`Out-File`은 UTF-16 LE(BOM 있음)로 저장한다. BOM 없는 UTF-16·UTF-32 도 알아본다
+ENCODED_TEXT = "r770의 메모리\r\nzbox8 ok — 3 passed in 1.23s\n"
+ENCODINGS = {
+    "utf-8": lambda t: t.encode("utf-8"), "utf-8-bom": lambda t: b"\xef\xbb\xbf" + t.encode("utf-8"),
+    "utf-16-le-bom": lambda t: b"\xff\xfe" + t.encode("utf-16-le"), "utf-16-be-bom": lambda t: b"\xfe\xff" + t.encode("utf-16-be"),
+    "utf-16-le": lambda t: t.encode("utf-16-le"), "utf-16-be": lambda t: t.encode("utf-16-be"),
+    "utf-32-le-bom": lambda t: b"\xff\xfe\x00\x00" + t.encode("utf-32-le"),
+    "utf-32-be-bom": lambda t: b"\x00\x00\xfe\xff" + t.encode("utf-32-be"),
+    "utf-32-le": lambda t: t.encode("utf-32-le"), "utf-32-be": lambda t: t.encode("utf-32-be"),
+    "cp949": lambda t: t.replace("—", "-").encode("cp949"),
+}
+
+
+@pytest.mark.parametrize("enc", sorted(ENCODINGS))
+def test_read_text_recognizes_boms_and_bomless_wide_encodings(tmp_path, enc):
+    p = tmp_path / "out.txt"
+    p.write_bytes(ENCODINGS[enc](ENCODED_TEXT))
+    want = ENCODED_TEXT.replace("\r\n", "\n")
+    assert g.read_text(p, strict=True) == (want.replace("—", "-") if enc == "cp949" else want)
+
+
+def test_read_text_rejects_undecodable_bytes_only_in_strict_mode(tmp_path):
+    p = tmp_path / "bad.txt"
+    p.write_bytes(b"r770 \x80\xff\xfe\x81 ok\n")  # UTF-8 도 cp949 도 아니다
+    with pytest.raises(UnicodeError):
+        g.read_text(p, strict=True)
+    assert g.read_text(p).startswith("r770 \ufffd")  # LS-DYNA 로그(엄격하지 않음)는 대체 문자로 읽는다
+    odd = tmp_path / "odd.txt"
+    odd.write_bytes(b"\xff\xfe" + "r770".encode("utf-16-le") + b"\x00")  # BOM 은 UTF-16 인데 바이트 수가 홀수
+    with pytest.raises(UnicodeError):
+        g.read_text(odd, strict=True)
+
+
+def _env_cfg_file(tmp_path, batch_env, name="env.yaml") -> Path:
+    cfg = tmp_path / name
+    env = "".join(f"      {k}: '{v}'\n" for k, v in batch_env.items())
+    cfg.write_text("solver:\n  lsdyna:\n    script: 'C:/x/run_mpp.bat'\n    batch_env:\n" + env, encoding="utf-8")
+    return cfg
+
+
+@pytest.mark.parametrize("enc", ["utf-16-le-bom", "utf-16-le", "utf-16-be-bom", "utf-8-bom", "cp949"])
+def test_cli_mask_file_utf16_input_masks_batch_env_names(tmp_path, capsys, monkeypatch, enc):
+    """재현: batch_env `MACHINES: 'zbox8 r770'`, `r770의 메모리`를 UTF-16 LE(BOM 있음·없음)로 저장한 --mask-file 입력 —
+    이전에는 한글이 깨지며 ASCII 가 이름에 붙어(`r770X…`) 이름이 남았다."""
+    _clear_host_env(monkeypatch)
+    cfg = _env_cfg_file(tmp_path, {"MACHINES": "zbox8 r770"})
+    root = tmp_path / "g3"
+    src = tmp_path / "raw.txt"
+    src.write_bytes(ENCODINGS[enc]("r770의 메모리\r\nzbox8 대기\r\n"))
+    rc = g.main(["--config", str(cfg), "--mask-file", str(src), "--out", str(root / "m.txt")], out_root=root)
+    assert rc == 0, capsys.readouterr().out
+    assert (root / "m.txt").read_text(encoding="utf-8") == "<redacted>의 메모리\n<redacted> 대기\n"
+
+
+def test_cli_mask_file_rejects_undecodable_input_with_exit_2(tmp_path, capsys):
+    root = tmp_path / "g3"
+    root.mkdir()
+    dst = root / "m.txt"
+    dst.write_text("old masked copy", encoding="utf-8")
+    src = tmp_path / "raw.txt"
+    src.write_bytes(b"r770 \x80\xff\xfe\x81 ok\n")
+    rc = g.main(["--mask-file", str(src), "--out", str(dst), "--overwrite"], out_root=root)
+    out = capsys.readouterr().out
+    assert rc == 2 and not dst.exists()  # 이전 결과도 남기지 않는다
+    assert "not text in UTF-8, UTF-16, UTF-32 or cp949" in out and "UTF-8" in out and str(tmp_path) not in out
+
+
+#: 권고 2: OpenMP·MPI·MKL 튜닝 변수의 키워드·숫자 값은 이름이 아니다(이름에 HOST·NODE 가 든 변수와 목록 밖 낱말은 그대로)
+TUNING_ENV = {"OMP_PROC_BIND": "close", "OMP_PLACES": "cores", "KMP_AFFINITY": "granularity=fine,compact,1,0",
+              "I_MPI_PIN_DOMAIN": "core", "I_MPI_PIN_ORDER": "scatter", "MKL_CBWR": "AVX2", "KMP_HW_SUBSET": "1s,4c,2t",
+              "I_MPI_HYDRA_BOOTSTRAP": "service", "OMP_WAIT_POLICY": "passive", "KMP_CPUINFO_MASK": "0xff",
+              "I_MPI_FABRICS": "shm:ofi", "OMP_SCHEDULE": "dynamic,4", "MKL_THREADING_LAYER": "sequential",
+              "I_MPI_HYDRA_HOST_FILE": "core zbox9", "OMP_DISPLAY_ENV": "zetanode7", "MACHINES": "spread r790"}
+TUNING_KEPT = ("zbox9", "zetanode7", "r790", "spread")  # HOST 변수의 값, 목록 밖 낱말, 튜닝 변수가 아닌 변수의 값
+TUNING_DROPPED = ("close", "cores", "fine", "compact", "scatter", "avx2", "1s", "4c", "2t", "service", "passive", "0xff",
+                  "shm", "ofi", "dynamic", "sequential", "granularity")
+
+
+def test_collect_sensitive_skips_tuning_keywords_and_numbers():
+    sens = g.collect_sensitive({}, {"solver.lsdyna.batch_env": TUNING_ENV}, probe_machine=False)
+    vals = {v.lower() for _l, v in sens}
+    assert set(TUNING_KEPT) <= vals and not vals & set(TUNING_DROPPED), sorted(vals)
+    assert "core" in vals  # `I_MPI_HYDRA_HOST_FILE`(이름에 HOST)의 값은 튜닝 변수로 보지 않는다
+    sens = g.collect_sensitive({"MACHINES": "x"}, {"solver.lsdyna.batch_env": {"I_MPI_PIN_DOMAIN": "core"}}, probe_machine=False)
+    assert sens == []
+    # 이 PC 환경변수도 같이: `I_MPI_PIN_DOMAIN`(이름에 DOMAIN)의 `core`는 넣지 않는다
+    assert g.collect_sensitive({"I_MPI_PIN_DOMAIN": "core", "I_MPI_AUTH_KEY": "zetakey9"}, probe_machine=False) \
+        == [("redacted", "zetakey9")]
+    # 튜닝 키워드는 이 도구의 어휘가 아니다 — 다른 변수의 같은 이름(`hydra` 클러스터)은 그대로 넣는다
+    assert "hydra" not in g._own_words() and "hydra" not in g._closed_tokens()
+    assert ("redacted", "hydra") in g.collect_sensitive({"CCP_SCHEDULER": "hydra"}, probe_machine=False)
+
+
+def test_cli_mask_file_tuning_values_do_not_mask_common_words(tmp_path, capsys, monkeypatch):
+    _clear_host_env(monkeypatch)
+    cfg = _env_cfg_file(tmp_path, TUNING_ENV)
+    keep = ["closed file, compact scatter service passive dynamic sequential fine 1s 4c 0xff",
+            "tests/unit/core/test_config.py::test_load_defaults PASSED [ 10%]", "3 passed in 1.23s"]
+    hide = ["copy from zbox9 to zetanode7, r790 failed"]
+    root = tmp_path / "g3"
+    src = tmp_path / "raw.txt"
+    src.write_text("\n".join(keep + hide) + "\n", encoding="utf-8")
+    rc = g.main(["--config", str(cfg), "--mask-file", str(src), "--out", str(root / "m.txt")], out_root=root)
+    assert rc == 0, capsys.readouterr().out
+    assert (root / "m.txt").read_text(encoding="utf-8").split("\n")[:-1] == keep + [
+        "copy from <redacted> to <redacted>, <redacted> failed"]
+
+
+#: 권고 3: 파일명·시험 이름에 auth·token·secret·license·customer 가 든 pytest 노드 ID 는 키 이름·라이선스 줄 규칙에 걸리지 않는다
+NODE_KEY_LINES = [
+    "tests/api/test_b3_auth.py::test_token_never_echoed PASSED [ 10%]",
+    "PASSED tests/unit/cli/test_token.py::test_token_file_roundtrip",
+    "tests/contract/test_solver_contract.py::test_s7_license_retry_then_license_timeout PASSED",
+    "FAILED tests/unit/ops/test_b18_file_secret.py::test_secret_from_file - assert 1",
+    "[gw0] [ 50%] PASSED tests/api/test_b3_auth.py::test_no_token_is_401_auth_required[GET-/v1/calibrations]",
+    "tests/api/test_b3_auth.py::test_health_needs_no_token",
+]
+NODE_KEY_MASKED = NODE_KEY_LINES[:4] + [
+    "[gw0] [ 50%] PASSED tests/api/test_b3_auth.py::test_no_token_is_401_auth_required[<path>]", NODE_KEY_LINES[5]]
+
+
+def test_pytest_node_ids_with_key_words_in_names_are_kept():
+    m = g.Masker([(g.DERIVED, "licsrv01")])
+    text, n, left = g.mask_text_checked("\n".join(NODE_KEY_LINES), m)
+    assert text.split("\n") == NODE_KEY_MASKED and n == 0 and left == []
+    assert g.find_leaks(NODE_KEY_LINES, m.sensitive) == [] and g.find_leaks(["<path>.py::test_customer_name x"], []) == []
+    # 노드 ID 밖(뒤에 이어진 값, 매개변수, 메시지)은 그대로 가린다
+    odd = ["tests/api/test_b3_auth.py::test_x token=abc123", "tests/api/test_b3_auth.py::test_auth=secret9",
+           "FAILED tests/contract/test_solver_contract.py::test_s7_license_retry_then_license_timeout - license server "
+           "licsrv01 down", "auth_token=tests/api/test_b3_auth.py::test_x", "tests/api/test_b3_auth.py::test_x[token=abc12]"]
+    text, n, left = g.mask_text_checked("\n".join(odd), m)
+    for bad in ("abc123", "secret9", "licsrv01", "abc12"):
+        assert bad not in text, (bad, text)
+    assert text.split("\n")[0] == "tests/api/test_b3_auth.py::test_x token=<redacted>" and left == []
+    assert {k for _i, k in g.find_leaks(odd, m.sensitive)} >= {"secret_value", "known_value"}
+
+
+def test_cli_mask_file_node_ids_with_key_words(tmp_path, capsys):
+    rc, text = _mask_file_cli(tmp_path, NODE_KEY_LINES)
+    assert rc == 0, capsys.readouterr().out
+    assert text.split("\n")[:-1] == NODE_KEY_MASKED
+
+
+#: 권고 4: --mask-file 이 설정을 읽지 못하면 배치 설정 값이 민감 값에서 빠졌다고 화면에 한 줄 알린다(값·경로 없이)
+def test_cli_mask_file_warns_when_the_config_cannot_be_read(tmp_path, capsys):
+    root = tmp_path / "g3"
+    src = tmp_path / "raw.txt"
+    src.write_text("3 passed\n", encoding="utf-8")
+    bad = tmp_path / "secretproj_cfg.yaml"
+    bad.write_text("solver: [unclosed\n", encoding="utf-8")
+    for cfg in (tmp_path / "missing_zeta.yaml", bad):
+        assert g.main(["--config", str(cfg), "--mask-file", str(src), "--out", str(root / "m.txt"), "--overwrite"],
+                      out_root=root) == 0
+        out = capsys.readouterr().out
+        warn = [ln for ln in out.split("\n") if ln.startswith("WARNING:")]
+        assert len(warn) == 1 and "batch settings" in warn[0] and "NOT masked" in warn[0], out
+        assert str(tmp_path) not in out and "zeta" not in out and "secretproj" not in out
+    assert g.main(["--config", str(_env_cfg_file(tmp_path, {"MACHINES": "r790"})), "--mask-file", str(src), "--out",
+                   str(root / "m.txt"), "--overwrite"], out_root=root) == 0
+    assert "WARNING" not in capsys.readouterr().out

@@ -313,9 +313,15 @@ def pkg_version(v: Any) -> str | None:
     return str(v) if _DOTNUM.fullmatch(str(v)) else "other"
 
 
+#: 문자열 상수이지만 이 도구의 어휘가 아닌 목록(`_source_strings`에서 뺀다): 튜닝 변수 값에서만 빼는 키워드 — 어휘가 되면
+#: 같은 이름의 서버(`hydra`)가 다른 변수에서도 민감 값에서 빠진다
+_NOT_VOCAB = frozenset({"TUNING_KEYWORDS"})
+
+
 @functools.lru_cache(maxsize=1)
 def _source_strings() -> tuple[str, ...]:
-    """이 파일의 문자열 상수(독스트링 제외 — 독스트링에는 설명용 예시 이름이 든다)와 `f(key=...)`로 쓴 키 이름."""
+    """이 파일의 문자열 상수(독스트링 제외 — 독스트링에는 설명용 예시 이름이 든다, `_NOT_VOCAB` 목록 제외)와 `f(key=...)`로
+    쓴 키 이름."""
     try:
         tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
     except Exception:  # noqa: BLE001
@@ -326,6 +332,8 @@ def _source_strings() -> tuple[str, ...]:
         if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and body \
                 and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant):
             docs.add(id(body[0].value))
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in _NOT_VOCAB for t in node.targets):
+            docs.update(id(n) for n in ast.walk(node.value))
     out: list[str] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docs:
@@ -554,12 +562,44 @@ KNOWN_EXECUTABLES = KNOWN_LAUNCHERS | frozenset("""mpirun.exe smpd smpd.exe srun
 #: 배치 인자 토큰 가운데 숫자로 보는 꼴: 숫자·구분자뿐(`4`, `-4`, `x2`), 단위 붙은 숫자(`900m`, `2000mb`), 점 버전(`R16.1.0`,
 #: `3.12`), LS-DYNA 주 버전(`R16` — R0–R19). 그 밖의 버전 꼴 이름(`r750`, `r75`, `v241`, `zbox8`)은 넣는다
 _ARG_NUMBER = re.compile(r"[xX]?[\d.\-]+|\d+(?:\.\d+)?[kKmMgGtT]?[bBwW]?|[vVrR]?\d+(?:[._]\d+)+|[rR]1?\d")
+#: OpenMP·MPI·MKL 튜닝 변수(접두사). 값은 고정 키워드·숫자라 이름이 아니다 — 이름의 마디(`_`로 나눈 것)가 LIC 로 시작하거나
+#: 서버·호스트·노드 낱말을 담은 변수(`I_MPI_HYDRA_HOST_FILE`, `OMPI_MCA_orte_default_hostfile`)는 튜닝 변수로 보지 않는다
+#: (`_ENV_HOST_NAME`의 부분 문자열 `lic`이 걸리는 `OMP_WAIT_POLICY`는 튜닝 변수)
+_TUNING_ENV = re.compile(r"(?i)(?:OMP|GOMP|KMP|I_MPI|MKL|MSMPI|MPICH|OMPI_MCA|MV2|OPENBLAS)_")
+_TUNING_HOST_PART = re.compile(r"(?i)(?:^|_)(?:lic|[a-z0-9]*(?:server|host|node|scheduler|cluster))")
+#: 튜닝 변수 값의 영어 키워드(고정 목록, 소문자). 이것과 숫자 꼴(`_TUNING_NUMBER`)은 민감 조각으로 넣지 않는다 — `close`가
+#: `closed`를, `core`가 `tests/unit/core`를 가리지 않게. 목록 밖 낱말은 그대로 넣는다(이름일 수 있다)
+TUNING_KEYWORDS = frozenset("""
+    true false yes no on off enable enabled disable disabled none default auto all
+    primary master close spread threads cores sockets numa_domains ll_caches active passive
+    static dynamic guided monotonic nonmonotonic mandatory verbose noverbose warnings nowarnings respect norespect
+    granularity fine thread core tile die module socket node numa duplicates noduplicates compact scatter balanced
+    explicit logical physical proclist reset noreset infinite serial turnaround throughput hyper
+    cache cache1 cache2 cache3 omp platform range bunch shift map grain allcores allsocks
+    shm ofi tcp dapl tmi ofa mlx verbs psm2 psm3 efa ssh rsh pdsh pbsdsh slurm lsf sge pbs fork service jmi
+    intel gnu tbb pgi sequential lp64 ilp64 compatible strict sse2 ssse3 sse4_1 sse4_2 avx avx2 avx512 avx512_e1
+    hydra
+    """.split())
+#: 튜닝 변수 값의 숫자 꼴: 16진 마스크(`0xff`), 숫자+단위 한 글자(`KMP_HW_SUBSET: 1s,4c,2t`)
+_TUNING_NUMBER = re.compile(r"0[xX][0-9A-Fa-f]+|\d+[A-Za-z]?")
 
 
 def _common_word(s: str) -> bool:
     """흔한 경로·환경 이름, 로그 어휘, 이 도구의 낱말 — 민감 조각으로 보지 않는다(보고서 어휘와 겹쳐 오탐을 만든다)."""
     low = s.lower()
     return low in _COMMON_PARTS or low in VOCAB or low in _own_words() or low in _closed_tokens()
+
+
+def _tuning_var(name: str) -> bool:
+    """OpenMP·MPI·MKL 튜닝 변수인가(`OMP_PROC_BIND`, `KMP_AFFINITY`, `I_MPI_PIN_DOMAIN` …, 서버·노드 마디가 든 이름 제외)."""
+    return bool(_TUNING_ENV.match(name)) and not _TUNING_HOST_PART.search(name)
+
+
+def _drop_tuning_words(name: str, tokens: Iterable[str]) -> list[str]:
+    """튜닝 변수(`_tuning_var`)면 값 조각 가운데 고정 키워드(`TUNING_KEYWORDS`)·숫자 꼴(`_TUNING_NUMBER`)을 뺀다."""
+    if not _tuning_var(name):
+        return list(tokens)
+    return [t for t in tokens if t.lower() not in TUNING_KEYWORDS and not _TUNING_NUMBER.fullmatch(t)]
 
 
 def _dotted_labels(value: str, short: bool = False) -> list[str]:
@@ -765,13 +805,13 @@ def collect_sensitive(env: Mapping[str, str] | None = None, cfg: Any = None, ext
     for key, v in e.items():
         if not v:
             continue
-        if _ENV_SENSITIVE_NAME.search(key):
-            found += [(DERIVED, p) for p in _pieces(v)]
+        if _ENV_SENSITIVE_NAME.search(key):  # 튜닝 변수(`I_MPI_PIN_DOMAIN: core`)의 키워드·숫자 꼴은 빼고
+            found += [(DERIVED, p) for p in _drop_tuning_words(key, _pieces(v))]
         if _ENV_HOST_NAME.search(key):
             found += [(_token_label(p), p) for p in _host_tokens(v)]
         if _ENV_WHOLE_VALUE_NAME.search(key):
             whole = _whole_value(v)
-            if whole:
+            if whole and _drop_tuning_words(key, [whole]):
                 found.append((DERIVED, whole))
     if cfg is not None:
         vals: list[str] = []
@@ -789,16 +829,18 @@ def collect_sensitive(env: Mapping[str, str] | None = None, cfg: Any = None, ext
             except Exception:  # noqa: BLE001
                 v = None
             args += [str(a) for a in (v or [])]
+        named: list[tuple[str, str]] = [("", a) for a in args]
         try:
             for k, a in dict(cfg.get("solver.lsdyna.batch_env") or {}).items():
-                args.append(str(a))
+                named.append((str(k), str(a)))
                 if _ENV_HOST_NAME.search(str(k)):  # 배치 환경의 라이선스 서버·노드 변수도 환경변수와 같이
                     found += [(_token_label(p), p) for p in _host_tokens(str(a))]
         except Exception:  # noqa: BLE001
             pass
-        # 배치 명령 인자·배치 환경 값(이름 무관): 이름 조각은 버전 꼴이어도(`_arg_tokens`), 경로 꼴이면 경로 조각도(`_pieces`)
-        for a in args:
-            found += [(_token_label(p), p) for p in _arg_tokens(a)]
+        # 배치 명령 인자·배치 환경 값(이름 무관): 이름 조각은 버전 꼴이어도(`_arg_tokens`), 경로 꼴이면 경로 조각도(`_pieces`).
+        # OpenMP·MPI 튜닝 변수(`OMP_PROC_BIND: close`)의 키워드·숫자 꼴은 뺀다(`_drop_tuning_words`)
+        for k, a in named:
+            found += [(_token_label(p), p) for p in _drop_tuning_words(k, _arg_tokens(a))]
             if "\\" in a or "/" in a:
                 vals.append(a)
         for v in vals:
@@ -927,19 +969,34 @@ def _many_label_host(labels: Sequence[str]) -> bool:
 _HAS_LETTER = re.compile(r"[A-Za-z]")
 _HAS_DIGIT = re.compile(r"\d")
 #: pytest 노드 ID(`tests/a.py::TestX::test_y[param]`)의 `::이름`·`[매개변수]` 부분 — 시험 이름이라 긴 토큰으로 보지 않는다
-_PYTEST_NODE = re.compile(r"(?<=\.py)(?:::[A-Za-z_]\w*)+(?:\[[^\s\[\]]*\])?")
+_PYTEST_NAMES = r"(?:::[A-Za-z_]\w*)+"
+_PYTEST_PARAMS = r"(?:\[[^\s\[\]]*\])?"
+_PYTEST_NODE = re.compile(r"(?<=\.py)" + _PYTEST_NAMES + _PYTEST_PARAMS)
 _PYTEST_NODE_SPLIT = re.compile(r"(%s)" % _PYTEST_NODE.pattern)
+#: 노드 ID 의 파일 경로와 시험 이름(`tests/api/test_b3_auth.py::test_token_x` — `_PYTEST_NODE` 앞에 `/` 경로(가려진 뒤의
+#: `<path>` 포함)가 붙은 꼴, 공백·줄 처음에서 시작). 매개변수 `[…]`는 넣지 않는다. 뒤가 공백·줄 끝이고 `:`·`=`가 이어지지 않을
+#: 때만. 이 구간은 키 이름 규칙(`_SECRET_KV` — 파일명의 auth·token)과 라이선스·호스트 정보 줄 규칙(파일명·시험 이름의
+#: license·hostname·customer)을 적용하지 않는다(Masker 와 잔류 검사 모두)
+_PYTEST_NODE_ID = re.compile(r"(?<!\S)(?:<path>|[\w./-]*\w)\.py%s(?=%s(?:\s|$))(?!%s\s*[:=])"
+                             % (_PYTEST_NAMES, _PYTEST_PARAMS, _PYTEST_PARAMS))
+_PYTEST_NODE_ID_SPLIT = re.compile(r"(%s)" % _PYTEST_NODE_ID.pattern)
 
 
 def _is_mixed_token(s: str) -> bool:
     return bool(_HAS_LETTER.search(s) and _HAS_DIGIT.search(s))
 
 
-def _outside_pytest_ids(fn: Callable[[str], str], s: str) -> str:
-    """pytest 노드 ID 의 시험 이름·매개변수 부분(`_PYTEST_NODE`) 밖에만 `fn`을 적용한다(긴 토큰 꼴 시험 이름을 남긴다)."""
+def _outside_pytest_ids(fn: Callable[[str], str], s: str, split: re.Pattern[str] = _PYTEST_NODE_SPLIT) -> str:
+    """pytest 노드 ID 의 시험 이름·매개변수 부분(`_PYTEST_NODE`) 밖에만 `fn`을 적용한다(긴 토큰 꼴 시험 이름을 남긴다).
+    `split=_PYTEST_NODE_ID_SPLIT`: 노드 ID 의 파일 경로·시험 이름 밖에만(키 이름 규칙)."""
     if ".py::" not in s:
         return fn(s)
-    return "".join(p if i % 2 else fn(p) for i, p in enumerate(_PYTEST_NODE_SPLIT.split(s)))
+    return "".join(p if i % 2 else fn(p) for i, p in enumerate(split.split(s)))
+
+
+def _blank_node_ids(s: str) -> str:
+    """노드 ID 의 파일 경로·시험 이름(`_PYTEST_NODE_ID`)을 같은 길이의 공백으로 — 줄 규칙의 판정용(위치는 그대로)."""
+    return _PYTEST_NODE_ID.sub(lambda m: " " * len(m.group(0)), s) if ".py::" in s else s
 
 
 #: 이 도구의 고정 어휘 가운데 하이픈 낱말. 짧은 이름(2자 도메인 마디 `LS`·`MS`, 3–4자 `dyna`·`mpi`)이 이 낱말의 일부일 때는
@@ -1139,8 +1196,9 @@ class Masker:
         low = _prefold(s)
         if "bearer" in low or "basic" in low:
             s = _BEARER.sub(lambda m: f"{m.group(1)}{m.group(2)}<redacted>", s)
-        if ("=" in s or ":" in s) and any(w in low for w in _SECRET_KV_WORDS):
-            s = _SECRET_KV.sub(lambda m: f"{m.group(1)}{m.group(2)}<redacted>", s)
+        if ("=" in s or ":" in s) and any(w in low for w in _SECRET_KV_WORDS):  # 노드 ID(파일명 `test_b3_auth.py`) 밖에서만
+            s = _outside_pytest_ids(lambda p: _SECRET_KV.sub(lambda m: f"{m.group(1)}{m.group(2)}<redacted>", p), s,
+                                    _PYTEST_NODE_ID_SPLIT)
         if "/" in s or "\\" in s:
             s = self._mask_paths(s)
         if "@" in s:
@@ -1169,13 +1227,14 @@ class Masker:
         carry = 0
         for line in s.split("\n"):
             masked = self._line(line)
-            key = _SENSITIVE_KEY.search(line)
+            bare = _blank_node_ids(line)  # 줄 규칙은 pytest 노드 ID(파일명·시험 이름의 license·hostname) 밖에서만 본다
+            key = _SENSITIVE_KEY.search(bare)
             if key:  # 키까지만 남기고(어휘 허용 목록) 값은 가린다. 값이 다음 줄로 넘어갈 수 있으니 다음 줄도 거른다
                 tail = line[key.end():]
                 box = " |" if tail.rstrip().endswith("|") else ""
                 masked = sanitize_line(self._line(line[:key.end()])) + (f" <redacted>{box}" if tail.strip(" |:=") else tail)
                 carry = 1
-            elif carry or _LICENSE_LINE.search(line):
+            elif carry or _LICENSE_LINE.search(bare):
                 masked = sanitize_line(masked)
                 carry = 0
             out.append(masked)
@@ -1342,7 +1401,8 @@ def _has_long_token(s: str) -> bool:
 def _leaks_in(s: str, sensitive: Sequence[tuple[str, str]], strict: bool) -> list[str]:
     kinds: list[str] = []
     s = normalize_text(s)
-    low = s.casefold()
+    keyed = s if strict else _blank_node_ids(s)  # 키 낱말 검사는 pytest 노드 ID(파일명·시험 이름) 밖에서만(Masker 와 같게)
+    low = keyed.casefold()
     if strict:
         if known_value_labels(s, sensitive):
             kinds.append("known_value")
@@ -1387,7 +1447,7 @@ def _leaks_in(s: str, sensitive: Sequence[tuple[str, str]], strict: bool) -> lis
     for phrase in _KEY_PHRASES:  # 라이선스·호스트 정보 줄: 키 뒤의 값은 어휘 허용 목록에 맞아야 한다
         j = low.find(phrase)
         if j != -1:
-            tail = s[j + len(phrase):]
+            tail = keyed[j + len(phrase):]
             if sanitize_line(tail) != tail:
                 kinds.append("sensitive_key_value")
                 break
@@ -1415,7 +1475,7 @@ def find_leaks(strings: Iterable[str], sensitive: Sequence[tuple[str, str]], str
         plain = s.replace(LINE_REDACTED, "<redacted>")  # 통째로 가린 줄은 자리표시 하나로 본다
         if carry and not strict and sanitize_line(plain) != plain:
             kinds.append("sensitive_key_value")  # 키 다음 줄로 넘어간 값
-        low = s.casefold()
+        low = (s if strict else _blank_node_ids(s)).casefold()
         carry = any(ph in low for ph in _KEY_PHRASES)
         for kind in dict.fromkeys(kinds):
             out.append((i, kind))
@@ -1441,13 +1501,50 @@ def utc_now() -> str:
     return _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def read_text(p: Path) -> str:
+#: BOM → 인코딩(UTF-32 BOM 이 UTF-16 LE BOM 으로 시작하므로 먼저 본다)
+_BOMS = ((b"\xff\xfe\x00\x00", "utf-32-le"), (b"\x00\x00\xfe\xff", "utf-32-be"), (b"\xef\xbb\xbf", "utf-8"),
+         (b"\xff\xfe", "utf-16-le"), (b"\xfe\xff", "utf-16-be"))
+
+
+def _nul_share(b: bytes) -> float:
+    return b.count(0) / len(b) if b else 0.0
+
+
+def _bomless_wide(raw: bytes) -> str | None:
+    """BOM 없는 UTF-32·UTF-16 판정(널 바이트 비율): ASCII 글자는 UTF-16 LE 에서 홀수 자리, BE 에서 짝수 자리가 0 이다
+    (Windows PowerShell 5.1 의 `>`·`Out-File`). 널 바이트가 한쪽 자리에 몰려 있지 않으면 None(UTF-8·cp949 로 읽는다)."""
+    if b"\x00" not in raw or len(raw) < 2:
+        return None
+    if len(raw) % 4 == 0:
+        lanes = [_nul_share(raw[i::4]) for i in range(4)]
+        if lanes[3] == 1.0 and lanes[2] >= 0.9 and lanes[0] < 0.5:  # 셋째·넷째 바이트가 0(BMP 글자)
+            return "utf-32-le"
+        if lanes[0] == 1.0 and lanes[1] >= 0.9 and lanes[3] < 0.5:
+            return "utf-32-be"
+    even, odd = _nul_share(raw[0::2]), _nul_share(raw[1::2])
+    if odd >= 0.1 and odd >= 4 * even:
+        return "utf-16-le"
+    if even >= 0.1 and even >= 4 * odd:
+        return "utf-16-be"
+    return None
+
+
+def read_text(p: Path, strict: bool = False) -> str:
+    """텍스트 파일 읽기(줄바꿈은 `\\n`으로): BOM(UTF-8, UTF-16 LE/BE, UTF-32 LE/BE)과 BOM 없는 UTF-16·UTF-32(널 바이트
+    비율)를 알아보고, 아니면 UTF-8, cp949 순서로 엄격하게 읽는다. 어느 것도 맞지 않으면 `strict`(`--mask-file` 입력)는
+    `UnicodeError`(대체 문자로 읽으면 한글이 깨지면서 붙은 ASCII 이름이 남고 잔류 검사도 못 잡는다), 아니면(LS-DYNA 로그)
+    UTF-8 대체 문자로 읽는다."""
     raw = p.read_bytes()
-    for enc in ("utf-8", "cp949"):
+    enc = next(((e, len(bom)) for bom, e in _BOMS if raw.startswith(bom)), None)
+    wide = None if enc else _bomless_wide(raw)
+    candidates = [enc] if enc else [(wide, 0)] if wide else [("utf-8", 0), ("cp949", 0)]
+    for codec, skip in candidates:
         try:
-            return raw.decode(enc).replace("\r\n", "\n").replace("\r", "\n")
+            return raw[skip:].decode(codec).replace("\r\n", "\n").replace("\r", "\n")
         except UnicodeDecodeError:
             continue
+    if strict:
+        raise UnicodeError("not UTF-8, UTF-16, UTF-32 or cp949 text")
     return raw.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
 
 
@@ -2407,8 +2504,14 @@ def _mask_file(path: Path, out_arg: str | None, masker: Masker, out_root: Path, 
     if not path.is_file():
         _say("FAILED: input file not found")
         return 2
+    try:
+        raw_text = read_text(path, strict=True)
+    except UnicodeError:
+        _say("FAILED: the input file is not text in UTF-8, UTF-16, UTF-32 or cp949; nothing written. Save the pytest "
+             "output as UTF-8 (PowerShell: Out-File -Encoding utf8) or run scripts\\windows\\g3_pytest.bat.")
+        return 2
     state["stage"] = "mask"
-    text, n_lines, leaks = mask_text_checked(read_text(path), masker)
+    text, n_lines, leaks = mask_text_checked(raw_text, masker)
     if leaks:
         _say(f"FAILED: sensitive strings remain after masking ({', '.join(leaks)}); nothing written")
         return 3
@@ -2511,8 +2614,11 @@ def _run(args: argparse.Namespace, out_root: Path, state: dict[str, Any]) -> int
                 from matobserver.core.config import load_config
 
                 mcfg = load_config(args.config) if args.config else load_config()
-            except Exception:  # noqa: BLE001
+            except Exception as e:  # noqa: BLE001 - 마스킹은 계속하되 빠진 것을 알린다(값·경로 없이)
                 mcfg = None
+                _say(f"WARNING: could not read the matobserver config ({exc_name(e)}), so names in the batch settings "
+                     f"(batch_command, batch_env) are NOT masked. Check --config / MATOBSERVER_CONFIG and the YAML, then "
+                     f"run again.")
             masker = default_masker(extra, cfg=mcfg, extra_values=[str(Path.cwd()), str(REPO), str(out_root)])
             return _mask_file(Path(args.mask_file), args.out, masker, out_root, args.overwrite, state)
         stamp = _dt.datetime.now(_dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
