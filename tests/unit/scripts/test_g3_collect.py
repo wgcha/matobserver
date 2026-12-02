@@ -477,7 +477,8 @@ def test_judge_all_pass():
     err = {"state": "error", "judge": {"verdict": "error"}, "license_waits": 0, "first_file_s": {"solver_log": 0.5},
            "solver_version": "R16.1.0 MPP d"}
     st = _status(_report(error_deck=err, bending=_case(), compression=_case()))
-    assert st == {k: "pass" for k in ("G3-V", "G3-T1", "G3-T2", "G3-B", "G3-I", "G3-S", "G3-L", "G3-D")}
+    # (1.7) G3-R(출력 규칙 비교)는 grid_min·region 두 케이스가 없으면 판정 불가(info)
+    assert st == {**{k: "pass" for k in ("G3-V", "G3-T1", "G3-T2", "G3-B", "G3-I", "G3-S", "G3-L", "G3-D")}, "G3-R": "info"}
 
 
 @pytest.mark.parametrize("item, cases", [
@@ -714,19 +715,28 @@ def test_collect_with_fake_solver_end_to_end(tmp_path):
     cfg = ss.fake_config()
     raw = g.collect(cfg, work, dense=False, log_excerpts=True, label="rerun")
     assert raw["lsdyna"]["available"] is True and raw["lsdyna"]["version"] == "R13.1.1 SMP d" and raw["label"] == "rerun"
-    assert list(raw["cases"]) == ["error_deck", "bending", "compression"]
-    for name in ("bending", "compression"):
+    # (1.7) region 케이스는 균일 케이스보다 스텝이 적어 --skip-dense(dense=False)와 무관하게 돈다
+    assert list(raw["cases"]) == ["error_deck", "bending", "compression", "compression_region"]
+    region_steps = round(836 / g.rule_dx_ratio(cfg, "region", g.DENSE_ELASTIC_FRACTION))
+    for name, rule, steps in (("bending", "uniform", 836), ("compression", "uniform", 836),
+                              ("compression_region", "region", region_steps)):
         c = raw["cases"][name]
         assert c["state"] == "normal" and c["mode_used"] == "implicit" and not c["fallback_used"], c
+        assert c["output_rule"] == rule
         assert c["binout"]["required_missing"] == {} and c["binout"]["blocks"]["rcforc"]["side"]["values"]
         assert c["extract"]["ok"] and c["extract"]["n_points"] > 20
-        assert c["steps"]["min_steps_from_dtmax"] == 836 and c["disk"]["by_kind_bytes"]["binout"] > 0
+        assert c["steps"]["min_steps_from_dtmax"] == steps and c["disk"]["by_kind_bytes"]["binout"] > 0
         assert c["started_utc"] <= c["ended_utc"] and "solver_log" in c["first_file_s"]
         assert c["logs"]["d3hsp"]["head"] and c["log_probes"]["normal_termination"]["count"] >= 1
         assert c["judge"] == {"verdict": "normal", "phrase_matched": True, "version": "R13.1.1 SMP d",
-                              "license_pattern_hits": [0, 0, 0, 0, 0]}
+                              "license_pattern_hits": [0, 0, 0, 0, 0],
+                              # (1.7, G3-16) 대기·획득 문구 설정이 비면(기본) 불리언 목록은 비고 분류 항목은 null
+                              "license_wait_pattern_matched": [], "license_acquired_pattern_matched": [],
+                              "license_wait_check": {"wait_phrase": None, "acquired_phrase": None,
+                                                     "output_steps": steps + 1, "license_wait": None}}
         assert c["log_probes"]["version_line"]["captures"] == [{"version": "R13.1.1", "mode": "smp", "precision": "d"}]
         assert "termination_message" not in c and "warnings" not in c  # 자유 텍스트 필드는 없다
+    assert raw["output_rule_check"]["force_max_rel_error"] is None  # grid_min(dense) 케이스가 없으면 비교 없음
     err = raw["cases"]["error_deck"]
     assert err["state"] == "error" and "termination_message" not in err
     # 가짜 솔버의 traceback(경로 포함)은 어휘 허용 목록을 거쳐 실린다
@@ -822,7 +832,8 @@ def test_cli_end_to_end_with_verifier2_inputs_writes_a_closed_report(tmp_path, c
     for bad in VERIFIER2_ABSENT:
         assert bad not in text.lower(), bad
     assert g.validate_report(rep) == [] and _table_violations(rep) == []
-    assert rep["masking"]["leak_check"] == [] and list(rep["cases"]) == ["error_deck", "bending", "compression"]
+    assert rep["masking"]["leak_check"] == [] and list(rep["cases"]) == ["error_deck", "bending", "compression",
+                                                                         "compression_region"]
     b = rep["cases"]["bending"]
     # 1. 버전 줄은 닫힌 형식 캡처만, 그 밖의 예시 줄에서 이름+번호 꼴은 <redacted>
     assert {"version": "R16"} in b["log_probes"]["version_line"]["captures"]
@@ -858,16 +869,104 @@ def test_cli_short_names_that_are_tool_words_do_not_block_the_report(tmp_path, c
 
 
 def test_dense_case_follows_engine_interval_rule(tmp_path):
+    """조밀(grid_min)·region 케이스의 출력 간격 = 엔진 함수 `output_dx`(testspec.md §5.3)가 정한 간격(균일 간격 대비 비)."""
     ss = g.load_support()
     cfg = ss.fake_config()
     specs = {c["name"]: c for c in g.build_cases(ss, cfg, tmp_path, None, True)}
-    assert list(specs) == ["bending", "compression", "compression_dense"]
+    assert list(specs) == ["bending", "compression", "compression_dense", "compression_region"]
+    assert [specs[n]["output_rule"] for n in specs] == ["uniform", "uniform", "grid_min", "region"]
     base, _ = specs["compression"]["make"]()
-    dense, _ = specs["compression_dense"]["make"]()
-    ratio = g.DENSE_ELASTIC_FRACTION * 199 / 29
-    assert dense.output.dt_max_s == pytest.approx(base.output.dt_max_s * ratio)
-    assert dense.engine_params_si["implicit"]["mo_dtmax"] == pytest.approx(base.engine_params_si["implicit"]["mo_dtmax"] * ratio)
+    # grid_min: Ω1 점 수가 하한 elastic_min_points(30)로 올라가 Δx_Ω1 = f·X_u/29 이 지배(1.6 규칙)
+    # region: Δx_out = min(Δx_Ω2/k, (x_e − X_l)/n_e) — Δx_Ω2 = (1 − f)·X_u/170, k·f·X_u/n_e = 4·0.03/20 → Ω2 간격이 지배
+    f = g.DENSE_ELASTIC_FRACTION
+    for name, ratio in (("compression_dense", f * 199 / 29), ("compression_region", (1 - f) / 170 * 199)):
+        c, _ = specs[name]["make"]()
+        assert c.output.dt_max_s == pytest.approx(base.output.dt_max_s * ratio), name
+        assert c.engine_params_si["implicit"]["mo_dtmax"] == pytest.approx(
+            base.engine_params_si["implicit"]["mo_dtmax"] * ratio), name
     assert [c["name"] for c in g.build_cases(ss, cfg, tmp_path, ["bending"], True)] == ["bending"]
+    assert [c["name"] for c in g.build_cases(ss, cfg, tmp_path, None, False)] == ["bending", "compression",
+                                                                                  "compression_region"]
+
+
+def test_rule_dx_ratio_follows_engine_settings():
+    """간격 규칙은 엔진 함수가 정한다: n_e 적용값(max(설정값, 4·toe_fit_min_points))·Ω1 하한·굽힘 비율에서 두 규칙 같음."""
+    ss = g.load_support()
+    f = g.DENSE_ELASTIC_FRACTION
+    # n_e 를 크게 하면 region 의 Ω1 항 k·f/n_e 가 지배한다
+    big = ss.fake_config(**{"alignment.output_elastic_min_steps": 600})
+    assert g.rule_dx_ratio(big, "region", f) == pytest.approx(4 * f / 600 * 199)
+    # 설정값이 4·toe_fit_min_points 보다 작으면 적용값은 하한(4·6 = 24)
+    small = ss.fake_config(**{"alignment.output_elastic_min_steps": 1, "alignment.toe_fit_min_points": 6})
+    assert g.rule_dx_ratio(small, "region", f) == pytest.approx(min((1 - f) / 170, 4 * f / 24) * 199)
+    # 굽힘 G2 픽스처 비율(Ω1 ≥ 하한)에서는 두 규칙이 같은 간격(O-43)
+    cfg = ss.fake_config()
+    assert g.rule_dx_ratio(cfg, "grid_min", g.BENDING_ELASTIC_FRACTION) == g.rule_dx_ratio(cfg, "region",
+                                                                                          g.BENDING_ELASTIC_FRACTION)
+
+
+def _rule_curves(f_g, f_r, x_u=0.003):
+    """비교용 합성 곡선: grid_min 은 촘촘한 출력, region 은 성긴 출력(같은 함수에서 뽑음)."""
+    import numpy as np
+
+    xg = np.linspace(0.0, 1.05 * x_u, 4061)
+    xr = np.linspace(0.0, 1.05 * x_u, 737)
+    return {"compression_dense": (list(xg), list(f_g(xg)), x_u), "compression_region": (list(xr), list(f_r(xr)), x_u)}
+
+
+def test_output_rule_check_numbers():
+    """F-δ 차 = 엔진 격자 위 |ΔF| 최대 / 최대 하중, 초기 강성 차 = Ω1 격자 직선 맞춤 기울기 비 − 1."""
+    import numpy as np
+
+    ss = g.load_support()
+    cfg = ss.fake_config()
+    cases = {"compression_dense": {"state": "normal", "steps": {"n_steps": 4100, "min_steps_from_dtmax": 4060},
+                                   "elapsed_s": 9.0},
+             "compression_region": {"state": "normal", "steps": {"n_steps": 750, "min_steps_from_dtmax": 736},
+                                    "elapsed_s": 2.0}}
+    x_e = g.DENSE_ELASTIC_FRACTION * 0.003
+
+    def bilinear(x):
+        return np.where(x <= x_e, 1e6 * x, 1e6 * x_e + 1e5 * (x - x_e))
+
+    same = g.output_rule_check(cases, _rule_curves(bilinear, bilinear), cfg)
+    # 같은 함수라도 region 의 성긴 출력은 꺾임 근처 선형 보간 차만큼 다르다(이것이 측정하려는 값)
+    assert 0 < same["force_max_rel_error"] < 1e-3 and abs(same["initial_stiffness_rel_error"]) < 1e-3
+    assert (same["steps_grid_min"], same["steps_region"], same["output_steps_region"]) == (4100, 750, 736)
+    assert same["bending_same_interval"] is True and same["force_limit"] == g.FORCE_RULE_LIMIT
+    off = g.output_rule_check(cases, _rule_curves(bilinear, lambda x: bilinear(x) * 1.01), cfg)
+    assert off["force_max_rel_error"] == pytest.approx(0.01, abs=1e-3)
+    assert off["initial_stiffness_rel_error"] == pytest.approx(0.01, abs=1e-3)
+    # 한쪽이 정상 종료가 아니거나 곡선이 없으면 비교 수치 없음
+    bad = dict(cases, compression_region={"state": "timeout"})
+    assert g.output_rule_check(bad, _rule_curves(bilinear, bilinear), cfg)["force_max_rel_error"] is None
+    assert g.output_rule_check(cases, {}, cfg)["initial_stiffness_rel_error"] is None
+
+
+@pytest.mark.parametrize("err, status", [(0.001, "pass"), (0.0051, "fail"), (None, "info")])
+def test_judge_output_rule_item(err, status):
+    rep = _report(bending=_case(), compression=_case())
+    rep["output_rule_check"] = {"force_max_rel_error": err, "initial_stiffness_rel_error": 0.0, "steps_grid_min": 4100,
+                                "steps_region": 750, "bending_same_interval": True}
+    items = {i["id"]: i for i in g.judge_report(rep)}
+    assert items["G3-R"]["status"] == status and g.closed_text(items["G3-R"]["detail"])
+
+
+def test_collect_output_rule_comparison_with_fake_solver(tmp_path):
+    """grid_min(조밀)·region 두 케이스를 가짜 솔버로 돌려 비교 항목(G3-R)이 보고서 규칙표·잔류 검사를 통과한다."""
+    ss = g.load_support()
+    cfg = ss.fake_config()
+    work = tmp_path / "work"
+    raw = g.collect(cfg, work, only=["compression_dense", "compression_region"], error_deck=False)
+    assert list(raw["cases"]) == ["compression_dense", "compression_region"]
+    chk = raw["output_rule_check"]
+    assert chk["output_steps_grid_min"] > 5 * chk["output_steps_region"]  # 1.6 규칙은 Ω1 격자 간격이 전 구간을 지배
+    assert chk["force_max_rel_error"] <= g.FORCE_RULE_LIMIT and abs(chk["initial_stiffness_rel_error"]) < 1e-3
+    assert {i["id"]: i["status"] for i in raw["judgement"]}["G3-R"] == "pass"
+    text, leaks = g.finalize(raw, g.default_masker(env=ENV, cfg=cfg, extra_values=[str(work)]))
+    assert leaks == [] and str(tmp_path) not in text
+    out = json.loads(text)
+    assert g.validate_report(out) == [] and _table_violations(out) == []
 
 
 # ================================================================ 실행 폴더 보호·오류 덱 시간 상한
@@ -2080,3 +2179,61 @@ def test_read_text_known_false_positive_box_drawing_in_utf16(tmp_path):
         g.read_text(p, strict=True)
     p.write_bytes(text.encode())  # UTF-8 로 저장하면 읽는다
     assert g.read_text(p, strict=True).startswith("─")
+
+
+# ================================================================ (1.7, G3-16) 라이선스 대기·획득 문구 일치 여부(불리언)
+def _write_binout_one_step(rundir: Path) -> None:
+    spec = importlib.util.spec_from_file_location("binout_writer", REPO / "tests" / "fixtures" / "solver" / "binout_writer.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod.write_binout(rundir / "binout", {"glstat": {"time": [0.0], "series": {"kinetic_energy": [0.0],
+                                                                                 "internal_energy": [0.0]}}})
+
+
+def test_license_pattern_booleans_and_wait_check(tmp_path):
+    """패턴별 일치 여부(설정 순서, 잘못된 정규식은 null)와 실행기 분류 조건 (a)(b)(c) 대조. 문구 본문은 싣지 않는다."""
+    ss = g.load_support()
+    a = ss.fake_adapter(**{"solver.lsdyna.license_wait_patterns": [ss.LICENSE_WAIT_PATTERN, "never seen xyz"],
+                           "solver.lsdyna.license_acquired_patterns": [ss.LICENSE_ACQUIRED_PATTERN]})
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "d3hsp").write_text(" LS-DYNA started\n fake-lsdyna: all license tokens in use, request queued\n")
+    j, _ = g._judge_logs(a, run)
+    assert j["license_wait_pattern_matched"] == [True, False] and j["license_acquired_pattern_matched"] == [False]
+    assert j["license_wait_check"] == {"wait_phrase": True, "acquired_phrase": False, "output_steps": 0, "license_wait": True}
+    # (b) binout 출력이 있으면 대기로 분류하지 않는다
+    _write_binout_one_step(run)
+    j, _ = g._judge_logs(a, run)
+    assert j["license_wait_check"]["output_steps"] == 1 and j["license_wait_check"]["license_wait"] is False
+    (run / "binout").unlink()
+    # (c) 획득 문구가 있으면 대기로 분류하지 않는다
+    (run / "messag").write_text(" fake-lsdyna: license token granted\n")
+    j, _ = g._judge_logs(a, run)
+    assert j["license_acquired_pattern_matched"] == [True] and j["license_wait_check"]["license_wait"] is False
+    # 대기 문구 설정이 비면(기본) 분류 항목은 null, 잘못된 정규식은 null
+    j, _ = g._judge_logs(ss.fake_adapter(), run)
+    assert j["license_wait_pattern_matched"] == [] and j["license_wait_check"]["license_wait"] is None
+    assert g._matched("(", "x") is None and g._matched("lic", "license") is True
+    assert all(isinstance(v, (bool, int)) or v is None for v in j["license_wait_check"].values())
+
+
+def test_collect_license_wait_report_carries_booleans_not_phrases(tmp_path, monkeypatch):
+    """라이선스 대기열 모사(오류 덱): 보고서에는 패턴 일치 불리언·분류 결과·횟수만, 대기·획득 문구 원문과 정규식은 없다."""
+    ss = g.load_support()
+    ss.set_behavior(monkeypatch, tmp_path, {"implicit": "license_wait", "wait_logs": ["stdout", "d3hsp"]})
+    cfg = ss.fake_config(**{"solver.lsdyna.license_wait_patterns": [ss.LICENSE_WAIT_PATTERN],
+                            "solver.lsdyna.license_acquired_patterns": [ss.LICENSE_ACQUIRED_PATTERN]})
+    work = tmp_path / "work"
+    raw = g.collect(cfg, work, only=["error"], timeout_s=1.0, label="no-license")
+    err = raw["cases"]["error_deck"]
+    assert err["state"] == "license_timeout" and err["license_waits"] >= 1, err.get("state")
+    assert err["judge"]["license_wait_pattern_matched"] == [True]
+    assert err["judge"]["license_acquired_pattern_matched"] == [False]
+    assert err["judge"]["license_wait_check"] == {"wait_phrase": True, "acquired_phrase": False, "output_steps": 0,
+                                                  "license_wait": True}
+    assert raw["config"]["solver.lsdyna.license_wait_patterns"] == {"is_default": False, "n": 1}
+    assert raw["config"]["solver.lsdyna.license_acquired_patterns"] == {"is_default": False, "n": 1}
+    text, leaks = g.finalize(raw, g.default_masker(env=ENV, cfg=cfg, extra_values=[str(work)]))
+    assert leaks == [] and g.validate_report(json.loads(text)) == [] and _table_violations(json.loads(text)) == []
+    for phrase in ("tokens in use", "request queued", "token granted", ss.LICENSE_WAIT_PATTERN, ss.LICENSE_ACQUIRED_PATTERN):
+        assert phrase not in text, phrase
