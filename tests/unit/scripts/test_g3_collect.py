@@ -1786,3 +1786,199 @@ def test_cli_mask_file_warns_when_the_config_cannot_be_read(tmp_path, capsys):
     assert g.main(["--config", str(_env_cfg_file(tmp_path, {"MACHINES": "r790"})), "--mask-file", str(src), "--out",
                    str(root / "m.txt"), "--overwrite"], out_root=root) == 0
     assert "WARNING" not in capsys.readouterr().out
+
+
+# ================================================================ 7차 Verifier: 혼합 인코딩, 노드 ID 의 라이선스 줄, 노드 ID 꼴 값·튜닝 변수
+#: 권고 1: Windows PowerShell 5.1 의 `>>`는 기존 파일의 인코딩과 무관하게 UTF-16 LE 로 덧붙인다. 접합부 바이트 수가 짝수면
+#: 한쪽이 깨진 글자(주로 한자)로 읽혀 이름이 남고, 깨진 글자를 원래 인코딩으로 되돌리면 이름·홈 경로·서버가 복원된다
+MIXED_TEXT = "r770의 메모리\r\nzbox8 대기 C:\\Users\\wangi\\x.k\r\nlicense zetalic01 실패\r\n"
+MIXED_NAMES = ("r770", "zbox8", "wangi", "zetalic01")
+#: 정상 출력(한 인코딩): 한글(널 바이트가 하위 자리에 오는 `대`·`가` 포함), 흔한 기호, 상자 그리기, 한글 호환 자모, 그림 문자,
+#: 한자 한 글자, 대체 문자만 든 문자열
+LEGIT_TEXT = (f"{THIS}::test_load_defaults PASSED [ 10%]\r\n"
+              "결과 대기 가능 — 정상 종료 확인 … ═══ ※ ≥ 0.5 ㅋㅋ \U0001F680 ✅ 「결과」 結 →\r\n"
+              "E   AssertionError: '정상 종료' not in '\ufffd\ufffd\ufffd \ufffd\ufffd\ufffd\ufffd'\r\n"
+              "==================== 3 passed, 9 skipped in 12.34s ====================\r\n")
+_BIG16 = (LEGIT_TEXT * 60).encode("utf-16-le")
+MIXED_INPUTS = {
+    "utf8+utf16le": MIXED_TEXT.encode() + MIXED_TEXT.encode("utf-16-le"),  # 재현 1(BOM 없는 UTF-16 으로 판정)
+    "bom16+cp949": b"\xff\xfe" + MIXED_TEXT.encode("utf-16-le") + MIXED_TEXT.encode("cp949"),  # 재현 2
+    "cp949+utf16le": MIXED_TEXT.encode("cp949") + MIXED_TEXT.encode("utf-16-le"),
+    "bom16+utf8": b"\xff\xfe" + MIXED_TEXT.encode("utf-16-le") + MIXED_TEXT.encode(),
+    "big16+short-ascii": b"\xff\xfe" + _BIG16 + b"r770\r\n",  # 작은 비-UTF-16 구간(바이트 쌍 꼴 연속)
+    "big16+short-korean": b"\xff\xfe" + _BIG16 + "대기\r\n".encode(),  # 깨진 글자 비율
+    "big16+big-utf8": b"\xff\xfe" + _BIG16 + (LEGIT_TEXT * 60).encode(),  # 블록 상위 자리에 널이 없다
+    "big-utf8+utf16le": (LEGIT_TEXT * 60).encode() + "zbox8 r770\r\n".encode("utf-16-le"),  # UTF-8 로 판정 + 널 바이트
+    "utf16le+utf16be": b"\xff\xfe" + _BIG16 + MIXED_TEXT.encode("utf-16-be"),
+    "utf16-misaligned": b"\xff\xfe" + _BIG16 + b"x" + _BIG16 + b"y",  # 정렬이 어긋난 UTF-16(하위 자리 널)
+}
+
+
+@pytest.mark.parametrize("case", sorted(MIXED_INPUTS))
+def test_read_text_rejects_mixed_encodings_only_in_strict_mode(tmp_path, case):
+    p = tmp_path / "mixed.txt"
+    p.write_bytes(MIXED_INPUTS[case])
+    with pytest.raises(g.MixedEncodingError):
+        g.read_text(p, strict=True)
+    assert isinstance(g.read_text(p), str)  # LS-DYNA 로그(엄격하지 않음)는 지금처럼 읽는다
+
+
+LEGIT_ENCODINGS = {
+    "utf-8": lambda t: t.encode(), "utf-8-bom": lambda t: b"\xef\xbb\xbf" + t.encode(),
+    "utf-16-le-bom": lambda t: b"\xff\xfe" + t.encode("utf-16-le"), "utf-16-le": lambda t: t.encode("utf-16-le"),
+    "utf-16-be-bom": lambda t: b"\xfe\xff" + t.encode("utf-16-be"),
+    "utf-32-le-bom": lambda t: b"\xff\xfe\x00\x00" + t.encode("utf-32-le"),
+    "cp949": lambda t: t.encode("cp949", errors="ignore"),
+}
+
+
+@pytest.mark.parametrize("enc", sorted(LEGIT_ENCODINGS))
+def test_read_text_accepts_single_encoding_files_with_symbols_and_hangul(tmp_path, enc):
+    text = LEGIT_TEXT * 60
+    p = tmp_path / "out.txt"
+    p.write_bytes(LEGIT_ENCODINGS[enc](text))
+    want = (text.encode("cp949", errors="ignore").decode("cp949") if enc == "cp949" else text).replace("\r\n", "\n")
+    assert g.read_text(p, strict=True) == want
+
+
+def test_mixed_encoding_checks_each_layer():
+    # UTF-8·cp949 로 읽은 파일의 널 바이트
+    assert g._mixed_encoding(b"ok\x00", "utf-8", "ok\x00") and g._mixed_encoding(b"ok\x00", "cp949", "ok\x00")
+    # UTF-16 블록: 상위 바이트 자리에 널이 하나도 없는 64바이트 이상 블록(ASCII 없는 구간), 하위 자리 널이 더 많은 블록(정렬 어긋남)
+    hangul = ("정상종료확인" * 700).encode("utf-16-le")
+    body = _BIG16[:4096] + hangul
+    assert g._mixed_encoding(body, "utf-16-le", body.decode("utf-16-le"))
+    assert not g._mixed_encoding(_BIG16, "utf-16-le", _BIG16.decode("utf-16-le"))
+    shifted = b"x" + _BIG16[:8191]
+    assert g._mixed_encoding(shifted, "utf-16-le", shifted.decode("utf-16-le"))
+    be = (LEGIT_TEXT * 60).encode("utf-16-be")
+    assert not g._mixed_encoding(be, "utf-16-be", be.decode("utf-16-be"))
+    # 1바이트 글자 둘을 한 글자로 읽은 꼴의 연속(`r770\r\n` → 3글자)
+    assert g._byte_pair_run(b"r770\r\n".decode("utf-16-le"))
+    assert g._byte_pair_run(b"\x00r\x007\x000".decode("utf-16-le"))  # 정렬이 어긋난 UTF-16 의 ASCII
+    for ok in ("메모리", "……※═══", "ㅋㅋ", "結果", "\U0001F680✅", "「결과」"):
+        assert not g._byte_pair_run(ok), ok
+    # 깨진 글자 비율(한자·사용자 정의 영역·미할당). 대체 문자만 든 줄, 한자 한두 글자는 정상
+    assert g._garbled_line("대기\r\n".encode().decode("utf-16-le")) and g._garbled_line("漢字表記 확인")
+    for ok in ("'\ufffd\ufffd\ufffd \ufffd\ufffd\ufffd\ufffd'", "결과(結果) 확인", "정상 종료 — 3 passed"):
+        assert not g._garbled_line(ok), ok
+
+
+@pytest.mark.parametrize("case", ["utf8+utf16le", "bom16+cp949"])
+def test_cli_mask_file_rejects_mixed_encodings_with_exit_2(tmp_path, capsys, monkeypatch, case):
+    """재현: batch_env `MACHINES: 'zbox8 r770 zetalic01'` + `>>`로 섞인 입력 — 이전에는 종료 코드 0 이고 한쪽이 깨진 글자로
+    게시본에 남았다(UTF-16 LE 로 다시 부호화하면 이름·홈 경로·서버가 복원)."""
+    _clear_host_env(monkeypatch)
+    cfg = _env_cfg_file(tmp_path, {"MACHINES": "zbox8 r770 zetalic01"})
+    root = tmp_path / "g3"
+    root.mkdir()
+    dst = root / "m.txt"
+    dst.write_text("old masked copy", encoding="utf-8")
+    src = tmp_path / "raw.txt"
+    src.write_bytes(MIXED_INPUTS[case])
+    rc = g.main(["--config", str(cfg), "--mask-file", str(src), "--out", str(dst), "--overwrite"], out_root=root)
+    out = capsys.readouterr().out
+    assert rc == 2 and not dst.exists(), out  # 이전 결과도 남기지 않는다
+    assert "mixes text encodings" in out and "'>>'" in out and "UTF-8" in out and str(tmp_path) not in out
+    assert not any(n in out for n in MIXED_NAMES)
+    # 한 인코딩으로만 저장한 같은 내용은 그대로 가린다
+    for data in (MIXED_TEXT.encode(), b"\xff\xfe" + MIXED_TEXT.encode("utf-16-le"), MIXED_TEXT.encode("cp949")):
+        src.write_bytes(data)
+        assert g.main(["--config", str(cfg), "--mask-file", str(src), "--out", str(dst), "--overwrite"],
+                      out_root=root) == 0
+        text = dst.read_text(encoding="utf-8")
+        assert not any(n in text for n in MIXED_NAMES) and text.startswith("<redacted>의 메모리\n"), text
+
+
+#: 권고 2: 노드 ID(파일 경로·시험 이름)에만 license·hostname 낱말이 있어도 같은 줄의 매개변수·노드 ID 밖은 어휘로 거른다
+NODE_LICENSE_LINES = [
+    f"{THIS}::test_license_server[zbox99] PASSED",
+    f"FAILED {THIS}::test_license_c - RuntimeError: cannot reach zetalic99",
+    f"{THIS}::test_hostname_lookup[r750-zbox99] PASSED [ 50%]",
+    "FAILED tests/test_license.py::test_c - RuntimeError: cannot reach zetalic99",
+]
+NODE_LICENSE_MASKED = [
+    f"{THIS}::test_license_server[<redacted>] PASSED",
+    f"FAILED {THIS}::test_license_c <redacted> cannot <redacted>",
+    f"{THIS}::test_hostname_lookup[<redacted>] PASSED [ 50%]",
+    "FAILED <path>.py::test_c <redacted> cannot <redacted>",
+]
+
+
+def test_license_words_only_in_node_ids_still_filter_the_rest_of_the_line():
+    text, n, left = g.mask_text_checked("\n".join(NODE_LICENSE_LINES), g.Masker([]))
+    assert text.split("\n") == NODE_LICENSE_MASKED and n == 0 and left == []
+    for bad in ("zbox99", "zetalic99", "r750"):
+        assert bad not in text
+    # 잔류 검사도 줄 전체로 본다: 노드 ID 의 hostname 뒤, 노드 ID 밖의 값
+    assert ("sensitive_key_value" in {k for _i, k in g.find_leaks([NODE_LICENSE_LINES[2]], [])})
+    # 노드 ID 밖에 값이 없으면 그대로(6차: 파일명·시험 이름의 키 낱말은 남긴다)
+    kept = [f"{THIS}::test_license_server PASSED [ 10%]", f"{THIS}::TestCustomer::test_hostname[] PASSED"]
+    assert g.mask_text_checked("\n".join(kept), g.Masker([]))[0].split("\n") == kept
+
+
+def test_cli_mask_file_license_words_in_node_ids(tmp_path, capsys):
+    rc, text = _mask_file_cli(tmp_path, NODE_LICENSE_LINES)
+    assert rc == 0, capsys.readouterr().out
+    assert text.split("\n")[:-1] == NODE_LICENSE_MASKED
+
+
+#: 권고 3: 키 이름 규칙은 키가 노드 ID 밖이면 값이 노드 ID 꼴이어도 가린다
+SECRET_NODE_LINES = ["token: hunter2.py::x", "password = s3cr3t.py::abc", f"auth_header: {THIS}::test_y",
+                     f"{THIS}::test_token_x token: hunter2.py::x"]
+SECRET_NODE_MASKED = ["token: <redacted>", "password = <redacted>", "auth_header: <redacted>",
+                      f"{THIS}::test_token_x token: <redacted>"]
+
+
+def test_secret_values_shaped_like_node_ids_are_masked():
+    text, n, left = g.mask_text_checked("\n".join(SECRET_NODE_LINES), g.Masker([]))
+    assert text.split("\n") == SECRET_NODE_MASKED and n == 0 and left == []
+    for bad in ("hunter2", "s3cr3t"):
+        assert bad not in text
+    assert all("secret_value" in {k for _i, k in g.find_leaks([ln], [])} for ln in SECRET_NODE_LINES)
+    # 키 낱말이 노드 ID 의 파일 경로·시험 이름 안이면(6차) 그대로
+    assert g.mask_text_checked("\n".join(NODE_KEY_LINES[:4]), g.Masker([]))[0].split("\n") == NODE_KEY_LINES[:4]
+
+
+def test_tuning_vars_with_user_key_pass_token_secret_auth_are_not_tuning():
+    for name in ("MKL_USER", "I_MPI_AUTH_KEY", "KMP_PASSWORD", "OMP_TOKEN_FILE", "I_MPI_SECRET", "MKL_KEY"):
+        assert not g._tuning_var(name), name
+    assert g._tuning_var("OMP_PROC_BIND") and g._tuning_var("I_MPI_PIN_DOMAIN") and g._tuning_var("OMP_WAIT_POLICY")
+    env = {"MKL_USER": "service", "I_MPI_AUTH_KEY": "1234a", "OMP_PLACES": "cores", "KMP_CPUINFO_MASK": "0xff"}
+    vals = {v for _l, v in g.collect_sensitive({}, {"solver.lsdyna.batch_env": env}, probe_machine=False)}
+    assert {"service", "1234a"} <= vals and not vals & {"cores", "0xff"}, sorted(vals)
+
+
+#: `-genv 이름 값`·`-env 이름 값`·`-x 이름=값`(한 인자에 이어 쓴 꼴 포함)의 값은 그 변수가 튜닝 변수면 튜닝 키워드 규칙으로
+GENV_ARGS = ["mpiexec", "-genv", "I_MPI_PIN_DOMAIN", "core", "-env", "OMP_PROC_BIND", "close",
+             "-x", "KMP_AFFINITY=compact", "-genv I_MPI_PIN_ORDER scatter", "/genv", "OMP_PLACES", "sockets",
+             "-hosts", "1", "r750", "4", "-genv", "MACHINE_LIST", "zbox9", "-genv", "I_MPI_AUTH_KEY", "1234a",
+             "-genv", "I_MPI_HYDRA_HOST_FILE", "core7x"]
+
+
+def test_batch_command_env_flags_apply_tuning_keywords():
+    pairs = g._arg_env_pairs(GENV_ARGS)
+    assert ("I_MPI_PIN_DOMAIN", "core") in pairs and ("KMP_AFFINITY", "KMP_AFFINITY=compact") in pairs
+    assert ("I_MPI_PIN_ORDER", "scatter") in pairs and ("OMP_PLACES", "sockets") in pairs and ("", "r750") in pairs
+    vals = {v for _l, v in g.collect_sensitive({}, {"solver.lsdyna.batch_command": GENV_ARGS}, probe_machine=False)}
+    assert {"r750", "zbox9", "1234a", "core7x"} <= vals, sorted(vals)
+    assert not vals & {"core", "close", "compact", "scatter", "sockets"}, sorted(vals)
+    # 튜닝 변수가 아닌 자리의 같은 낱말은 그대로 넣는다
+    other = ["-hosts", "close", "-genv", "MACHINES", "compact"]
+    vals = {v for _l, v in g.collect_sensitive({}, {"solver.lsdyna.batch_command": other}, probe_machine=False)}
+    assert {"close", "compact"} <= vals
+
+
+def test_cli_mask_file_batch_command_env_flags(tmp_path, capsys, monkeypatch):
+    _clear_host_env(monkeypatch)
+    cfg = tmp_path / "genv.yaml"
+    cfg.write_text("solver:\n  lsdyna:\n    script: 'C:/x/run_mpp.bat'\n    batch_command: ["
+                   + ", ".join(f"'{a}'" for a in GENV_ARGS) + "]\n", encoding="utf-8")
+    keep = ["closed file, compact scatter sockets", "tests/unit/core/test_config.py::test_load_defaults PASSED [ 10%]"]
+    root = tmp_path / "g3"
+    src = tmp_path / "raw.txt"
+    src.write_text("\n".join(keep + ["copy from r750 to zbox9 failed"]) + "\n", encoding="utf-8")
+    rc = g.main(["--config", str(cfg), "--mask-file", str(src), "--out", str(root / "m.txt")], out_root=root)
+    assert rc == 0, capsys.readouterr().out
+    assert (root / "m.txt").read_text(encoding="utf-8").split("\n")[:-1] == keep + [
+        "copy from <redacted> to <redacted> failed"]

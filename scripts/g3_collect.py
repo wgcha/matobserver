@@ -563,10 +563,15 @@ KNOWN_EXECUTABLES = KNOWN_LAUNCHERS | frozenset("""mpirun.exe smpd smpd.exe srun
 #: `3.12`), LS-DYNA 주 버전(`R16` — R0–R19). 그 밖의 버전 꼴 이름(`r750`, `r75`, `v241`, `zbox8`)은 넣는다
 _ARG_NUMBER = re.compile(r"[xX]?[\d.\-]+|\d+(?:\.\d+)?[kKmMgGtT]?[bBwW]?|[vVrR]?\d+(?:[._]\d+)+|[rR]1?\d")
 #: OpenMP·MPI·MKL 튜닝 변수(접두사). 값은 고정 키워드·숫자라 이름이 아니다 — 이름의 마디(`_`로 나눈 것)가 LIC 로 시작하거나
-#: 서버·호스트·노드 낱말을 담은 변수(`I_MPI_HYDRA_HOST_FILE`, `OMPI_MCA_orte_default_hostfile`)는 튜닝 변수로 보지 않는다
+#: 서버·호스트·노드·사용자·키·비밀번호·토큰·비밀·인증 낱말을 담은 변수(`I_MPI_HYDRA_HOST_FILE`,
+#: `OMPI_MCA_orte_default_hostfile`, `MKL_USER`, `I_MPI_AUTH_KEY`)는 튜닝 변수로 보지 않는다
 #: (`_ENV_HOST_NAME`의 부분 문자열 `lic`이 걸리는 `OMP_WAIT_POLICY`는 튜닝 변수)
 _TUNING_ENV = re.compile(r"(?i)(?:OMP|GOMP|KMP|I_MPI|MKL|MSMPI|MPICH|OMPI_MCA|MV2|OPENBLAS)_")
-_TUNING_HOST_PART = re.compile(r"(?i)(?:^|_)(?:lic|[a-z0-9]*(?:server|host|node|scheduler|cluster))")
+_TUNING_HOST_PART = re.compile(
+    r"(?i)(?:^|_)(?:lic|[a-z0-9]*(?:server|host|node|scheduler|cluster|user|key|pass|token|secret|auth))")
+#: 배치 명령 인자에서 환경변수를 넘기는 옵션(`-genv 이름 값`: Intel MPI·MPICH·MS-MPI, `-env 이름 값`: MS-MPI·MPICH, 앞 글자 `/`도).
+#: Open MPI `-x 이름=값`은 `이름=값` 꼴 인자로 본다(`_arg_env_pairs`)
+_ENV_FLAGS = frozenset({"-genv", "-env", "/genv", "/env"})
 #: 튜닝 변수 값의 영어 키워드(고정 목록, 소문자). 이것과 숫자 꼴(`_TUNING_NUMBER`)은 민감 조각으로 넣지 않는다 — `close`가
 #: `closed`를, `core`가 `tests/unit/core`를 가리지 않게. 목록 밖 낱말은 그대로 넣는다(이름일 수 있다)
 TUNING_KEYWORDS = frozenset("""
@@ -600,6 +605,29 @@ def _drop_tuning_words(name: str, tokens: Iterable[str]) -> list[str]:
     if not _tuning_var(name):
         return list(tokens)
     return [t for t in tokens if t.lower() not in TUNING_KEYWORDS and not _TUNING_NUMBER.fullmatch(t)]
+
+
+def _arg_env_pairs(args: Sequence[str]) -> list[tuple[str, str]]:
+    """배치 명령 인자 → (변수 이름, 인자). `-genv 이름 값`·`-env 이름 값`(`_ENV_FLAGS`)의 값과 `이름=값` 꼴 인자(`-x 이름=값`,
+    `-genv 이름=값` 포함)는 그 변수 이름과 짝짓는다 — 튜닝 변수면 `_drop_tuning_words`가 키워드·숫자 꼴을 뺀다
+    (`-genv I_MPI_PIN_DOMAIN core`의 `core`). 나머지 인자는 이름 없이(""). 한 인자에 공백으로 이어 쓴 꼴도 같다."""
+    out: list[tuple[str, str]] = []
+    want: str | None = None  # None: 보통 인자, "": 옵션 뒤 이름 자리, 그 밖: 그 변수의 값 자리
+    for a in args:
+        words = a.split()
+        for w in words if len(words) > 1 and any(x.lower() in _ENV_FLAGS for x in words) else [a]:
+            name, eq, _val = w.partition("=")
+            if want:
+                out.append((want, w))
+                want = None
+                continue
+            if want == "" and not eq:
+                out.append(("", w))
+                want = name
+                continue
+            want = "" if w.lower() in _ENV_FLAGS else None
+            out.append((name if eq else "", w))
+    return out
 
 
 def _dotted_labels(value: str, short: bool = False) -> list[str]:
@@ -829,7 +857,7 @@ def collect_sensitive(env: Mapping[str, str] | None = None, cfg: Any = None, ext
             except Exception:  # noqa: BLE001
                 v = None
             args += [str(a) for a in (v or [])]
-        named: list[tuple[str, str]] = [("", a) for a in args]
+        named = _arg_env_pairs(args)  # `-genv I_MPI_PIN_DOMAIN core`의 값은 그 변수 이름과 짝지어(튜닝 규칙)
         try:
             for k, a in dict(cfg.get("solver.lsdyna.batch_env") or {}).items():
                 named.append((str(k), str(a)))
@@ -986,17 +1014,72 @@ def _is_mixed_token(s: str) -> bool:
     return bool(_HAS_LETTER.search(s) and _HAS_DIGIT.search(s))
 
 
-def _outside_pytest_ids(fn: Callable[[str], str], s: str, split: re.Pattern[str] = _PYTEST_NODE_SPLIT) -> str:
-    """pytest 노드 ID 의 시험 이름·매개변수 부분(`_PYTEST_NODE`) 밖에만 `fn`을 적용한다(긴 토큰 꼴 시험 이름을 남긴다).
-    `split=_PYTEST_NODE_ID_SPLIT`: 노드 ID 의 파일 경로·시험 이름 밖에만(키 이름 규칙)."""
+def _outside_pytest_ids(fn: Callable[[str], str], s: str) -> str:
+    """pytest 노드 ID 의 시험 이름·매개변수 부분(`_PYTEST_NODE`) 밖에만 `fn`을 적용한다(긴 토큰 꼴 시험 이름을 남긴다)."""
     if ".py::" not in s:
         return fn(s)
-    return "".join(p if i % 2 else fn(p) for i, p in enumerate(split.split(s)))
+    return "".join(p if i % 2 else fn(p) for i, p in enumerate(_PYTEST_NODE_SPLIT.split(s)))
 
 
 def _blank_node_ids(s: str) -> str:
-    """노드 ID 의 파일 경로·시험 이름(`_PYTEST_NODE_ID`)을 같은 길이의 공백으로 — 줄 규칙의 판정용(위치는 그대로)."""
+    """노드 ID 의 파일 경로·시험 이름(`_PYTEST_NODE_ID`)을 같은 길이의 공백으로 — 키 뒤 값의 검사용(위치는 그대로)."""
     return _PYTEST_NODE_ID.sub(lambda m: " " * len(m.group(0)), s) if ".py::" in s else s
+
+
+def _node_id_spans(s: str) -> list[tuple[int, int]]:
+    """노드 ID 의 파일 경로·시험 이름(`_PYTEST_NODE_ID`) 구간들."""
+    return [m.span() for m in _PYTEST_NODE_ID.finditer(s)] if ".py::" in s else []
+
+
+def _span_end(pos: int, spans: Sequence[tuple[int, int]]) -> int | None:
+    """`pos`가 든 구간의 끝(없으면 None)."""
+    return next((e for b, e in spans if b <= pos < e), None)
+
+
+_NODE_PARAMS = re.compile(r"\[([^\s\[\]]*)\]")
+
+
+def _sanitize_keep_node_ids(s: str) -> str:
+    """라이선스·호스트 정보 줄 거르기(`sanitize_line`): pytest 노드 ID 의 파일 경로·시험 이름만 그대로 두고 매개변수(`[…]` —
+    대괄호는 남기고 안을 거른다)와 노드 ID 밖은 고정 어휘로 거른다."""
+    if ".py::" not in s:
+        return sanitize_line(s)
+    out = []
+    for i, p in enumerate(_PYTEST_NODE_ID_SPLIT.split(s)):
+        if i % 2:
+            out.append(p)
+            continue
+        m = _NODE_PARAMS.match(p) if i else None  # 노드 ID 바로 뒤의 매개변수
+        if m:
+            out.append(f"[{sanitize_line(m.group(1))}]" if m.group(1) else "[]")
+            p = p[m.end():]
+        out.append(sanitize_line(p) if p else p)
+    return "".join(out)
+
+
+def _line_rule_hit(s: str) -> bool:
+    """라이선스·호스트 정보 줄인가 — 줄 전체(노드 ID 의 파일 경로·시험 이름 포함)에서 본다(`test_license_server[zbox99]`의
+    매개변수도 거른다). 잔류 검사의 키 낱말(`_KEY_PHRASES`)도 같이 본다."""
+    if _LICENSE_LINE.search(s) or _SENSITIVE_KEY.search(s):
+        return True
+    low = s.casefold()
+    return any(ph in low for ph in _KEY_PHRASES)
+
+
+def _mask_secret_kv(s: str) -> str:
+    """키 이름 규칙(`_SECRET_KV`: `token=…`, `password: …`). 키가 노드 ID 의 파일 경로·시험 이름 안에서 시작하면
+    (`test_b3_auth.py::test_x` — 파일명의 auth 뒤 `::`) 건너뛰고 그 노드 ID 뒤에서 다시 찾는다. 키가 노드 ID 밖이면 값이
+    노드 ID 꼴이어도(`token: hunter2.py::x`) 가린다."""
+    spans = _node_id_spans(s)
+    out, pos, start = [], 0, 0
+    while (m := _SECRET_KV.search(s, start)) is not None:
+        end = _span_end(m.start(1), spans)
+        if end is not None:
+            start = max(end, m.start() + 1)
+            continue
+        out.append(f"{s[pos:m.start()]}{m.group(1)}{m.group(2)}<redacted>")
+        pos = start = m.end()
+    return "".join(out) + s[pos:]
 
 
 #: 이 도구의 고정 어휘 가운데 하이픈 낱말. 짧은 이름(2자 도메인 마디 `LS`·`MS`, 3–4자 `dyna`·`mpi`)이 이 낱말의 일부일 때는
@@ -1196,9 +1279,8 @@ class Masker:
         low = _prefold(s)
         if "bearer" in low or "basic" in low:
             s = _BEARER.sub(lambda m: f"{m.group(1)}{m.group(2)}<redacted>", s)
-        if ("=" in s or ":" in s) and any(w in low for w in _SECRET_KV_WORDS):  # 노드 ID(파일명 `test_b3_auth.py`) 밖에서만
-            s = _outside_pytest_ids(lambda p: _SECRET_KV.sub(lambda m: f"{m.group(1)}{m.group(2)}<redacted>", p), s,
-                                    _PYTEST_NODE_ID_SPLIT)
+        if ("=" in s or ":" in s) and any(w in low for w in _SECRET_KV_WORDS):
+            s = _mask_secret_kv(s)  # 키가 노드 ID(파일명 `test_b3_auth.py`) 안에서 시작하면 건너뛴다
         if "/" in s or "\\" in s:
             s = self._mask_paths(s)
         if "@" in s:
@@ -1219,7 +1301,8 @@ class Masker:
             lambda p: _LONG_TOKEN.sub(lambda m: "<token>" if _is_mixed_token(m.group(0)) else m.group(0), p), s)
 
     def text(self, s: str) -> str:
-        """여러 줄 텍스트. 라이선스·호스트 정보 줄(과 값이 다음 줄로 넘어간 경우 그 줄)은 어휘 허용 목록으로 거른다."""
+        """여러 줄 텍스트. 라이선스·호스트 정보 줄(과 값이 다음 줄로 넘어간 경우 그 줄)은 어휘 허용 목록으로 거른다. 줄 판정은
+        줄 전체로 하고(`_line_rule_hit`), 거를 때 pytest 노드 ID 의 파일 경로·시험 이름만 그대로 둔다(`_sanitize_keep_node_ids`)."""
         if not s:
             return s
         s = normalize_text(s)
@@ -1227,15 +1310,15 @@ class Masker:
         carry = 0
         for line in s.split("\n"):
             masked = self._line(line)
-            bare = _blank_node_ids(line)  # 줄 규칙은 pytest 노드 ID(파일명·시험 이름의 license·hostname) 밖에서만 본다
-            key = _SENSITIVE_KEY.search(bare)
+            key = _SENSITIVE_KEY.search(_blank_node_ids(line))  # 값을 자를 키 자리는 노드 ID 밖에서 찾는다
             if key:  # 키까지만 남기고(어휘 허용 목록) 값은 가린다. 값이 다음 줄로 넘어갈 수 있으니 다음 줄도 거른다
                 tail = line[key.end():]
                 box = " |" if tail.rstrip().endswith("|") else ""
-                masked = sanitize_line(self._line(line[:key.end()])) + (f" <redacted>{box}" if tail.strip(" |:=") else tail)
+                masked = _sanitize_keep_node_ids(self._line(line[:key.end()])) + (
+                    f" <redacted>{box}" if tail.strip(" |:=") else tail)
                 carry = 1
-            elif carry or _LICENSE_LINE.search(bare):
-                masked = sanitize_line(masked)
+            elif carry or _line_rule_hit(line):
+                masked = _sanitize_keep_node_ids(masked)
                 carry = 0
             out.append(masked)
         return "\n".join(out)
@@ -1401,8 +1484,11 @@ def _has_long_token(s: str) -> bool:
 def _leaks_in(s: str, sensitive: Sequence[tuple[str, str]], strict: bool) -> list[str]:
     kinds: list[str] = []
     s = normalize_text(s)
-    keyed = s if strict else _blank_node_ids(s)  # 키 낱말 검사는 pytest 노드 ID(파일명·시험 이름) 밖에서만(Masker 와 같게)
-    low = keyed.casefold()
+    # 키 낱말은 줄 전체에서 찾고(Masker 와 같게), 키 뒤의 값은 pytest 노드 ID(파일 경로·시험 이름) 밖에서만 본다. 비밀 키
+    # 낱말이 노드 ID 안에 있으면(`test_b3_auth.py::…`) 건너뛴다 — 노드 ID 밖의 키는 값이 노드 ID 꼴이어도 본다
+    keyed = s if strict else _blank_node_ids(s)
+    low = s.casefold()
+    spans = [] if strict else _node_id_spans(low)
     if strict:
         if known_value_labels(s, sensitive):
             kinds.append("known_value")
@@ -1454,6 +1540,9 @@ def _leaks_in(s: str, sensitive: Sequence[tuple[str, str]], strict: bool) -> lis
     for w in _SECRET_WORDS:
         j = low.find(w)
         while j != -1:
+            if spans and (end := _span_end(j, spans)) is not None:
+                j = low.find(w, end)
+                continue
             rest = low[j + len(w): j + len(w) + 40]
             k = min((rest.find(c) for c in ":=" if c in rest), default=-1)
             if 0 <= k <= 12 and not any(c.isspace() for c in rest[:k].strip("\"' ")):
@@ -1529,20 +1618,93 @@ def _bomless_wide(raw: bytes) -> str | None:
     return None
 
 
+class MixedEncodingError(UnicodeError):
+    """한 파일에 인코딩이 섞였다(Windows PowerShell 5.1 의 `>>`는 기존 파일의 인코딩과 무관하게 UTF-16 LE 로 덧붙인다).
+    한쪽을 다른 인코딩으로 읽으면 깨진 글자(주로 한자)가 되어 이름을 가리지 못하고, 깨진 글자를 원래 인코딩으로 되돌리면
+    이름·경로가 복원된다."""
+
+
+#: 엄격 모드의 널 바이트 자리 검사 단위(바이트, 짝수 — UTF-16 코드 단위 경계)
+_ENC_BLOCK = 4096
+#: UTF-16 코드 단위의 두 바이트가 모두 이 값(널·탭·줄바꿈·인쇄 가능 ASCII)이면 「1바이트 글자 둘을 한 글자로 읽은 꼴」이다
+_PAIR_BYTES = frozenset([0, 9, 10, 13, *range(0x20, 0x7F)])
+#: U+0100 이상 글자의 연속(UTF-16 으로 읽은 비-UTF-16 구간은 널 바이트가 없어 통째로 한 연속이 된다)
+_WIDE_RUN = re.compile(r"[^\x00-\xff]+")
+#: 깨진 글자로 흔히 나오는 글자: CJK 통합 한자(확장 A·호환 포함)·사용자 정의 영역(Private Use)·대체 문자 U+FFFD·
+#: 보조 평면 한자(U+20000 이상)
+_GARBLE_RANGES = ((0x3400, 0x4DBF), (0x4E00, 0x9FFF), (0xE000, 0xF8FF), (0xF900, 0xFAFF), (0xFFFD, 0xFFFD),
+                  (0x20000, 0x10FFFF))
+_GARBLE_CHARS = re.compile("[%s]" % "".join(f"{chr(a)}-{chr(b)}" for a, b in _GARBLE_RANGES))
+
+
+def _byte_pair_run(run: str) -> bool:
+    """U+0100 이상 글자의 연속 하나가 1바이트 글자(ASCII)를 둘씩 묶어 읽은 꼴인가: 두 바이트가 모두 `_PAIR_BYTES`인 글자가
+    2개 이상이고 절반 이상. 일반 문장 부호·화살표·수학 기호·상자 그리기·도형(U+2000–2BFF)과 한글 호환 자모(U+3130–318F)는
+    정상 출력에 흔하므로 세지 않는다. 한글 음절(U+AC00–D7A3)은 바이트 쌍 꼴이 될 수 없다."""
+    pairs = counted = 0
+    for c in run:
+        u = ord(c)
+        if 0x2000 <= u < 0x2C00 or 0x3130 <= u < 0x3190:
+            continue
+        counted += 1
+        if u <= 0xFFFF and (u >> 8) in _PAIR_BYTES and (u & 0xFF) in _PAIR_BYTES:
+            pairs += 1
+    return pairs >= 2 and 2 * pairs >= counted
+
+
+def _garbled_line(line: str) -> bool:
+    """한 줄에 깨진 글자(`_GARBLE_CHARS`와 이름 없는 코드 포인트 — 미할당)가 비정상 비율로 나오는가: 3개 이상이고 공백 아닌
+    비ASCII 글자의 절반 이상, 그 가운데 대체 문자가 아닌 것이 2개 이상(대체 문자만 든 줄은 정보가 이미 지워졌으므로
+    거부하지 않는다)."""
+    hits = _GARBLE_CHARS.findall(line)
+    if len(hits) < 2:
+        return False
+    wide = [c for c in line if not c.isascii() and not c.isspace()]
+    unassigned = sum(1 for c in wide if not unicodedata.name(c, "") and not _GARBLE_CHARS.match(c))
+    bad = len(hits) + unassigned
+    return bad >= 3 and 2 * bad >= len(wide) and bad - hits.count(chr(0xFFFD)) >= 2
+
+
+def _mixed_encoding(body: bytes, codec: str, text: str) -> bool:
+    """엄격 모드(`--mask-file`)에서 읽은 파일에 다른 인코딩 구간이 섞인 흔적:
+    - UTF-8·cp949 로 읽었는데 널 바이트가 있다(UTF-16 구간이 덧붙었다).
+    - UTF-16 으로 읽었는데 블록(`_ENC_BLOCK` 바이트)마다 널 바이트 자리가 어긋난다: 상위 바이트 자리에 널이 하나도 없는 64바이트
+      이상 블록(ASCII 가 없다 — 비-UTF-16 구간), 하위 바이트 자리의 널이 상위 자리보다 많은 블록(정렬이 어긋난 UTF-16).
+    - UTF-16 으로 읽었는데 1바이트 글자를 둘씩 묶어 읽은 꼴의 연속이 있다(`_byte_pair_run` — 작은 비-UTF-16 구간).
+    - 어느 인코딩이든 디코딩 결과의 한 줄에 깨진 글자가 비정상 비율로 나온다(`_garbled_line`)."""
+    if codec in ("utf-8", "cp949"):
+        if b"\x00" in body:
+            return True
+    elif codec.startswith("utf-16"):
+        hi = 1 if codec == "utf-16-le" else 0
+        for i in range(0, len(body), _ENC_BLOCK):
+            block = body[i:i + _ENC_BLOCK]
+            hi_nul, lo_nul = block[hi::2].count(0), block[1 - hi::2].count(0)
+            if (hi_nul == 0 and len(block) >= 64) or (lo_nul > hi_nul and lo_nul >= 4):
+                return True
+        if any(_byte_pair_run(run) for run in _WIDE_RUN.findall(text)):
+            return True
+    return any(_garbled_line(ln) for ln in text.split("\n") if not ln.isascii())
+
+
 def read_text(p: Path, strict: bool = False) -> str:
     """텍스트 파일 읽기(줄바꿈은 `\\n`으로): BOM(UTF-8, UTF-16 LE/BE, UTF-32 LE/BE)과 BOM 없는 UTF-16·UTF-32(널 바이트
     비율)를 알아보고, 아니면 UTF-8, cp949 순서로 엄격하게 읽는다. 어느 것도 맞지 않으면 `strict`(`--mask-file` 입력)는
     `UnicodeError`(대체 문자로 읽으면 한글이 깨지면서 붙은 ASCII 이름이 남고 잔류 검사도 못 잡는다), 아니면(LS-DYNA 로그)
-    UTF-8 대체 문자로 읽는다."""
+    UTF-8 대체 문자로 읽는다. `strict`는 읽은 뒤 인코딩이 섞인 흔적(`_mixed_encoding`)이 있으면 `MixedEncodingError`
+    (깨진 글자로 읽지 않고 거부한다)."""
     raw = p.read_bytes()
     enc = next(((e, len(bom)) for bom, e in _BOMS if raw.startswith(bom)), None)
     wide = None if enc else _bomless_wide(raw)
     candidates = [enc] if enc else [(wide, 0)] if wide else [("utf-8", 0), ("cp949", 0)]
     for codec, skip in candidates:
         try:
-            return raw[skip:].decode(codec).replace("\r\n", "\n").replace("\r", "\n")
+            text = raw[skip:].decode(codec)
         except UnicodeDecodeError:
             continue
+        if strict and _mixed_encoding(raw[skip:], codec, text):
+            raise MixedEncodingError("mixed text encodings")
+        return text.replace("\r\n", "\n").replace("\r", "\n")
     if strict:
         raise UnicodeError("not UTF-8, UTF-16, UTF-32 or cp949 text")
     return raw.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
@@ -2506,6 +2668,11 @@ def _mask_file(path: Path, out_arg: str | None, masker: Masker, out_root: Path, 
         return 2
     try:
         raw_text = read_text(path, strict=True)
+    except MixedEncodingError:
+        _say("FAILED: the input file mixes text encodings (Windows PowerShell 5.1 '>>' appends UTF-16 to a file of "
+             "any encoding); nothing written. Save the whole pytest output in one go as UTF-8 (PowerShell: Out-File "
+             "-Encoding utf8, without '>>') or run scripts\\windows\\g3_pytest.bat.")
+        return 2
     except UnicodeError:
         _say("FAILED: the input file is not text in UTF-8, UTF-16, UTF-32 or cp949; nothing written. Save the pytest "
              "output as UTF-8 (PowerShell: Out-File -Encoding utf8) or run scripts\\windows\\g3_pytest.bat.")
