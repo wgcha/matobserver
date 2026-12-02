@@ -22,7 +22,10 @@ for _c in (E.SLOT_UNKNOWN, E.SLOT_UNASSIGNED, E.SLOT_NO_IDENTIFY, E.MODE_A_MULTI
 for _c in (E.TEST_TYPE_UNMAPPED, E.RUN_TEST_TYPE_MISMATCH, E.TEST_VARIANT_UNSUPPORTED, E.RUN_NOT_FOUND, E.RUN_UNREADABLE,
            E.CHANNEL_MISSING, E.DISPLACEMENT_CHANNEL_UNAVAILABLE, E.CHANNEL_UNIT_INVALID, E.INLINE_RUN_INVALID,
            E.SPECIMEN_DIMENSION_MISSING, E.SCALAR_INPUT_INVALID, E.SCALAR_RESPONSE_UNSUPPORTED, E.EXTENSOMETER_INVALID,
-           E.GEOMETRY_KIND_AMBIGUOUS):
+           E.GEOMETRY_KIND_AMBIGUOUS,
+           # (1.7) ⑤ 시험 데이터 조회에서 판정: inline 점 수 상한(run 을 싣지 않음), MatNexus 원본 /source (api.md §4.5.2)
+           E.CURVE_TOO_MANY_POINTS, E.SOURCE_NOT_AVAILABLE, E.SOURCE_FORMAT_UNSUPPORTED, E.SOURCE_FORMAT_MISMATCH,
+           E.SOURCE_TOO_LARGE):
     _STEP_BY_CODE[_c] = 5
 for _c in (E.CURVE_TOO_FEW_POINTS, E.CURVE_NOT_MONOTONIC, E.CURVE_NO_CONTACT, E.CURVE_NO_ELASTIC_REGION):
     _STEP_BY_CODE[_c] = 6
@@ -53,13 +56,22 @@ class ValidationFailed(MatObserverError):
         self.details = details
 
 
-def make_detail(code: str, message: str, *, field: str | None = None, **ctx: Any) -> dict[str, Any]:
+#: (1.7) `details[].context` 를 싣는 코드 (api.md §7.1·§7.4 — 1.6 코드는 context 가 없다)
+CONTEXT_CODES: frozenset[str] = frozenset({E.CURVE_TOO_MANY_POINTS}) | E.SOURCE_CONTENT_CODES
+#: 최상위 필드라 context 에 다시 넣지 않는 키 (api.md §7.1, result.md §4.10)
+ROUTING_KEYS: tuple[str, ...] = ("test_key", "run_id", "slot", "param")
+
+
+def make_detail(code: str, message: str, *, field: str | None = None, context: Mapping[str, Any] | None = None,
+                **ctx: Any) -> dict[str, Any]:
     d: dict[str, Any] = {"code": code, "message": message}
     if field:
         d["field"] = field
-    for k in ("test_key", "run_id", "slot", "param"):
+    for k in ROUTING_KEYS:
         if ctx.get(k) is not None:
             d[k] = ctx[k]
+    if context is not None:
+        d["context"] = {k: v for k, v in context.items() if k not in ROUTING_KEYS}
     return d
 
 

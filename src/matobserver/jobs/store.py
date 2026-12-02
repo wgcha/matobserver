@@ -26,6 +26,20 @@ ALL_STATUSES = frozenset({QUEUED, RUNNING, SUCCEEDED, FAILED, CANCELLED})
 KIND_JOB = "job"
 KIND_VERIFICATION = "recipe_verification"
 
+#: (1.7) HistoryItem 새 필드의 기본값 (api.md §4.11): 값이 없는 평가·1.6 이하에서 저장된 이력은 `stage_phase = null`, `run_detail = {}`.
+#: history 는 TEXT JSON 칸(`item_json`)이라 DB 마이그레이션 없이 저장된다(deploy.md §3.5).
+HISTORY_DEFAULTS: dict[str, Any] = {"stage_phase": None, "run_detail": {}}
+
+
+def history_item_out(item: Mapping[str, Any]) -> dict[str, Any]:
+    """저장된 history 항목 -> HistoryItem 응답(새 필드 기본값 채움)."""
+    out = dict(item)
+    for k, v in HISTORY_DEFAULTS.items():
+        if out.get(k) is None:
+            out[k] = dict(v) if isinstance(v, dict) else v
+    return out
+
+
 #: iter(완료된 해석 평가 수)에 세는 history 단계((1.4) friction_check 는 예산 포함, testspec.md §8.4). diagnostics·roundtrip·explicit_check 는 예산 밖이라 세지 않는다(api.md §4.9·§4.11).
 BUDGET_STAGES = frozenset({"elastic", "friction_check", "plastic", "joint"})
 
@@ -335,10 +349,11 @@ class JobStore:
         """history 행 추가(api.md §4.11 HistoryItem). iter/best_J 를 갱신한다: 예산 단계(elastic·plastic) 평가 수, ok 평가의 최소 J."""
         if "eval_index" not in item or "stage" not in item:
             raise ValueError("history item needs eval_index and stage")
+        stored = history_item_out(item)
         with self.db.tx() as c:
             c.execute(
                 "INSERT OR REPLACE INTO history (job_id, eval_index, stage, item_json) VALUES (?,?,?,?)",
-                (job_id, int(item["eval_index"]), str(item["stage"]), _dumps(dict(item))),
+                (job_id, int(item["eval_index"]), str(item["stage"]), _dumps(stored)),
             )
             rows = c.execute("SELECT stage, item_json FROM history WHERE job_id=?", (job_id,)).fetchall()
             n = 0
@@ -365,7 +380,7 @@ class JobStore:
             rows = c.execute(
                 f"SELECT item_json FROM history WHERE {where} ORDER BY eval_index LIMIT ? OFFSET ?", [*args, limit, offset]
             ).fetchall()
-        return [_loads(r["item_json"]) for r in rows], total
+        return [history_item_out(_loads(r["item_json"])) for r in rows], total
 
     def history_all(self, job_id: str) -> list[dict[str, Any]]:
         out, _ = self.history_page(job_id, stage=None, limit=1_000_000, offset=0)
