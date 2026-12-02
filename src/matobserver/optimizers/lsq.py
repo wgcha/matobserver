@@ -29,12 +29,22 @@
   못했으므로). 그 반복이 수렴으로 끝날 상황(단계가 `xtol` 아래·기울기 0·신뢰 반경 붕괴·작은 개선)이면 「정체」로 세고,
   같은 중심에서 고정 변수만 간격을 반으로 줄여(최소 1/16배) 다시 잰다(다른 열은 재사용; 고정이 풀리면 신뢰 반경·감쇠를
   초기 수준으로 되돌린다). 고정 열이 없는 반복이 한 번도 끼지 않은 채 정체가 `frozen_max_stalls`회를 넘으면 사유
-  `frozen`으로 끝낸다(`StopSignal.reason`은 `exhausted`, 사유 문자열은 `stop_detail()`·`state()["impl"]["stop_reason"]` —
-  엔진은 이 내부 사유를 잡 로그의 `stage end` 줄(`opt_stop=`)에만 남기고, 결과 JSON `per_stage.reason`은 계약 1.6대로
-  `converged`다 — 예산·정체 판정과 같은 평가에서 겹치면 엔진 사유).
+  `frozen`으로 끝낸다(`StopSignal(stop=True, reason="exhausted", detail="frozen")`). 결과 JSON `per_stage.reason`은 계약
+  1.6대로 `converged`이고 구분은 `reason_detail`(= `StopSignal.detail`)이다.
   고정이 풀린 변수의 간격은 반복마다 2배씩 원래 값으로 돌아간다. 잔차 0(J ≤ 1e-28)은 고정과 무관하게 수렴.
 * 횟수는 `state()["impl"]["robust"]`에 남는다: `retries`·`frozen_columns`·`frozen_stalls`·`scalar_fallbacks`·
   `rejected_trials`(벌점 시험점만 나와 채택하지 못한 횟수).
+
+종료 표기(계약 1.7, plugins.md §4.1 — 기록 전용, ask 수열과 무관):
+
+* `StopSignal.detail`: reason `converged` → `small_steps`·`radius_collapsed`·`zero_gradient`·`all_at_bounds`·
+  `no_trial_point`·`zero_objective`·`no_variables`, reason `exhausted` → `max_iter`·`frozen`. 멈추지 않았으면 `""`.
+  `stop_detail()`(엔진 로그 `opt_stop=`)은 같은 판정의 묶음 값(`converged`·`max_iter`·`frozen`, 멈추지 않았으면 `none`).
+* `diagnostics()`: `{iterations, retries, frozen_columns, frozen_stalls, scalar_fallbacks, rejected_trials, final_radius,
+  degraded}` — `iterations` = `state()["impl"]["iter"]`, `final_radius` = `state()["impl"]["radius"]`, 나머지 카운터 =
+  `state()["impl"]["robust"]`. `degraded`: (i) detail `frozen`, (ii) detail ∈ {`radius_collapsed`, `no_trial_point`}이고
+  `frozen_columns + scalar_fallbacks + rejected_trials > 0`, (iii) 마지막 야코비안(`state()["impl"]["model"]`, 잔차 모형)에
+  고정 열이 있음 — 하나라도 참이면 참.
 
 버전: 1.1.0 — 위 항목(차분 간격 하한·벌점 평가 야코비안 격리·고정 열 처리)으로 같은 입력의 제안점이 1.0.0과 달라질 수 있다
 (벌점·고정이 없는 응답에서는 차분 간격 하한만 차이 — 하한이 `fd_step_rel` 이하인 공간에서는 1.0.0과 같은 수열; 상태 형식은
@@ -91,7 +101,8 @@ class LeastSquares(BaseOptimizer):
         self._model: dict[str, Any] | None = None
         self._iter = 0
         self._small_steps = 0
-        self._stop_reason = "none"
+        self._stop_reason = "none"  # converged | exhausted(max_iter) | frozen — 1.0.0부터의 상태 값(호환 때문에 유지)
+        self._stop_detail = ""  # (1.7) StopSignal.detail — 종료한 판정의 세부 사유(plugins.md §4.1)
         self._fd_scale: list[float] = []  # 변수별 차분 간격 배율(고정되면 줄고, 풀리면 돌아온다)
         self._frozen_streak = 0  # 고정이 풀리지 않은 채 이어진 정체 횟수
         self._reuse: list[int] = []  # 고정 변수만 다시 재는 스텐실에서 직전 모형의 열을 그대로 쓰는 변수
@@ -218,7 +229,7 @@ class LeastSquares(BaseOptimizer):
         고정 열 재측정)."""
         assert self._center is not None
         if self._iter >= self.max_iter:
-            self._finish("exhausted")
+            self._finish("exhausted", "max_iter")
             return
         c = np.asarray(self._center["u"], dtype=float)
         d = self.codec.d
@@ -269,7 +280,7 @@ class LeastSquares(BaseOptimizer):
         self._plan = [self._entry(p, var) for p, var in pts]
         self._phase = "stencil"
         if not self._plan:  # d == 0
-            self._finish("converged")
+            self._finish("converged", "no_variables")
 
     def _build_model(self) -> bool:
         assert self._center is not None
@@ -372,13 +383,13 @@ class LeastSquares(BaseOptimizer):
             A = Jac.T @ Jac
             g = Jac.T @ rc
             if np.linalg.norm(g) <= 1e-300:
-                self._converged_or_stall()
+                self._converged_or_stall("zero_gradient")
                 return
             d = len(g)
             # 활성 집합: 경계에 붙어 있고 기울기가 바깥을 향하는 변수는 이번 단계에서 고정(사영 LM)
             free = np.array([not ((c[i] <= 1e-12 and g[i] > 0) or (c[i] >= 1 - 1e-12 and g[i] < 0)) for i in range(d)])
             if not np.any(free):
-                self._converged_or_stall()
+                self._converged_or_stall("all_at_bounds")
                 return
             Af = A[np.ix_(free, free)]
             gf = g[free]
@@ -409,7 +420,7 @@ class LeastSquares(BaseOptimizer):
             if all(np.max(np.abs(q - o)) > 1e-12 for o in uniq):
                 uniq.append(q)
         if not uniq:
-            self._converged_or_stall()
+            self._converged_or_stall("no_trial_point")
             return
         self._plan = [self._entry(q) for q in uniq]
         self._phase = "trial"
@@ -438,7 +449,7 @@ class LeastSquares(BaseOptimizer):
                 self._mu = max(self._mu / 3.0, 1e-10)
             self._radius = min(1.0, max(self._radius, 2.0 * step))
             if f_new <= 1e-28:
-                self._finish("converged")
+                self._finish("converged", "zero_objective")
                 return
             small = rel < self.ftol or step < self.xtol
             if frozen:
@@ -449,7 +460,7 @@ class LeastSquares(BaseOptimizer):
             else:
                 self._small_steps = self._small_steps + 1 if small else 0
                 if self._small_steps >= 2:
-                    self._finish("converged")
+                    self._finish("converged", "small_steps")
                     return
             self._plan_stencil()
         else:
@@ -459,7 +470,7 @@ class LeastSquares(BaseOptimizer):
             else:
                 self._radius = max(min(self._radius, step) * 0.25, 0.0)
             if self._radius < self.xtol or self._mu > 1e10:
-                self._converged_or_stall()
+                self._converged_or_stall("radius_collapsed")
                 return
             self._plan_trial()
 
@@ -475,35 +486,61 @@ class LeastSquares(BaseOptimizer):
         self._frozen_streak += 1
         self._robust["frozen_stalls"] += 1
         if self._frozen_streak > self.frozen_max_stalls:
-            self._finish("frozen")
+            self._finish("frozen", "frozen")
             return True
         return False
 
-    def _converged_or_stall(self) -> None:
-        """수렴으로 끝날 상황. 고정 열이 없으면 `converged`. 있으면 정체로 세고 같은 중심에서 고정 변수만 줄인 간격으로 다시 잰다."""
+    def _converged_or_stall(self, detail: str) -> None:
+        """수렴으로 끝날 상황(`detail` = 그 판정). 고정 열이 없으면 `converged`. 있으면 정체로 세고 같은 중심에서 고정 변수만
+        줄인 간격으로 다시 잰다."""
         frozen = self._frozen_now()
         if not frozen:
-            self._finish("converged")
+            self._finish("converged", detail)
             return
         self._small_steps = 0
         if self._stall_limit_reached():
             return
         self._plan_stencil(only=frozen)
 
-    def _finish(self, reason: str) -> None:
+    def _finish(self, reason: str, detail: str) -> None:
         self._phase = "done"
         self._plan = []
         self._stop_reason = reason
+        self._stop_detail = detail
 
-    def suggest_stop(self):
+    def suggest_stop(self) -> StopSignal:
         if self._phase == "done" and not self._pending_initial:
-            return StopSignal(stop=True, reason="converged" if self._stop_reason == "converged" else "exhausted")
+            return StopSignal(stop=True, reason="converged" if self._stop_reason == "converged" else "exhausted",
+                              detail=self._stop_detail)
         return StopSignal(stop=False, reason="none")
+
+    def diagnostics(self) -> dict[str, Any]:
+        """(1.7) 단계 통계(plugins.md §4.1, JSON 직렬화 가능). 엔진이 단계 종료 시 결과 `optimizer_stats`에 그대로 기록한다.
+        관찰 전용 — 상태·ask 수열을 바꾸지 않는다."""
+        rb = self._robust
+        detail = self._stop_detail if self._phase == "done" else ""
+        m = self._model
+        last_jac_frozen = bool(m and m.get("kind") == "gn" and m.get("frozen"))
+        tainted = int(rb["frozen_columns"]) + int(rb["scalar_fallbacks"]) + int(rb["rejected_trials"])
+        degraded = (detail == "frozen"
+                    or (detail in ("radius_collapsed", "no_trial_point") and tainted > 0)
+                    or last_jac_frozen)
+        return {
+            "iterations": int(self._iter),
+            "retries": int(rb["retries"]),
+            "frozen_columns": int(rb["frozen_columns"]),
+            "frozen_stalls": int(rb["frozen_stalls"]),
+            "scalar_fallbacks": int(rb["scalar_fallbacks"]),
+            "rejected_trials": int(rb["rejected_trials"]),
+            "final_radius": float(self._radius),
+            "degraded": bool(degraded),
+        }
 
     def stop_detail(self) -> str:
         """내부 종료 사유(엔진 `stage end` 로그의 `opt_stop`): `converged`·`max_iter`·`frozen`, 아직 끝나지 않았으면 `none`
         (그때는 엔진이 단계를 끝낸 것이고 엔진 사유 budget·wall_time·stagnation은 같은 줄의 `reason=`에 있다). 상태 값
-        `exhausted`(1.0.0부터 `max_iter` 소진에 쓰는 값, 상태 호환 때문에 그대로 둔다)는 `max_iter`로 낸다."""
+        `exhausted`(1.0.0부터 `max_iter` 소진에 쓰는 값, 상태 호환 때문에 그대로 둔다)는 `max_iter`로 낸다. `converged`는
+        `StopSignal.detail`의 수렴 계열 7개(`small_steps` … `no_variables`)를 묶은 값이다(plugins.md §4.1)."""
         return "max_iter" if self._stop_reason == "exhausted" else str(self._stop_reason)
 
     # ---- 상태 ----
@@ -512,7 +549,8 @@ class LeastSquares(BaseOptimizer):
             "phase": self._phase, "plan": _plain(self._plan), "center": _plain(self._center),
             "radius": self._radius, "mu": self._mu, "mode": self._mode, "model": _plain(self._model),
             "iter": self._iter, "small_steps": self._small_steps, "stop_reason": self._stop_reason,
-            "gn_off": self._gn_off, "robust": dict(self._robust), "fd_scale": list(self._fd_scale),
+            "stop_detail": self._stop_detail, "gn_off": self._gn_off, "robust": dict(self._robust),
+            "fd_scale": list(self._fd_scale),
             "frozen_streak": self._frozen_streak, "reuse": list(self._reuse),
         }
 
@@ -530,6 +568,9 @@ class LeastSquares(BaseOptimizer):
         self._iter = int(data["iter"])
         self._small_steps = int(data["small_steps"])
         self._stop_reason = data["stop_reason"]
+        # 1.7 이전 상태(키 없음): 묶음 값에서 정할 수 있는 것만 채운다(수렴 세부 사유는 알 수 없어 빈 문자열)
+        legacy = {"exhausted": "max_iter", "frozen": "frozen"}.get(self._stop_reason, "")
+        self._stop_detail = str(data.get("stop_detail", legacy))
         self._gn_off = bool(data.get("gn_off", self._mode == "scalar"))  # 1.0.0 상태: scalar 는 영구였다
         # 폴백 격리가 있던 1.1.0 개발판 상태: 오염 표시를 벌점으로 되돌리고 폴백 키·집계를 버린다
         for e in [*self._plan, *([self._center] if self._center is not None else [])]:

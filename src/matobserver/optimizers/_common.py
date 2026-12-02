@@ -195,7 +195,12 @@ def rng_restore(state: Mapping[str, Any]) -> np.random.Generator:
 
 
 class BaseOptimizer:
-    """ask/tell 공통 부분: 초기점 대기열, 이력, best, 상태 직렬화 골격."""
+    """ask/tell 공통 부분: 초기점 대기열, 이력, best, 상태 직렬화 골격.
+
+    (1.7) `StopSignal.detail`은 기본값 `""`(세부 사유 없음)이고, 선택 메서드 `diagnostics()`는 여기 두지 않는다 — 엔진은
+    `getattr`로 확인해 없으면 `{}`로 기록한다(plugins.md §4.1, 1.6 플러그인 호환). 세부 사유·단계 통계를 내는 최적화기
+    (`lsq`)만 직접 구현한다(`bo`·`random`은 1.6 그대로).
+    """
 
     name = "base"
     version = "0.0.0"
