@@ -827,7 +827,7 @@ def elastic_conversion(self, data: ElasticInput) -> ElasticConversion: ...
 | S17 | (1.4) `material_families`: `j2_plasticity` 외 family의 NeutralMaterial → `IncompatibleMaterial` | 통과 |
 | S18 | (1.4) 대칭 배율 출처: `specimen_mesh.symmetry = none`(stp)이면 매니페스트 quarter여도 배율 1, `field_percentile`(체적 가중 p90)이 기준 d3plot 픽스처 값과 일치(축대칭 요소 체적 2π·r_c·면적) | 통과 / ≤1e-9 |
 | S19 | (1.7, `lsdyna`) 라이선스 대기 분류: 가짜 배치 스크립트가 대기 문구만 쓰고 시간 초과까지 머무는 픽스처 — `license_wait_patterns`에 그 문구가 있으면 재시도 후 누적 초과 시 `LICENSE_TIMEOUT`·`license_waits ≥ 1`(`TIMEOUT` 아님), 패턴이 비었거나 binout 출력이 1건이라도 있거나 대기 문구 뒤에 `license_acquired_patterns` 문구가 있으면 `TIMEOUT`(1.6 동작) | 통과 |
-| S20 | (1.8) `elastic_kinematics`: 저장소 구현은 모두 선언 — `lsdyna` = (`poisson`, true, true), `surrogate_beam`·`surrogate_compression` = (`incompressible`, false, false). `surrogate_compression`의 무잡음 탄성 곡선(cylinder h₀/D₀ 1.0·1.5, μ 0·0.1·0.3)을 `compression.elastic_conversion`(선언 그대로, `max_slope_band` 창)으로 바꾸면 E 상대오차 ≤1e-3이고 μ와 무관(φ = 0). 선언 없는 가짜 어댑터(필드 없음 = None)도 기존 계약 테스트를 통과 | 통과 / ≤1e-3 |
+| S20 | (1.8) `elastic_kinematics`: 저장소 구현은 모두 선언 — `lsdyna` = (`poisson`, true, true), `surrogate_beam`·`surrogate_compression` = (`incompressible`, false, false). `surrogate_compression`의 탄성 구간 하중이 μ와 무관(μ 0·0.1·0.3 무잡음 곡선이 탄성 구간에서 비트 동일 — `end_friction = false` 선언의 근거). 선언 없는 가짜 어댑터(필드 없음 = None)도 기존 계약 테스트를 통과. 직접 산정 정확도는 엔진 완료 기준 O-50(module-boundaries.md) | 통과 |
 
 ### 5.3 MaterialModel
 
