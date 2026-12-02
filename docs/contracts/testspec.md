@@ -1,4 +1,4 @@
-schema_version: 1.8 · 상태: 초안(MINOR 1.8 — §8.9 탄성 직접 산정 `elastic_direct`: 모드 A 기본 `engine.elastic_method = direct`, 압축 진응력·로그변형률 + 마찰 보정, 굽힘 비례한도 창 + Timoshenko 보정, 솔버 탄성 운동학 선언, joint 기본 끔·μ 식별 압축은 joint, MatNexus 채택 E 대조. `femu` = 1.7 비트 동일. 1.7 항목은 그대로) · 2026-12-02
+schema_version: 1.8 · 상태: 초안(MINOR 1.8 — §8.9 탄성 직접 산정 `elastic_direct`: 모드 A 기본 `engine.elastic_method = direct`, 압축 진응력·로그변형률 + 마찰 보정, 굽힘 비례한도 창 + Timoshenko 보정, 솔버 탄성 운동학 선언, 모듈러스 종류별 E(굽힘 = flexural, 압축 = compressive — 각 시험 종류에서만 구하고 FE도 자기 종류 E로)·종류별 카드, joint 기본 끔·μ 식별 압축은 joint, MatNexus 채택 E는 종류·출처별 기록. `femu` = 1.7 비트 동일. 1.7 항목은 그대로) · 2026-12-02
 
 # TestSpec·응답 정의·정렬 규칙 계약
 
@@ -10,7 +10,7 @@ schema_version: 1.8 · 상태: 초안(MINOR 1.8 — §8.9 탄성 직접 산정 `
 
 (1.7, 2026-12-02) Verifier 검토와 사용자 결정 반영: 선택 목적 Φ 기본 켬(§8), 연속 실패 차단 시 잡 실패(§8.8), joint 예약 클램프·명시값 우선(§8.2), 2구간 예산 조건(§8.7), `max_slope_search_max_iter = 0` 의미 단일화(§5.2), 출력 간격의 빈 Ω1 처리·n_e 하한 연동(§5.3), MatNexus `/source` 원본 직접 조회의 변환 책임(§5.5).
 
-(1.8) 사용자 지시·결정(decisions 2026-12-02 D1–D5): 「탄성 구간은 곡선에서 직접 찾고 비선형 구간만 역공학」. 모드 A 기본은 탄성계수를 FE 없이 곡선에서 직접 산정하고(§8.9 `elastic_direct`) plastic 단계부터 FE로 맞춘다. 압축은 진응력·로그변형률 변환과 압판 마찰 보정, 굽힘은 비례한도 창과 Timoshenko 전단 보정이며, 보정 적용 여부는 솔버의 「탄성 운동학」 선언([plugins.md §4.2](plugins.md) `SolverCapabilities.elastic_kinematics`)이 정한다. direct 모드의 joint는 기본 끔(G3-17 게이트), 압축 μ 식별로 E가 정해지는 잡은 joint로 E를 정밀화한다. `engine.elastic_method = femu`는 1.7과 비트 동일(모드 B·frustum·stp는 항상 femu). 1.7 항목(§5.2 직선성 가드·§5.3·§5.4·§8.2 하한·§8.7·§8.8)은 그대로이며 direct 모드에서도 쓰인다 — 특히 3단계 맞춤 구간이 압축 E 창이 되므로 §5.2 직선성 가드가 E에 직접 걸린다. 수치 변경: 모드 A 잡의 E·테이블·J·평가 수(§8.9.13 측정). 1.7 요청은 그대로 받는다(새 요청 필드 `elastic`은 선택, [api.md §4.6.2](api.md)).
+(1.8) 사용자 지시·결정(decisions 2026-12-02 D1–D5): 「탄성 구간은 곡선에서 직접 찾고 비선형 구간만 역공학」. 모드 A 기본은 탄성계수를 FE 없이 곡선에서 직접 산정하고(§8.9 `elastic_direct`) plastic 단계부터 FE로 맞춘다. 압축은 진응력·로그변형률 변환과 압판 마찰 보정, 굽힘은 비례한도 창과 Timoshenko 전단 보정이며, 보정 적용 여부는 솔버의 「탄성 운동학」 선언([plugins.md §4.2](plugins.md) `SolverCapabilities.elastic_kinematics`)이 정한다. 탄성계수는 **모듈러스 종류별**로 그 종류의 시험에서만 구한다(사용자 결정 F1 — 굽힘 = flexural E, 압축 = compressive E). 여러 시험 결합 식별에서도 각 시험의 FE는 자기 종류 E로 돌고 소성 파라미터만 공동으로 맞추며, 결과 카드는 종류별로 따로 나온다(F3 — 같은 소성 테이블·계수에 E만 다름). direct 모드의 joint는 기본 끔(G3-17 게이트), 압축 μ 식별로 압축 E가 정해지면 그 압축 E를 joint로 정밀화한다. `engine.elastic_method = femu`는 1.7과 비트 동일(모드 B·frustum·stp는 항상 femu). 1.7 항목(§5.2 직선성 가드·§5.3·§5.4·§8.2 하한·§8.7·§8.8)은 그대로이며 direct 모드에서도 쓰인다 — 특히 3단계 맞춤 구간이 압축 E 창이 되므로 §5.2 직선성 가드가 E에 직접 걸린다. 수치 변경: 모드 A 잡의 E·테이블·J·평가 수(§8.9.13 측정). 1.7 요청은 그대로 받는다(새 요청 필드 `elastic`은 선택, [api.md §4.6.2](api.md)).
 
 (1.4) 2차 압축 TestSpec `compression`은 §13, μ 민감도 체크는 §8.4, 다중 시험 동시 피팅 규칙은 §8.5, 모드 B 탄소성은 §8.6, 압축 대리모델 G2 기준은 [module-boundaries.md §5.3](module-boundaries.md) O-22–O-28·O-37·O-38. 공학적으로 불확실한 기본값은 「G3 확인 항목」(G3-n, [module-boundaries.md §8.1](module-boundaries.md))으로 표시한다.
 
@@ -341,7 +341,7 @@ J_{r,i} = Σ_k w_k · e_{r,i,k}  +  λ_s · s_{r}                               
 | --- | --- | --- |
 | 탄성 단계 | w_plastic = 0 으로 계산(Ω1만). **해석은 탄성 전용 카드로 한다**: identify 슬롯의 `NeutralMaterial`에서 `table`을 제거해(MAT_001 등가) 넘긴다 — σy 초기값이 탄성 구간 곡선을 왜곡해 E가 편향되는 것을 막기 위함. fixed 슬롯은 기준 카드 그대로. (1.6) `toe_method = max_slope`이면 Ω1 중 x ≤ x_fit_hi − x₀인 격자점만 비교(§5.2 「탄성 단계 비교 구간」, 점 수 < `elastic_min_raw_points`면 Ω1 전체). (1.8) `femu` 모드와 direct 적용 밖 잡(모드 B·frustum·stp 등, §8.9.1)만 이 단계를 돈다 | — |
 | (1.8) 탄성 직접 산정 | direct 모드(기본, §8.9.1)에서는 elastic 단계 대신 FE 평가 없는 `elastic_direct` 상(phase)이 E를 곡선에서 정한다(§8.9). J 식은 쓰지 않는다 | `engine.elastic_method`(`direct`) |
-| 소성 단계 | 위 식 그대로(E 고정 — (1.8) direct 모드는 E = E_d, §8.9.10) | — |
+| 소성 단계 | 위 식 그대로(E 고정 — (1.8) direct 모드는 각 시험 FE에 자기 모듈러스 종류의 E_d,k, §8.9.10) | — |
 | 공동 재정밀화 단계(1.2) | 위 식 그대로, E와 소성 식별 변수를 함께(§8.2) | `engine.stages.joint.*` |
 | 정칙화(1.2) | **J는 데이터 잔차만이다(정의 불변)**. 테이블 정칙화 항 J_reg(§8.3)는 최적화기에 넘기는 목적값(`EvalOutcome.J` = J + J_reg, 잔차 벡터에 정칙화 잔차 추가)에만 더한다. history·결과의 `J`, `best_J`, `residuals`는 J_reg를 포함하지 않으며 J_reg는 `J_components.regularization`에 따로 기록 | `material.mat024_table.smoothing_weight` |
 | 해석 실패 | 곡선을 못 얻으면 J_{r,i} = `objective.failed_run_J`. 부분 곡선이 있으면 위 식 + 범위 부족 페널티 | `objective.failed_run_J`(10.0) |
@@ -408,7 +408,7 @@ J_reg   = Σ_slots Σ_i r_reg,i²
 | --- | --- | --- |
 | 대상 | 자기 μ 변수(`_test.{key}.mu`, §13.5)가 θ에 있는 시험 t마다. `friction.mode=fixed`이거나 `share_with`로 다른 시험 μ를 쓰는 시험은 대상 아님(공유 묶음은 리더 시험 하나로 체크하되 묶음 전 시험 케이스를 함께 해석) | `engine.stages.friction_check.enabled`(true). false면 체크 없이 식별 유지 |
 | 위치 | `elastic` 직후, `plastic` 전. phase·history `stage = friction_check` | — |
-| 재료 | identify 슬롯: E = elastic 단계 추정 E₁((1.8) direct 모드는 E₁ = E_d, §8.9 — μ 식별 압축의 마찰 보정은 μ 초기값 기준이며 체크가 μ를 고정하면 고정값이 곧 그 초기값이라 E_d를 다시 계산하지 않는다), 소성 변수 = plastic 단계 초기점(§13.10 직접 환산 힌트 → MaterialModel `initial_guess`). 탄소성 카드 전체(탄성 전용 카드 아님) | — |
+| 재료 | identify 슬롯: E = elastic 단계 추정 E₁((1.8) direct 모드는 E₁ = 그 압축 시험 종류의 E_d,compressive, §8.9 — μ 식별 압축의 마찰 보정은 μ 초기값 기준이며 체크가 μ를 고정하면 고정값이 곧 그 초기값이라 E_d를 다시 계산하지 않는다), 소성 변수 = plastic 단계 초기점(§13.10 직접 환산 힌트 → MaterialModel `initial_guess`). 탄소성 카드 전체(탄성 전용 카드 아님) | — |
 | 해석 | μ ∈ `testspec.compression.mu_check_values` = {μ_lo, μ_hi} 각 1회. μ_hi가 μ 변수 상한을 넘으면 상한으로 자른다. 그 시험(공유 묶음이면 묶음)의 케이스만 해석한다. 1회 = history 평가 1건 | `testspec.compression.mu_check_values`([0.0, 0.3]) |
 | 예산 | **`budget.max_evaluations`에 포함**, 잡 시작 시 2·(대상 시험 수)를 joint와 함께 예약(plastic 상한 = N − elastic 사용 수 − friction_check 사용 수 − joint 예약 — 체크가 plastic 직전에 끝나면 예약이 사용 수로 바뀐다, §8.2). 예약 후 plastic 몫 < 2이면 체크 생략 | — |
 | 지표 | d_t = mean_r [ ‖F_sim(μ_hi) − F_sim(μ_lo)‖₂,Ω2,r / ‖F_exp‖₂,Ω2,r ] (Ω2 = 시험측 소성 구간 격자, 해석 범위 밖 격자점 제외, 범위가 서로 다르면 공통 부분). 배럴링 스칼라 응답(§13.6)이 있으면 d_b = mean_r |D(μ_hi) − D(μ_lo)| / max(|D_exp − D₀|, `objective.scalar_baseline_floor_rel`·D₀)도 계산 | — |
@@ -427,11 +427,11 @@ J_reg   = Σ_slots Σ_i r_reg,i²
 | --- | --- | --- |
 | 슬롯 공유 | 같은 `slot` 이름 = 같은 재료 θ(`"{slot}.{param}"`). 요청 슬롯은 모든 시험 레시피 매니페스트에 있어야 한다(api.md §4.3 기존 규칙). 다른 재료는 다른 슬롯 이름 | — |
 | 결합 가중 | W_t = `tests[].weight`(기본 1.0). 각 J_t는 이미 시험 곡선 노름으로 정규화돼 있어 시험 종류 간 단위가 같다 | — |
-| 미교정 압축의 탄성 가중(decisions 2026-11-30) | 압축 시험 t가 크로스헤드·C 없음(`compliance.applied=false`, `reason=missing`)이고, 같은 잡에 **E를 정하는 다른 시험** u가 있으면(굽힘 C 교정 또는 처짐계, 압축 `strain` 채널, `region_weights.elastic > 0` — C 식별 시험은 E가 모두 고정된 잡에서만 가능하므로 해당 없음) t의 w_elastic을 자동으로 0으로 둔다. 요청 `tests[t].region_weights`가 있으면 그것이 우선(자동 조정 없음). 경고 `COMPRESSION_ELASTIC_WEIGHT_ZEROED`(context: 기준 시험 u 목록), 결과 `metadata.tests[].region_weights_applied = {elastic, plastic, source: "request"\|"default"\|"auto_uncalibrated_compression"}`. 설정 키는 engine 섹션이라 `config_hash`에 들어간다 | `engine.multi_test.zero_uncalibrated_compression_elastic`(true) |
+| 미교정 압축의 탄성 가중(decisions 2026-11-30) | 압축 시험 t가 크로스헤드·C 없음(`compliance.applied=false`, `reason=missing`)이고, 같은 잡에 **E를 정하는 다른 시험** u가 있으면(굽힘 C 교정 또는 처짐계, 압축 `strain` 채널, `region_weights.elastic > 0` — C 식별 시험은 E가 모두 고정된 잡에서만 가능하므로 해당 없음) t의 w_elastic을 자동으로 0으로 둔다. 요청 `tests[t].region_weights`가 있으면 그것이 우선(자동 조정 없음). 경고 `COMPRESSION_ELASTIC_WEIGHT_ZEROED`(context: 기준 시험 u 목록), 결과 `metadata.tests[].region_weights_applied = {elastic, plastic, source: "request"\|"default"\|"auto_uncalibrated_compression"}`. 설정 키는 engine 섹션이라 `config_hash`에 들어간다. (1.8) **direct 모드(§8.9)에서는 적용하지 않는다** — E가 모듈러스 종류별이라 압축 Ω1은 압축 E의 근거다(§8.9.2) | `engine.multi_test.zero_uncalibrated_compression_elastic`(true) |
 | 압축 단독(E 기준 시험 없음) | 가중 유지. `COMPLIANCE_MISSING`에 더해 경고 `COMPRESSION_E_UNRELIABLE`(짧은 시편의 크로스헤드 변위는 장비 변형이 시편 변형과 같은 자릿수일 수 있어 E가 크게 과소 추정될 수 있음 — C 교정, 압축계, 또는 아래 C 식별 옵션 권고), `metadata.uncertainty.notes`에 같은 코드 | — |
 | C 식별 옵션(기본 off) | 요청 `tests[].compliance.mode = identify`: 압축 시험의 C를 비재료 변수 `_test.{key}.compliance`[m/N]로 식별(§13.5.1). **모든 identify 슬롯의 E가 `fixed_value`로 고정된 잡에서만**(C와 E는 한 시험에서 비식별, decisions 2026-11-08) | `testspec.compression.compliance_bounds_m_per_n`([1e-9, 1e-5]) |
 | 잔차 결합(lsq) | 1.1 잔차 규약(plugins.md §4.1)의 scale(그 run·응답의 결합 가중: W_t, w_i, run 평균을 반영)을 시험 종류와 무관하게 그대로 쓴다. 스칼라 잔차도 같은 scale(§8 끝 문단) | — |
-| 단계 | elastic(모든 시험) → friction_check(μ 시험만, §8.4) → plastic(모든 시험, μ 포함) → joint(모든 시험, E + 소성 + μ). 평가 1회 = 모든 시험의 모든 케이스 해석 1회(friction_check만 예외). (1.8) direct 모드: elastic 대신 `elastic_direct`(FE 0회, 시험 간 결합은 §8.9.9 — 미교정 압축·μ 식별 압축은 다른 시험이 E를 정하면 결합에서 뺀다), joint는 §8.9.11 | — |
+| 단계 | elastic(모든 시험) → friction_check(μ 시험만, §8.4) → plastic(모든 시험, μ 포함) → joint(모든 시험, E + 소성 + μ). 평가 1회 = 모든 시험의 모든 케이스 해석 1회(friction_check만 예외). (1.8) direct 모드: elastic 대신 `elastic_direct`(FE 0회) — E는 **모듈러스 종류별**(굽힘·압축 각자, §8.9.9)이고 각 시험 FE는 자기 종류 E로 돈다. 소성·μ는 공동. joint는 종류별(§8.9.11) | — |
 | 비재료 변수 | μ는 시험별(`_test.{key}.mu`). 같은 압판·윤활 조건의 압축 시험끼리는 `friction.share_with`로 하나의 μ를 공유할 수 있다(종횡비가 다른 두 시험의 μ 공유는 μ–경화 분리에 유리) | — |
 | 유효 범위 | 슬롯별 εp_valid = 기여 시험별 최대값 중 최대(result.md §3.2 기존 규칙). 결과 `valid_range.test_keys`에 기여 시험 | — |
 | 식별성 | 사전 점검 n_cfg는 시험 종류가 다르면 다른 구성으로 센다(§9.2). 사후 진단은 결합 잔차 기준 | — |
@@ -488,7 +488,7 @@ J_reg   = Σ_slots Σ_i r_reg,i²
 
 ### 8.9 탄성 직접 산정 `elastic_direct` (1.8)
 
-근거: 사용자 지시·결정(decisions 2026-12-02): 탄성 구간은 곡선에서 시컨트·회귀 같은 직접 방법으로 찾고 비선형 구간만 역식별한다(D1 계약 1.8 분리, D2 모드 A 기본 `direct`, D3 joint 기본 끔 + G3 게이트, D4 μ 식별 압축은 FE로 E 정밀화, D5 MatNexus 채택 E는 대조값). 엔진은 순서만 정한다 — 변환·보정 식은 TestSpec([plugins.md §4.5](plugins.md) `elastic_conversion`), 보정을 켤지는 솔버의 탄성 운동학 선언([plugins.md §4.2](plugins.md) `SolverCapabilities.elastic_kinematics`), 창·회귀·품질·결합은 엔진 순수 모듈(`engine/elastic_direct.py`)이 맡는다. 설정 키는 모두 `engine.elastic_direct.*`(아래 표의 괄호 값이 기본)라 `config_hash`에 들어간다.
+근거: 사용자 지시·결정(decisions 2026-12-02): 탄성 구간은 곡선에서 시컨트·회귀 같은 직접 방법으로 찾고 비선형 구간만 역식별한다(D1 계약 1.8 분리, D2 모드 A 기본 `direct`, D3 joint 기본 끔 + G3 게이트, D4 μ 식별 압축은 FE로 E 정밀화, D5 MatNexus 채택 E는 대조값; F1 탄성계수는 모듈러스 종류별로 그 시험 종류에서만, F2 MatNexus·사용자 지정 등 출처가 다른 값은 종류·출처별로 나란히 기록하고 비교·경고하지 않음, F3 종류별 카드). 엔진은 순서만 정한다 — 변환·보정 식은 TestSpec([plugins.md §4.5](plugins.md) `elastic_conversion`), 보정을 켤지는 솔버의 탄성 운동학 선언([plugins.md §4.2](plugins.md) `SolverCapabilities.elastic_kinematics`), 창·회귀·품질·결합은 엔진 순수 모듈(`engine/elastic_direct.py`)이 맡는다. 설정 키는 모두 `engine.elastic_direct.*`(아래 표의 괄호 값이 기본)라 `config_hash`에 들어간다.
 
 #### 8.9.1 방법 선택과 적용 범위
 
@@ -497,19 +497,22 @@ J_reg   = Σ_slots Σ_i r_reg,i²
 | 방법 | 요청 `elastic.method`([api.md §4.6.2](api.md)) > 설정. `direct` = 이 절. `femu` = 1.7 단계 구조·수치 그대로(비트 동일 — [deploy.md §3.6](deploy.md)) | `engine.elastic_method`(`direct`) |
 | 적용 조건(전부) | (a) `materials.mode = A`. (b) 모든 시험의 TestSpec이 `elastic_support()`에서 지원(1.8 구현: 굽힘 `box`(크로스헤드·처짐계), 압축 `cylinder`·`box`(크로스헤드·압축계 — `strain` 채널이면 `extensometer` 없음)). frustum(단면이 높이에 따라 변함)·`layered_box`(모드 B)·`stp`·신율계(게이지 보정 미측정)는 지원 밖. (c) 선택 솔버가 `elastic_kinematics`를 선언. (d) 모든 시험 `analysis_mode = quasi_static` | — |
 | 조건 미충족 | 방법이 **설정 기본값**으로 `direct`인 잡: (a)·(b)·(d)는 경고 없이 `femu`로 돌고 결과 `metadata.elastic.method = femu`·`not_applicable = {reason, test_key}`(`mode_b` \| `geometry` \| `channel` \| `test_type` \| `dynamic`)을 기록한다(사용자 결정 D2). (c)는 경고 `ELASTIC_DIRECT_FALLBACK`(context `{scope: "job", reason: "kinematics_undeclared"}`) 후 `femu`(`not_applicable.reason = kinematics_undeclared`) — 선언 필드가 없는 1.7 이전 제3자 솔버 플러그인. 요청이 `elastic.method = direct`를 **명시**했는데 (a)–(d) 중 하나라도 어기면 400 `ELASTIC_METHOD_UNSUPPORTED`([api.md §7.4](api.md)) | — |
-| E가 외부 값 | identify 슬롯 E가 요청 `params.E.fixed_value`이거나(C 식별 옵션 §13.5.1 잡 포함) `elastic.source = matnexus_adopted`이면 직접 산정은 대조값으로만 계산한다(§8.9.10). `elastic.method = direct` 명시와 함께여도 거절하지 않는다 | — |
-| `femu` 모드의 직접 산정 | 적용 조건 (a)–(d)를 맞추면 대조값으로만 계산해 결과 `metadata.elastic.direct_reference`에 싣는다. 초기값 힌트·단계·경고(1.8 경고 5종 포함)에는 쓰지 않는다 — 1.7과 비트 동일 | — |
+| E가 외부 값 | identify 슬롯 E가 요청 `params.E.fixed_value`이거나(C 식별 옵션 §13.5.1 잡 포함) `elastic.source = matnexus_adopted`이면 직접 산정은 기록용으로만 계산한다(§8.9.10 — 종류·출처별로 나란히, 비교·경고 없음). `elastic.method = direct` 명시와 함께여도 거절하지 않는다 | — |
+| 모듈러스 종류 k | TestSpec 클래스 속성 `modulus_kind`([plugins.md §4.5.1](plugins.md)): `bending` → `flexural`, `compression` → `compressive`(확장 가능 enum, 예약 `tensile`). 같은 종류의 시험끼리만 E를 결합하고, 종류가 다른 E는 서로 결합·비교하지 않는다(사용자 결정 F1·F2) | — |
+| `femu` 모드의 직접 산정 | 적용 조건 (a)–(d)를 맞추면 기록용으로만 계산해 결과 `metadata.elastic.moduli.<k>.direct`에 싣는다(`used_source = fe`). 초기값 힌트·단계·경고(1.8 경고 4종 포함)에는 쓰지 않는다 — 1.7과 비트 동일. `femu`는 1.7처럼 E 하나를 모든 시험이 공유하고 카드도 하나다(F1·F3의 종류별 E·카드는 direct 모드 규칙) | — |
 
 #### 8.9.2 단계 구성 (direct 모드)
 
-| 잡 | 단계 | plastic 단계 이후 E |
+| 잡 | 단계 | plastic 단계 이후 E(종류 k마다) |
 | --- | --- | --- |
-| 모드 A 탄소성 — 굽힘, 압축 μ 고정(`friction.mode = fixed`)·공유, 다중 시험에서 μ 식별 압축 외 시험이 E를 정함(§8.9.9) | `elastic_direct`(FE 0회) → [`friction_check`] → `plastic`(E = E_d 고정) → [`joint` — §8.9.11 (ii), 기본 끔] | E_d (joint가 돌면 joint 최적) |
-| 모드 A 탄소성 — μ 식별 압축만 E를 정함 | `elastic_direct`(마찰 보정 β는 μ 초기값) → `friction_check` → `plastic`(E = E_d 고정) → `joint` 켬(§8.9.11 (i), 사용자 결정 D4). 체크가 μ를 고정(`fixed_insensitive`)하면 위 행과 같다 | joint 최적(E_d는 시작점) |
-| 모드 A 탄성 전용(identify 슬롯에 plastic 변수 없음, `mat001`) | `elastic_direct`만 + 최적점 기록 평가 1회(예산 밖, history `stage = elastic_direct`, 결과·artifact·왕복 검사용) | E_d |
+| 모드 A 탄소성 — 종류 k의 E_d,k가 직접 산정으로 닫힘(굽힘, μ 고정(`friction.mode = fixed`)·공유 압축, 같은 종류에 μ 고정 압축이 있는 μ 식별 압축 — §8.9.9) | `elastic_direct`(FE 0회, 종류마다 E_d,k) → [`friction_check`] → `plastic`(각 시험 FE는 자기 종류 E_d,k 고정, 소성 변수·μ만 공동 식별) → [`joint` — §8.9.11 (ii), 기본 끔] | E_d,k (joint가 돌면 joint 최적) |
+| 모드 A 탄소성 — 압축 종류의 시험이 모두 μ 식별 압축 | `elastic_direct`(압축 마찰 보정 β는 μ 초기값) → `friction_check` → `plastic`(압축 FE는 E_d,compressive, 다른 종류는 자기 E_d,k 고정) → `joint` 켬(§8.9.11 (i), 사용자 결정 D4 — 정밀화하는 것은 **압축 E만**, 다른 종류 E는 고정). 체크가 μ를 고정(`fixed_insensitive`)하면 위 행과 같다 | 압축: joint 최적(E_d,compressive는 시작점). 그 밖: E_d,k |
+| 모드 A 탄성 전용(identify 슬롯에 plastic 변수 없음, `mat001`) | `elastic_direct`만 + 최적점 기록 평가 1회(예산 밖, history `stage = elastic_direct`, 결과·artifact·왕복 검사용) | E_d,k |
 | E 외부 값(§8.9.1) | 1.7의 `fixed_value` 잡과 같은 단계(엔진 규칙 불변) | 외부 값 |
 | `femu`·적용 밖 | 1.7 그대로 | 1.7 |
 
+- **종류별 E 적용**(F1): 엔진은 평가마다 각 시험 케이스의 identify 슬롯 `NeutralMaterial.elastic.youngs_modulus`를 그 시험 종류의 E로 넣는다(MaterialModel `to_neutral`은 그대로, 엔진이 결과의 E만 바꾼다 — [plugins.md §3](plugins.md) R13). 잡에 종류가 둘 이상이면 θ의 E 변수 이름은 `"{slot}.E.{k}"`(joint에서 식별할 때만 θ에 들어감), 하나면 1.7 이름 `"{slot}.E"` 그대로. 소성 변수(테이블·계수)·비재료 변수는 모든 시험이 공유한다.
+- §8.5 「미교정 압축의 탄성 가중 자동 0」은 direct 모드에서 쓰지 않는다 — 압축 E는 압축 시험에서만 정해지고 그 시험 Ω1 기울기가 곧 압축 E의 근거다(압축 E를 joint로 정밀화할 때 Ω1이 필요하다. 측정: O-27형에서 이 규칙을 켠 채 압축 E를 joint로 풀면 압축 E가 +2.3%로 범위 끝에 붙는다). 요청 `region_weights`는 그대로 우선한다.
 - phase·`progress.stage`·history `stage` 값 `elastic_direct`(확장 가능 enum, [api.md §5](api.md)). `elastic_direct`에는 history 평가가 없다(탄성 전용 잡의 기록 평가 1회만).
 - 예산: 1.7 elastic 단계 상한 ceil(0.3·N)([plugins.md §4.1](plugins.md))은 쓰지 않는다. plastic 상한 = N − friction_check 사용 수 − joint 예약(§8.9.11). 권장 예산 N_rec(§8.2)은 d_e 항을 빼고, joint 예약이 없으면 d_j 항도 뺀다.
 - `ALL_INITIAL_RUNS_FAILED` 검사는 첫 FE 단계(`friction_check` 또는 `plastic`)의 처음 평가에 한다.
@@ -525,11 +528,11 @@ run r마다(시험측, 잡 시작 시 1회 — 시험측 전처리 고정 규칙
   ③ 창 W(§8.9.6) 안 원본 점으로  σ = E_app·ε + c  최소제곱 → E_app, SE_app, n_W, 반쪽 기울기 비 ρ_E   (§8.9.8)
   ④ E_r = K·E_app,  SE_r = K·SE_app       K = K_geom·K_fric·K_shear (운동학 선언이 끈 보정은 1, §8.9.7)
 시험 t:  E_t = mean_r E_r,  se_t (§8.9.9)
-슬롯:    E_d = Σ_{t∈U} E_t/se_t² / Σ_{t∈U} 1/se_t²          (모드 A identify 슬롯 1개, U = 결합 대상 시험 §8.9.9)
+종류 k:  E_d,k = Σ_{t∈U_k} E_t/se_t² / Σ_{t∈U_k} 1/se_t²     (모드 A identify 슬롯 1개, U_k = 종류 k의 결합 대상 시험 §8.9.9)
 ```
 
 - 순서는 컴플라이언스 보정 → 원점 → 변환 → 창이다. 회귀에 절편 c를 두므로 기울기는 x₀ 오차에 1차로 무관하고, x₀는 창 위치와 압축 변환(2차)에만 들어간다. C를 빼지 않으면 굽힘 G2에서 −0.44%(C·k = 1.8e-7 m/N × 24.4 kN/m, 계산).
-- 시험측만 계산한다(해석측 곡선에는 쓰지 않는다). 같은 input_hash → 같은 E_d.
+- 시험측만 계산한다(해석측 곡선에는 쓰지 않는다). 같은 input_hash → 같은 E_d,k. 아래에서 종류가 하나인 잡의 E_d,k를 그냥 E_d로 쓴다.
 
 #### 8.9.4 압축 (`cylinder`·`box`, 기준 길이 L_b = h₀)
 
@@ -587,53 +590,59 @@ run r마다(시험측, 잡 시작 시 1회 — 시험측 전처리 고정 규칙
 | 직선성 경고 | \|ρ_E − 1\| > max(`halves_tol`, 3·se_rel) → `ELASTIC_WINDOW_NONLINEAR`(run별, context `{halves_ratio, se_rel, window_rule}`) — MatNexus 곡률 경고와 같은 임계식. 창을 자동으로 줄이지 않는다(잡음 0.5%에서 완만한 꺾임 −1% 편향은 2차항 t-검정으로도 검출되지 않는다: t₀ −0.5 ~ −1.8, 측정) | `halves_tol`(0.15) |
 | run 실패 | n_W < `min_points`(MatNexus 기울기 모듈 최소 점 수와 같음), E_app ≤ 0 또는 비유한, 창이 빔(맞춤 점 없음 등), 변환 불가(ν 없음, x' ≥ h₀) → 그 run을 뺀다. 경고 `ELASTIC_DIRECT_FALLBACK`(context `{scope: "run", reason}`, `reason` ∈ `too_few_points` \| `nonpositive_slope` \| `empty_window` \| `no_poisson_ratio` \| `conversion_failed`) | `min_points`(5) |
 | 시험 실패 | 남은 run 0 → 그 시험을 결합에서 뺀다(`scope: "test"`, `reason: all_runs_failed`) | — |
-| 잡 실패 | 결합 대상(§8.9.9)이 비거나(`reason: no_test`), 요청 `params.E`에 lower·upper가 있고 E_d가 그 밖(`reason: out_of_bounds`) | — |
+| 잡 실패 | 어느 종류 k의 결합 대상(§8.9.9)이 비거나(`reason: no_test`, context `kind`), 요청 `params.E`에 lower·upper가 있고 어느 E_d,k가 그 밖(`reason: out_of_bounds`) | — |
 | 잡 실패 처리 | `on_failure = femu`(기본): 그 잡 전체를 1.7 단계(`femu`)로 돌리고 경고 `ELASTIC_DIRECT_FALLBACK`(context `{scope: "job", reason, ...}`), 결과 `metadata.elastic.method = femu`·`fallback`. `on_failure = error`: `EngineFailure(ELASTIC_DIRECT_FAILED)`(잡 `failed`, [api.md §7.3](api.md)). run·시험 실패는 두 설정 모두 진행 | `on_failure`(`femu`) |
 
 실패 처리 제안 근거: 품질 지표(SE·ρ_E) 미달은 경고만 낸다 — 직접 산정과 FE(femu)는 같은 탄성 구간 정보를 쓰므로 잡음 한계는 같고(측정: 대역 창 E ≈ FEMU E 산포), 미달을 FE로 넘겨도 나아지지 않는다. 점 부족·E ≤ 0·창 없음은 직접 산정의 전제가 깨진 것이고 FE 탄성 단계는 그런 곡선에서도 (경고와 함께) 값을 내므로 `femu` 자동 전환이 잡을 살린다. 전환은 결과에 항상 드러난다. 운영에서 전환을 원하지 않으면 `error`.
 
-#### 8.9.9 run·시험 결합
+#### 8.9.9 run·시험 결합 (모듈러스 종류별)
 
 | 항목 | 규칙 |
 | --- | --- |
 | run 평균 | E_t = mean_r E_r(남은 run, §12 T-4와 같은 산술평균). se_t² = max(Σ_r SE_r²/n², s_t²/n)(n = 남은 run 수, s_t = run E의 표본표준편차 — n ≥ 2일 때만 둘째 항). 곡선 안 잡음과 시편 간 산포 중 큰 쪽 |
-| 결합 대상 U | 잡의 모든 시험에서 아래를 뺀다. 단 빼면 U가 비는 경우에는 그 규칙을 적용하지 않는다(①, ② 순서로 판단). ① **미교정 압축**: 크로스헤드·C 없음(`compliance.applied = false`, `reason = missing`) — §8.5 미교정 압축 탄성 가중과 같은 조건(요청 `region_weights`와 무관). ② **μ 식별 압축**: 잡 시작 시 μ가 식별 변수인 압축 시험(`friction.mode = identify`와 그 μ를 쓰는 `share_with` 시험). 뺀 시험의 E_t는 결과 `combine.excluded[]`(`reason`: `uncalibrated_compression` \| `friction_identified`)에 기록 |
+| 결합 범위 | **같은 모듈러스 종류 k의 시험끼리만**(사용자 결정 F1). 종류가 다른 시험의 E는 서로 결합·대체하지 않는다 — 굽힘 E로 압축 E를 닫거나 그 반대로 하지 않는다 |
+| 결합 대상 U_k | 종류 k의 시험에서 아래를 뺀다. 단 빼면 U_k가 비는 경우에는 그 규칙을 적용하지 않는다(①, ② 순서로 판단). ① **미교정 압축**: 크로스헤드·C 없음(`compliance.applied = false`, `reason = missing`) — 같은 종류에 교정된 압축(C 있음·압축계)이 있을 때만 빠진다. ② **μ 식별 압축**: 잡 시작 시 μ가 식별 변수인 압축 시험(`friction.mode = identify`와 그 μ를 쓰는 `share_with` 시험) — 같은 종류에 μ 고정 압축이 있을 때만 빠진다. 뺀 시험의 E_t는 결과 `metadata.elastic.moduli.<k>.direct.excluded[]`(`reason`: `uncalibrated_compression` \| `friction_identified`)에 기록 |
 | 가중 | 역분산 1/se_t² |
-| μ 식별 압축만 남음 | ②를 적용하지 못해 U가 μ 식별 압축뿐이면 E_d는 μ 초기값 기준이고 §8.9.11 (i)로 joint가 E를 정한다(사용자 결정 D4) |
+| 미교정 압축만 남음 | ①을 적용하지 못해 U_compressive가 미교정 압축뿐이면 E_d,compressive는 겉보기(장비 변형 포함)다 — 경고 `COMPRESSION_E_UNRELIABLE`(§8.5)를 다른 종류 시험 유무와 무관하게 낸다 |
+| μ 식별 압축만 남음 | ②를 적용하지 못해 U_compressive가 μ 식별 압축뿐이면 E_d,compressive는 μ 초기값 기준이고 §8.9.11 (i)로 joint가 압축 E를 정한다(사용자 결정 D4). 다른 종류의 E는 영향을 받지 않는다 |
 
-②의 뜻: 압축 탄성 마찰 보정 β는 μ에 걸리는데 μ는 plastic 단계에서야 나온다(직접 산정만으로 닫히지 않음 — μ 초기값 보정 1회는 μ_true 0.15·0.3에서 J/J(참값) 1.29·2.16, μ̂로 재보정해 plastic을 한 번 더 돌려도 μ 0.3에서 1.31, 측정). 다른 시험(굽힘·μ 고정 압축)이 E를 정하면 그 E로 닫고 μ 식별 압축은 소성·μ에만 쓴다(G2 O-27 측정: E 0.14/0.50%, 테이블 0.93/1.93%, 평가 54 — joint를 켜면 0.28/0.91%, 1.35/3.30%, 94).
+②의 뜻: 압축 탄성 마찰 보정 β는 μ에 걸리는데 μ는 plastic 단계에서야 나온다(직접 산정만으로 닫히지 않음 — μ 초기값 보정 1회는 μ_true 0.15·0.3에서 J/J(참값) 1.29·2.16, μ̂로 재보정해 plastic을 한 번 더 돌려도 μ 0.3에서 1.31, 측정). 같은 압축 종류에 μ 고정 시험이 있으면 그 시험이 압축 E를 정하고, 없으면 압축 시험 안에서 FE(joint)로 정밀화한다. 굽힘 E로 압축 E를 닫지 않는다(사용자 결정 F1 — 1.8 초안의 「μ 식별 압축은 결합에서 빼고 굽힘 E로 닫음」 기본안은 삭제).
 
-#### 8.9.10 E 고정 방식과 출처
+#### 8.9.10 E 고정 방식·출처와 종류별 카드
 
-| 경우 | plastic 단계 이후 E | 직접 산정 | 결과 `metadata.elastic.source` |
+종류 k마다 E의 출처(사용자 결정 F2: 출처가 다르면 출처대로 기록):
+
+| 경우 | plastic 단계 이후 종류 k의 E | 직접 산정 | 결과 `metadata.elastic.moduli.<k>.used_source` |
 | --- | --- | --- | --- |
-| 기본(`elastic.source = computed`), E가 θ에 있음 | E_d를 E의 **단계 확정값**으로 둔다 — plastic 단계는 E를 E_d로 고정(§3 R3: 1.7의 「elastic 단계 최적값」 자리). joint가 돌면 E는 joint 변수(§8.9.11) | 본값 | `computed` |
-| 요청 `params.E.fixed_value` | 1.7 그대로(최우선 외부 E, θ에서 빠짐) | 대조값(`rel_diff` = E_d/fixed − 1) | `request_fixed` |
-| `elastic.source = matnexus_adopted` | MatNexus 채택 E([api.md §4.5.3](api.md) 조건·값)를 `fixed_value`처럼 쓴다(θ에서 빠짐, 단계는 `fixed_value` 잡과 같음). 결과 표기는 「겉보기 E(MatNexus 정의)」 — 압축 공칭 변환·마찰 미보정, 굽힘 전단 미보정 | 대조값 | `matnexus_adopted` |
-| `femu` | 1.7 | `direct_reference` | `femu` |
+| 기본(`elastic.source = computed`), E가 θ에 있음 | E_d,k를 종류 k E의 **단계 확정값**으로 둔다 — plastic 단계는 종류 k 시험의 E를 E_d,k로 고정(§3 R3: 1.7의 「elastic 단계 최적값」 자리). joint가 돌면 그 종류 E는 joint 변수(§8.9.11) | 본값 | `direct`(joint가 바꿨으면 `direct_joint`) |
+| 요청 `params.E.fixed_value` | 1.7 그대로(최우선 외부 E, θ에서 빠짐) — 한 값을 **모든 종류**에 쓴다(사용자 지정). 종류별 사용자 지정 값은 1.8에 없다 | 종류마다 기록(비교·경고 없음) | `user` |
+| `elastic.source = matnexus_adopted` | 종류 k 시험 run들의 MatNexus 채택 탄성률 — **같은 종류 값만**(굽힘 run의 `flexural_modulus` → flexural, 압축 run의 `compressive_modulus` → compressive, [api.md §4.5.3](api.md) 조건 ①–⑧)을 `fixed_value`처럼 쓴다(θ에서 빠짐). 표기는 「겉보기 E(MatNexus 정의)」 — 압축 공칭 변환·마찰 미보정, 굽힘 전단 미보정 | 종류마다 기록 | `matnexus_adopted` |
+| `femu` | 1.7(E 하나를 모든 시험이 공유, FE 식별) | 종류마다 기록 | `fe` |
 
-- 초기값 힌트: E가 θ에 있으면 엔진이 TestSpec `initial_hints()` 결과의 `E0`를 E_d로 바꿔 MaterialModel `initial_guess`에 넘긴다(TestSpec 식 §10.5·§13.10은 그대로, `sigma_y0`·`eps_p_max0`·`flow_*`는 바꾸지 않는다). 그래서 E 기본 범위가 [E_d/10, 10·E_d]가 된다. 요청 `params.E.initial`은 direct 모드에서 쓰이지 않는다(결과 `identified_params.E.initial` = E_d).
-- 결과 `identified_params.E`: `stage = elastic`, `value` = 최종 E(E_d 또는 joint 최적), `initial` = E_d. `termination.e_by_stage[].elastic` = E_d.
+- 결과 `metadata.elastic.moduli`(result.md §4.14)는 종류 k마다 출처별 값(`direct`, `matnexus_adopted`, `user`, `fe`)을 **나란히** 싣는다. 종류가 다른 값끼리, 출처가 다른 값끼리 비교·경고하지 않는다(F2 — 같은 종류·같은 정의라도 경고 대신 값만 기록).
+- **종류별 카드**(사용자 결정 F3, result.md §2 `cards[]`): 결과 카드를 종류 k마다 따로 낸다 — 소성 테이블·계수는 같고 `elastic.youngs_modulus`만 그 종류의 최종 E. 종류가 하나(단일 시험 포함)이거나 E가 모든 종류에 같은 경우(`femu`, 모드 B, `params.E.fixed_value`)에는 카드 1개(1.7과 같음). 1.7 필드 `card_blocks`는 **주 카드** = 요청의 첫 시험 종류의 카드.
+- 초기값 힌트: E가 θ에 있으면 엔진이 TestSpec `initial_hints()` 결과의 `E0`를 주 카드 종류의 E_d,k로 바꿔 MaterialModel `initial_guess`에 넘긴다(TestSpec 식 §10.5·§13.10은 그대로, `sigma_y0`·`eps_p_max0`·`flow_*`는 바꾸지 않는다). 요청 `params.E.initial`은 direct 모드에서 쓰이지 않는다.
+- 결과 `identified_params.E`(1.7 필드): 주 카드 종류의 E(`stage = elastic`, `value` = 최종 E, `initial` = E_d,k). 종류별 값은 `cards[]`·`metadata.elastic.moduli`. `termination.e_by_stage[]`는 종류별 원소(`kind`).
 
 #### 8.9.11 joint (direct 모드)
 
 | 항목 | 규칙 | 설정 키(기본) |
 | --- | --- | --- |
-| 실행 | (i) U가 μ 식별 압축뿐(§8.9.9)이고 `friction_check` 뒤에도 그 μ가 식별 변수로 남으면 **켬**(사용자 결정 D4). (ii) 그 밖에는 설정 — 기본 **끔**(사용자 결정 D3). G3-17 게이트에서 LS-DYNA 가상 시험의 \|E_joint/E_d − 1\|이 0.5%를 넘으면 기본을 `on`으로 바꾼다([module-boundaries.md §8.1](module-boundaries.md)). `engine.stages.joint.enabled = false`면 (i)·(ii) 모두 끔. 탄성 전용 잡은 생략 | `engine.elastic_direct.joint`(`off` \| `on`) |
-| E 범위 | (ii): [E_d·(1 − r), E_d·(1 + r)]. (i): [E_d(μ_hi)·(1 − r), E_d(μ_lo)·(1 + r)] — E_d(μ)는 U의 모든 시험 μ를 그 μ 변수의 상한 μ_hi(하한 μ_lo)로 두고 §8.9.4 β로 다시 계산한 E_d(마찰 보정 범위 전체를 덮는다. 범위 자체는 [미측정] — O-55에서 O-24 μ 0.3으로 확인). 운동학 `end_friction = false`면 (i)도 E_d·[1 − r, 1 + r]. 원 범위와 교집합 | `joint_e_bound_rel` r(0.02) |
+| 실행 | 종류마다 정한다. (i) U_compressive가 μ 식별 압축뿐(§8.9.9)이고 `friction_check` 뒤에도 그 μ가 식별 변수로 남으면 압축 E에 대해 **켬**(사용자 결정 D4). (ii) 그 밖의 종류(와 (i)이 아닌 압축)는 설정 — 기본 **끔**(사용자 결정 D3). G3-17 게이트에서 LS-DYNA 가상 시험의 \|E_joint/E_d − 1\|이 0.5%를 넘으면 기본을 `on`으로 바꾼다([module-boundaries.md §8.1](module-boundaries.md)). `engine.stages.joint.enabled = false`면 (i)·(ii) 모두 끔. 탄성 전용 잡은 생략. joint 단계 변수 = 켠 종류의 E(`"{slot}.E.{k}"`, 종류가 하나면 `"{slot}.E"`) + 소성·비재료 변수 전부. 켜지 않은 종류의 E는 joint에서도 E_d,k 고정 | `engine.elastic_direct.joint`(`off` \| `on`) |
+| E 범위 | 종류 k마다. (ii): [E_d,k·(1 − r), E_d,k·(1 + r)]. (i): [E_d(μ_hi)·(1 − r), E_d(μ_lo)·(1 + r)] — E_d(μ)는 U_compressive의 모든 시험 μ를 그 μ 변수의 상한 μ_hi(하한 μ_lo)로 두고 §8.9.4 β로 다시 계산한 E_d(마찰 보정 범위 전체를 덮는다. 범위 자체는 [미측정] — O-55에서 O-24 μ 0.3으로 확인). 운동학 `end_friction = false`면 (i)도 E_d·[1 − r, 1 + r]. 원 범위와 교집합 | `joint_e_bound_rel` r(0.02) |
 | 예산 | 잡 시작 시 joint가 돌 수 있으면((i) 후보가 있거나 (ii) `on`) 1.7 §8.2 규칙(하한·명시값 우선·클램프)으로 예약한다. `friction_check` 뒤 (i)·(ii) 모두 아니면 예약을 plastic 몫으로 돌린다 | — |
-| 그 밖 | 1.7 §8.2 그대로(초기점 = plastic 최적 θ, 최적화기, 정체·종료, 선택 목적 Φ 채택, `e_by_stage`) | — |
+| 그 밖 | 1.7 §8.2 그대로(초기점 = plastic 최적 θ, 최적화기, 정체·종료, 선택 목적 Φ 채택, `e_by_stage`). joint 채택(Φ_joint ≤ Φ_plastic)은 잡 전체로 한 번 판정한다 | — |
 | 근거(측정) | G2(해석식 대리모델)에서 끔이 테이블·E 모두 낫다 — 굽힘 O-5 table 테이블 최대 3.15%(joint ±2% 4.53%), 평가 57(81). joint는 편향을 회복한다(E +1.3% 출발 → 2.12/4.73%). 실솔버에서는 FE 모델 강성(요소·접촉 페널티·implicit 허용오차)과 해석식 E의 차가 G2에서 보이지 않고, 굽힘은 E 1%가 테이블 5–9%로 증폭된다(E +1% 고정 → 7.05–8.82%·J/J(참값) 1.38) — 그래서 G3 게이트 | — |
 
-#### 8.9.12 MatNexus 채택 E 대조 (사용자 결정 D5)
+#### 8.9.12 MatNexus 채택 E 기록 (사용자 결정 D5·F2)
 
 | 항목 | 규칙 | 설정 키(기본) |
 | --- | --- | --- |
-| 대상 | MatNexus run 중 채택한 처리 결과가 있는 run(조회·필드는 [api.md §4.5.3](api.md) — 굽힘 `flexural_modulus`, 압축 `compressive_modulus`). inline run은 없음 | `matnexus.elastic_reference_fetch`(true) |
-| 비교 | run r: d_r = E_mx,r/E_r − 1(E_r = §8.9.3 ④ 보정 뒤 run 값). 시험 t: d_t = mean_r E_mx,r / mean_r E_r − 1(같은 run 집합 — MatNexus 값이 있고 직접 산정이 성공한 run) | — |
-| 경고 | \|d_t\| > `matnexus_mismatch_rel` → `ELASTIC_MATNEXUS_MISMATCH`(시험별, context `{matnexus_value, direct_value, rel_diff, runs, methods, stale_runs, comparable}`). `comparable` = 그 run들이 모두 api.md §4.5.3 출처 조건을 만족하는지. MatNexus 값은 정의가 다르다 — 압축은 공칭 변환·컴플라이언스·마찰 미보정, 굽힘은 전단 미보정이고, 기본 압축 방법(할선 10%, 고무·폼 관례)은 G2 폴리머에서 −71%(측정). 차이의 크기가 그 정의 차인지는 context로 판단한다 | `matnexus_mismatch_rel`(0.03) |
-| 조회 실패·없음 | 대조값 없음(`matnexus_reference.status` = `failed` \| `none` \| `not_matnexus` \| `disabled`). 잡은 진행하고 경고는 없다 | — |
-| `femu` 모드·E 외부 값 | 같은 값을 기록하되(비교 대상은 `direct_reference`·대조 직접 산정) 경고는 내지 않는다(femu = 1.7 결과와 같은 경고 집합) | — |
+| 대상 | MatNexus run 중 채택한 처리 결과가 있는 run(조회·필드는 [api.md §4.5.3](api.md)). 값의 종류는 run의 시험 종류로 정해진다 — 굽힘 run `flexural_modulus` → flexural, 압축 run `compressive_modulus` → compressive(인장 run이 들어오는 시험 종류가 생기면 `tensile`). inline run은 없음 | `matnexus.elastic_reference_fetch`(true) |
+| 기록 | `metadata.elastic.moduli.<k>.matnexus_adopted`에 run별 값·방법·구간·점 수·R²·`stale`·출처 조건 충족 여부(`eligible`)와 run 평균을 싣는다. 같은 종류의 직접 산정·사용자 지정 값과 **나란히** 둔다 | — |
+| 비교·경고 | **하지 않는다**(사용자 결정 F2 — 1.8 초안의 `ELASTIC_MATNEXUS_MISMATCH` 3% 경고 삭제). 종류가 다른 값(예: MatNexus 굽힘 탄성률 대 matobserver 압축 E)은 같은 칸에 섞지 않는다. MatNexus 값은 정의가 다를 수 있다(압축 공칭 변환·컴플라이언스·마찰 미보정, 굽힘 전단 미보정, 기본 압축 방법 할선 10% — G2 폴리머 −71%, 측정) — 판단은 기록된 방법·구간으로 사람이 한다 | — |
+| 조회 실패·없음 | 값 없음(`status` = `failed` \| `none` \| `no_modulus` \| `not_matnexus` \| `disabled`). 잡은 진행하고 경고는 없다 | — |
+| `femu` 모드·E 외부 값 | 같은 방식으로 기록 | — |
 
 #### 8.9.13 측정 근거 (설계 측정 2026-12-02, 대리모델 G2, 잡음 0.5%, 13시드)
 
@@ -644,14 +653,14 @@ run r마다(시험측, 잡 시작 시 1회 — 시험측 전처리 고정 규칙
 | 굽힘 O-5 `mat024_table` | 0.27/0.91 · 2.17/4.56 · 1.000 · 88 | **0.14/0.50 · 2.00/3.15 · 1.088 · 57** | 0.27/0.91 · 2.09/4.53 · 81 |
 | 굽힘 O-5 `mat024_coeff` | 0.27/0.90 · 1.68/4.64 · 1.000 · 86 | 0.14/0.50 · 1.11/3.39 · 1.089 · 43 | 0.27/0.91 · 1.57/3.65 · 67 |
 | 굽힘 O-4 `mat001` | 0.19/0.32 · 8 | 0.07/0.26 · 0 | — |
-| O-27 `mat024_table`(굽힘 + μ 식별 압축) | 0.29/0.91 · 1.35/3.30 · 1.022 · 98 | 0.14/0.50 · 0.93/1.93 · 1.068 · 54 | 0.28/0.91 · 1.35/3.30 · 94 |
 | O-22 `mat001` 5000 | 0.07/0.11 · 8 | 0.03/0.14 · 0 | — |
 | O-23 h₀/D₀ 1.0 table 5000 / 2000 | 0.31/0.97 · 1.65/3.39 · 1.034 · 106 / 0.57/1.64 · 1.58/3.79 · 1.046 · 108 | 0.22/0.84 · 1.76/3.50 · 1.048 · 64 / 0.53/1.39 · 1.72/4.13 · 1.065 · 71 | 0.31/0.97 · 1.85/3.42 · 104 |
 | O-23 h₀/D₀ 1.5 table 5000 / 2000 | 0.38/1.40 · 1.71/3.70 · 111 / 0.45/1.61 · 1.21/3.66 · 108 | 0.18/0.88 · 1.89/3.74 · 72 / 0.52/1.06 · 1.06/4.01 · 70 | 0.39/1.40 · 1.77/3.70 · 105 |
 | O-24 μ 0.05 / 0.15 / 0.3 table 5000(μ 식별 — 1.8 기본은 오른쪽 열) | 0.49/1.06 · 1.43/2.33 / 0.68/1.15 · 1.85/3.82 / 0.23/0.59 · 1.52/2.69 | 0.17/0.89 · 1.59/2.37 / 0.21/0.84 · 1.42/3.79 / 0.23/1.16 · 1.68/2.66 | 0.49/1.10 · 1.45/2.32 · 103 / 0.71/1.25 · 1.85/3.81 · 108 / 0.23/0.59 · 1.65/2.67 · 106 |
 | 무잡음(O-22·O-23·O-24 μ 0.3 5000·2000, 굽힘 O-4·O-5) | — | \|E\| ≤ 0.017%(1.8 계약 작성 시 측정) | — |
 
-- 평가 수: joint 끔 기준 굽힘 −35%(table)·−50%(coeff), 압축 μ 고정 −33 ~ −40%, O-27 −45%, 탄성 전용 −100%. elastic 단계 자체는 6–10평가뿐이고 절감의 대부분은 joint 제거(24–40평가).
+- **O-27형(굽힘 + μ 식별 압축, 1.8 규칙 = 종류별 E — F1)** [측정, 1.8 계약 개정 시: 몽키패치로 굽힘 케이스 E = 굽힘 직접 E 고정, 압축 E = 압축 직접 E(ν_k 0.5) 시작 → joint ±2%(D4), §8.5 자동 0 끔, 13시드]: `mat024_table` 굽힘 E 0.14/0.50% · 압축 E 최종 0.72/1.13%(직접 0.21/0.84%) · 테이블 1.35/1.93% · J/J(참값) ≤1.019 · \|Δμ\| 0.0035/0.0122 · 평가 110, `mat024_coeff` 0.14/0.50 · 0.66/1.13 · 0.65/1.85% · ≤1.007 · 80. 참고: joint 없이 압축 E = 직접 E 고정이면 table 압축 E 0.21/0.84%·테이블 1.35/1.97%·70평가(D4 밖이라 기본이 아님). §8.5 자동 0을 켠 채 같은 구조로 풀면 압축 E가 +2.27%(범위 끝)로 붙는다(2시드) — direct 모드에서 그 규칙을 끄는 근거. 1.7 방식(E 공유 FE) O-27 table: E 0.29/0.91%·테이블 1.35/3.30%·98평가.
+- 평가 수: joint 끔 기준 굽힘 −35%(table)·−50%(coeff), 압축 μ 고정 −33 ~ −40%, 탄성 전용 −100%. elastic 단계 자체는 6–10평가뿐이고 절감의 대부분은 joint 제거(24–40평가).
 - μ 오차(O-24·O-27)는 모든 구성에서 같다(중앙 ≤0.006·최대 ≤0.020).
 - **E 편향 민감도**(E를 참값 × (1 + b)로 고정, joint 끔): 굽힘 O-5 table b = ±1% → 테이블 5.33–5.77/7.05–8.82%·J/J(참값) 1.38, +1.3% → 7.03/10.47%·1.52, ±2% → 8.87–11.33/9.48–14.46%·1.86–1.94. 압축 O-23 table 5000 ±0.5% → J비 1.07–1.10, ±1% → 1.14–1.19, ±2% → 1.34–1.40. 직접 E의 허용 편향은 굽힘 ≈ ±0.5%, 압축 ≈ ±1%. joint ±2%는 +2%·−2%·+1.3% 출발을 회복한다(압축 1.31/3.39·1.66/3.53%, 굽힘 2.12/4.73%).
 - **탄성 마찰을 넣은 대리모델**(시험·식별 모두 F_탄성 × (1 + β_FE)): O-23 h₀/D₀ 1.0 μ 0.1 고정에서 무보정 E +3.09/4.06%·J비 1.547 → β 보정 0.42/1.36%·1.024·평가 73(femu 0.54/1.55%·117). μ 식별 μ 0.3: β(μ 초기값) 보정만으로 +5.84/6.73%·J비 2.157 → §8.9.9 ②·§8.9.11 (i)의 근거.
@@ -801,7 +810,8 @@ n차 고속 TestSpec은 같은 `reference_strain_rate()`로 시험별 ε̇를 �
 | T-23 | (1.8) 직접 산정 기본 창(압축 `max_slope_band`, 굽힘 `prop_limit`)은 G2(날카로운 항복) 기준이다. 완만한 꺾임에서는 압축 대역 창이 −1 ~ −1.6%로 편향되고 비례한도 창은 −0.4%이며, 잡음 0.5%에서는 통계적으로 검출되지 않는다(§8.9.6·§8.9.8). 실재료 기본 창은 G4-3 실데이터로 다시 정한다 | 가정(G4 조정) |
 | T-24 | (1.8) 보정식은 근사다: 압축 마찰 β = 0.7·ν·μ·D₀/h₀(독립 축대칭 FE 대비 상대오차 ≤9%, ν 0.30–0.45·h/D 0.5–2·μ ≤ 0.2 미끄럼), 굽힘 Timoshenko(2D FE 대비 잔차 크로스헤드 +0.13%p·처짐계 +0.38%p, L/h 16). 3D(b/h 2.5)·실제 접촉 페널티·요소 정식화 차와 각기둥 등가 지름은 미측정 — G3-18 | 가정 |
 | T-25 | (1.8) direct 모드 joint 기본 끔(사용자 결정 D3)은 해석식 대리모델 G2 근거다. 실솔버에서 직접 E와 FE 모델 유효 강성의 차가 0.5%를 넘으면 기본을 켬으로 바꾼다 — G3-17 판정 | 가정(G3 게이트) |
-| T-26 | (1.8) MatNexus 채택 E는 대조값이 기본이고 출처 선택(`elastic.source = matnexus_adopted`)은 조건부다(사용자 결정 D5, api.md §4.5.3). MatNexus는 run마다 E를 자동 계산하지 않으며(처리 레시피 실행·채택이 있어야 생김) 정의가 다르다(압축 공칭·무보정, 굽힘 전단 무보정) | 확정 |
+| T-26 | (1.8) MatNexus 채택 E는 종류·출처별 기록이 기본이고(비교·경고 없음, 사용자 결정 F2) 출처 선택(`elastic.source = matnexus_adopted`)은 같은 종류·조건부다(D5, api.md §4.5.3). MatNexus는 run마다 E를 자동 계산하지 않으며(처리 레시피 실행·채택이 있어야 생김) 정의가 다르다(압축 공칭·무보정, 굽힘 전단 무보정) | 확정 |
+| T-27 | (1.8) 탄성계수는 모듈러스 종류별(굽힘 flexural·압축 compressive)로 그 종류의 시험에서만 구하고, 소성 테이블·계수는 시험 종류와 무관하게 하나라고 본다(사용자 결정 F1·F3). 종류 간 E 차(이방성·겉보기 효과·보정식 오차)는 카드별 E로 남기며 소성 쪽은 J2 등방 가정 그대로 | 확정 |
 
 ## 13. 압축 TestSpec `compression` (2차, 1.4)
 
@@ -1026,3 +1036,4 @@ k₀ = 3단계 기울기(보정 후), F_e = F(x_e), A₀ = 초기 단면적(cyli
 | 1.6 → 1.7 | 2026-12-02 | (3차 Verifier 검토·메인 결정 반영) 머리말 「수치를 바꾸는 1.7 규칙」에 §5.2 직선성 가드·§5.4 R 보정 추가(deploy.md §3.5 5·6번과 일치), §8.4 예산 행 「friction_check 사용 수」, §8.8 「폴백 표시」(벌점 시험점 거절은 중심이 벌점이 아닐 때만, 중심 방식 전환 시 전체 재측정)·「단계 종료 사유」(로그 키 `opt_stop`, 엔진 종료는 `none`) |
 | 1.6 → 1.7 | 2026-12-02 | (사용자 결정) §8.8 「폴백 표시」 → 「폴백 평가」: `lsq` 폴백 격리·`components["fallback_used"]` 제거(폴백 평가는 1.6처럼 구별 없이 전달, 기록은 history·결과·경고·엔진 로그). 「단계 종료 사유」·「수렴 품질 경고」: 최적화기 정지와 예산 소진이 같은 평가에서 겹치면 최적화기 정지 우선(로그 `opt_stop`과 일치) |
 | 1.7 → 1.8 | 2026-12-02 | 사용자 결정 D1–D5(탄성 직접 산정): **§8.9 신설** — 방법 선택(`engine.elastic_method` 기본 `direct`, `femu` = 1.7 비트 동일)·적용 범위(모드 A, 굽힘 box·압축 cylinder/box 크로스헤드·압축계, 운동학 선언, 준정적), 단계 구성(`elastic_direct` 상 FE 0회 → [friction_check] → plastic → joint), 산정 절차(C 보정 → 원점 → 변환 → 창 회귀 → 보정), 압축 진응력·로그변형률(ν_k) + 마찰 보정 β = 0.7·ν·μ·D₀/h₀, 굽힘 공학 변환 + Timoshenko, 창 규칙 5종(`max_slope_band`·`prop_limit`·`iso_chord`·`stress_band`·`user`), 운동학 선언에 따른 보정, 품질 지표(se_rel·반쪽 기울기 비)·실패 처리(`on_failure` `femu`·`error`), run·시험 결합(역분산, 미교정·μ 식별 압축 제외), E 고정 방식·출처(`fixed_value` 최우선, `matnexus_adopted` 조건부), direct joint(기본 끔·μ 식별 압축이면 켬, E 범위 ±2%·마찰 범위), MatNexus 채택 E 대조(3%), 측정 근거. §8 표 `elastic_direct` 행, §8.2·§8.4·§8.5 direct 모드 주, §10.5·§13.10 E0 힌트 주, §11 확장(전단 G → E, 고속 적용 밖), §12 T-23–T-26. 새 설정 키 `engine.elastic_method`·`engine.elastic_direct.*`·`testspec.{bending,compression}.elastic_window`는 `config_hash`에 들어간다. **수치 변경**: 기본 설정에서 모드 A 잡의 E·테이블·J·평가 수가 바뀐다(§8.9.13). 1.7 동작은 `engine.elastic_method: femu`(deploy.md §3.6) |
+| 1.7 → 1.8 | 2026-12-02 | (사용자 결정 F1–F3 반영) **모듈러스 종류별 E**(F1): §8.9.1 종류 k(`modulus_kind`), §8.9.2 각 시험 FE는 자기 종류 E·소성·μ만 공동·θ 이름 `"{slot}.E.{k}"`·§8.5 자동 0을 direct에서 끔, §8.9.3 E_d,k, §8.9.9 결합은 같은 종류끼리(미교정·μ 식별 압축 제외는 같은 종류 안에서만, 굽힘 E로 압축 E를 닫는 초안 기본안 삭제), §8.9.11 joint 종류별(μ 식별 압축은 압축 E만), §8.4·§8.5·§8 표 문구. **출처별 기록**(F2): §8.9.10 출처 `direct`·`matnexus_adopted`·`user`·`fe`, §8.9.12 비교·경고 없음(`ELASTIC_MATNEXUS_MISMATCH`·`engine.elastic_direct.matnexus_mismatch_rel` 삭제), MatNexus 값은 같은 종류에만. **종류별 카드**(F3): §8.9.10. §8.9.13 O-27형을 종류별 E로 다시 측정(압축 E 최종 0.72/1.13%, 테이블 1.35/1.93%), T-26 갱신·T-27 |
