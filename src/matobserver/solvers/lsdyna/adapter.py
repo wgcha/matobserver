@@ -26,6 +26,11 @@
 추출기, `material_families = {"j2_plasticity"}`(다른 family → IncompatibleMaterial). core 1.4 타입 반영 전에는 새 필드를
 `getattr` 기본값(1.3 의미)으로 읽고, 새 capabilities 필드는 core 에 있을 때만 채운다(클래스 속성 `MODEL_DIMENSIONS`·
 `MATERIAL_FAMILIES`로도 노출).
+
+(1.8, 버전 1.2.0) 탄성 운동학 선언 `capabilities().elastic_kinematics = ElasticKinematics("poisson", True, True)`
+(plugins.md §4.2, 계약 S20·module-boundaries.md S-23): 연속체 FE는 탄성 구간에서 카드 ν의 포아송 횡변형·압판(지그)
+마찰·보 전단과 지지 압입을 모두 담는다 → 엔진이 TestSpec 보정(K_fric·K_shear)을 켠다. 선언만 더했고 덱·실행·추출
+경로는 1.7(1.1.0)과 같다(클래스 속성 `ELASTIC_KINEMATICS`로도 노출).
 """
 
 from __future__ import annotations
@@ -41,6 +46,7 @@ from ...core.errors import FALLBACK_EXPLICIT_USED, MatObserverError
 from ...core.types import (
     CancelToken,
     CurveData,
+    ElasticKinematics,
     Extracted,
     Issue,
     NeutralMaterial,
@@ -119,9 +125,13 @@ def keep_level(cfg: Config, *, best: bool) -> Keep:
 
 class LsDynaAdapter:
     name: ClassVar[str] = "lsdyna"
-    version: ClassVar[str] = "1.1.0"  # (1.4) 축대칭·대칭 배율·nodout_radial_max·field_percentile — plugins.md §2 MINOR
+    # 1.1.0 (1.4) 축대칭·대칭 배율·nodout_radial_max·field_percentile, 1.2.0 (1.8) 탄성 운동학 선언 — plugins.md §2·§4.2 MINOR
+    version: ClassVar[str] = "1.2.0"
     MODEL_DIMENSIONS: ClassVar[frozenset[str]] = frozenset({"3d", "axisym"})
     MATERIAL_FAMILIES: ClassVar[frozenset[str]] = frozenset(SUPPORTED_FAMILIES)
+    #: (1.8) 연속체 FE: 포아송 횡변형(카드 ν)·압판 마찰·보 전단 모두 담음 (plugins.md §4.2, testspec.md §8.9.7)
+    ELASTIC_KINEMATICS: ClassVar[ElasticKinematics] = ElasticKinematics(lateral="poisson", end_friction=True,
+                                                                        beam_shear=True)
 
     def __init__(self, options: Mapping[str, Any] | None = None) -> None:
         opts = dict(options or {})
@@ -184,6 +194,7 @@ class LsDynaAdapter:
             extension_keys=frozenset(SUPPORTED_EXTENSIONS),
             unit_system=UNIT_SYSTEM,
             supports_overrides=True,
+            elastic_kinematics=self.ELASTIC_KINEMATICS,  # (1.8) core 1.8 필드 (plugins.md §4.2)
         )
         names = {f.name for f in dataclasses.fields(SolverCapabilities)}
         if "card_format" in names:  # (1.1) core 반영 후

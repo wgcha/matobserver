@@ -296,7 +296,7 @@ from matobserver.core.errors import IncompatibleMaterial  # noqa: E402
 def test_capabilities_14_and_version():
     a = ss.fake_adapter()
     c = a.capabilities()
-    assert a.version == "1.1.0" and LsDynaAdapter.version == "1.1.0"
+    assert a.version == "1.2.0" and LsDynaAdapter.version == "1.2.0"
     assert {"nodout_radial_max", "field_percentile"} <= c.extractors
     assert getattr(c, "model_dimensions", a.MODEL_DIMENSIONS) == frozenset({"3d", "axisym"})
     assert getattr(c, "material_families", a.MATERIAL_FAMILIES) == frozenset({"j2_plasticity"})
