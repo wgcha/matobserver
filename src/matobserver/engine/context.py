@@ -729,17 +729,26 @@ def geometry_spec(tc: TestCtx, dims: Mapping[str, float], slots: Sequence[SlotCt
     region_pid: dict[str, int] = {}
     layers: tuple[tuple[str, float], ...] = ()
     if kind == "layered_box":
-        lay = list(g.get("layers") or [])
-        layers = tuple((f"layer:{i}", float(l["thickness"])) for i, l in enumerate(lay))
-        for i, l in enumerate(lay):
-            sl = l.get("slot")
+        region_slots = dict(g.get("region_slots") or {})
+        given_pid = dict(g.get("region_part_ids") or {})
+        lay = []
+        for i, l in enumerate(g.get("layers") or []):
+            if isinstance(l, Mapping):  # 요청 모양 {slot, thickness}(엔진 직접 호출·시험 대역)
+                lay.append((f"layer:{i}", float(l["thickness"]), l.get("slot")))
+            else:  # 계약 모양(module-boundaries.md §4.1 GeometrySpec 원형 dict, plugins.md GeometrySpec.layers):
+                name, th = l  # (region 이름 "layer:{i}", 두께 m) — 슬롯은 Backend 의 region_slots
+                lay.append((str(name), float(th), region_slots.get(str(name))))
+        layers = tuple((name, th) for name, th, _sl in lay)
+        for name, _th, sl in lay:
             if sl is None:
                 for m in mslots.values():
-                    if f"layer:{i}" in (m.get("regions") or []) or "*" in (m.get("regions") or []):
+                    if name in (m.get("regions") or []) or "*" in (m.get("regions") or []):
                         sl = m["slot"]
                         break
             if sl in mslots:
-                region_pid[f"layer:{i}"] = int(mslots[sl]["part_id"])
+                region_pid[name] = int(mslots[sl]["part_id"])
+            elif name in given_pid:
+                region_pid[name] = int(given_pid[name])
     elif kind == "stp":
         for bs in g.get("body_slots") or []:
             sl = bs.get("slot")

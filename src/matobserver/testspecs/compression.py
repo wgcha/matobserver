@@ -629,7 +629,11 @@ class CompressionTestSpec:
         # 적층·대칭 (§13.2)
         sym = (manifest.get("symmetry") or {}).get("type")
         if kind == "layered_box" and sym == "eighth":
-            lay = [(str(l.get("slot")), float(l.get("thickness", 0.0))) for l in geom.get("layers") or []]
+            # 요청 모양 {slot, thickness}(Backend 검증)과 계약 모양 ["layer:{i}", 두께] + region_slots(엔진 preflight —
+            # module-boundaries.md §4.1 GeometrySpec 원형 dict) 둘 다
+            rs = dict(geom.get("region_slots") or {})
+            lay = [(str(l.get("slot")), float(l.get("thickness", 0.0))) if isinstance(l, Mapping)
+                   else (str(rs.get(str(l[0]), l[0])), float(l[1])) for l in geom.get("layers") or []]
             pal = all(a[0] == b[0] and math.isclose(a[1], b[1], rel_tol=1e-9) for a, b in zip(lay, lay[::-1]))
             if not pal:
                 issues.append(_err(E.GEOMETRY_SYMMETRY_INCOMPATIBLE, "eighth 대칭에는 회문 적층(슬롯·두께)만 허용",
