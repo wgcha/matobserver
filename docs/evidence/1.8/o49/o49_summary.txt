@@ -1,0 +1,42 @@
+# O-49 사전 판정 측정 요약 — N-C 보고값(독립 재측정 대기). 1.8 기본 설정(direct, joint 끔), 잡음 0.5%, 시드 1–13
+# 원자료 o49_direct.jsonl(N-C 구현 브랜치 impl-1.8-nc 위 측정), 측정 o49_measure.py, 요약 o49_summ.py
+# 실행(저장소 루트에서): MO_REPO=. MO_SCRATCH=<출력 폴더> PYTHONPATH=src python docs/evidence/1.8/o49/o49_measure.py "" [항목]
+#   요약: python docs/evidence/1.8/o49/o49_summ.py [o49_direct.jsonl]
+# 열: E = |카드 E/E_true − 1| 중앙/최대 %(O-27·O-27f는 굽힘 카드 E_flex·압축 카드 E_comp), tab = 테이블 노드 최대 오차(유효 범위) 중앙/최대 %,
+#     ratio = J/J(참값) 최대, dmu = |Δμ| 중앙/최대, ev = 평가 수 중앙. 항목 이름: bend = 굽힘 O-4(mat001)·O-5, o22·o23(h0/D0)·o24(μ_true)
+#     ·o27(μ 식별 선택 경로)·o27f(μ 0.15 입력 기본 경로), n5000·n2000 = 곡선 점 수, ident:metal:raw = O-41 (f), ident:polymer:lttb = O-42 (d)
+# 판정은 독립 Verifier(O-49)가 한다 — 이 파일은 기록이다
+#
+bend:mat001                  E 0.08/0.26 | ev 0
+bend:mat024_coeff            E 0.14/0.50 | tab 1.22/3.39 | ratio≤1.089 | ev 43
+bend:mat024_table            E 0.14/0.50 | tab 2.00/3.15 | ratio≤1.088 | ev 57
+o22:n5000                    E 0.03/0.14
+o22:n2000                    E 0.11/0.34
+o23:1.0:mat024_coeff:n5000   E 0.22/0.84 | tab 0.57/1.10 | ratio≤1.045 | ev 31
+o23:1.0:mat024_coeff:n2000   E 0.53/1.39 | tab 0.69/1.41 | ratio≤1.025 | ev 31
+o23:1.0:mat024_table:n5000   E 0.22/0.84 | tab 1.65/3.63 | ratio≤1.046 | ev 64
+o23:1.0:mat024_table:n2000   E 0.53/1.39 | tab 1.74/3.91 | ratio≤1.058 | ev 69
+o23:1.5:mat024_coeff:n5000   E 0.18/0.88 | tab 1.07/1.77 | ratio≤1.070 | ev 33
+o23:1.5:mat024_coeff:n2000   E 0.52/1.06 | tab 0.50/1.97 | ratio≤1.018 | ev 34
+o23:1.5:mat024_table:n5000   E 0.18/0.88 | tab 1.74/3.69 | ratio≤1.011 | ev 74
+o23:1.5:mat024_table:n2000   E 0.52/1.06 | tab 1.05/4.01 | ratio≤1.048 | ev 69
+o24:0.05:mat024_coeff:n5000  E 0.52/1.31 | tab 0.78/1.83 | ratio≤0.987 | dmu 0.0026/0.0078 | ev 70
+o24:0.05:mat024_coeff:n2000  E 0.29/1.13 | tab 0.30/1.96 | ratio≤1.002 | dmu 0.0025/0.0081 | ev 70
+o24:0.05:mat024_table:n5000  E 0.51/1.28 | tab 1.43/2.32 | ratio≤0.998 | dmu 0.0023/0.0080 | ev 103
+o24:0.05:mat024_table:n2000  E 0.34/1.15 | tab 1.17/3.60 | ratio≤1.030 | dmu 0.0023/0.0084 | ev 103
+o24:0.15:mat024_coeff:n5000  E 0.73/1.19 | tab 0.99/2.19 | ratio≤1.001 | dmu 0.0038/0.0117 | ev 75
+o24:0.15:mat024_coeff:n2000  E 0.71/1.04 | tab 0.84/1.46 | ratio≤0.983 | dmu 0.0035/0.0116 | ev 69
+o24:0.15:mat024_table:n5000  E 0.73/1.17 | tab 1.89/3.82 | ratio≤0.968 | dmu 0.0035/0.0120 | ev 124
+o24:0.15:mat024_table:n2000  E 0.69/1.02 | tab 1.25/2.57 | ratio≤1.018 | dmu 0.0034/0.0125 | ev 105
+o24:0.3:mat024_coeff:n5000   E 0.26/0.62 | tab 0.54/1.53 | ratio≤0.992 | dmu 0.0060/0.0193 | ev 75
+o24:0.3:mat024_coeff:n2000   E 0.48/1.54 | tab 0.51/1.38 | ratio≤0.979 | dmu 0.0059/0.0198 | ev 74
+o24:0.3:mat024_table:n5000   E 0.24/0.60 | tab 1.60/2.71 | ratio≤1.012 | dmu 0.0057/0.0191 | ev 106
+o24:0.3:mat024_table:n2000   E 0.47/1.68 | tab 1.16/2.15 | ratio≤1.002 | dmu 0.0058/0.0200 | ev 105
+o27:mat024_coeff:n5000       E_flex 0.14/0.50 | E_comp 0.21/0.84 | tab 0.77/2.01 | ratio≤1.027 | dmu 0.0044/0.0120 | ev 43
+o27:mat024_coeff:n2000       E_flex 0.14/0.50 | E_comp 0.54/1.21 | tab 0.63/1.32 | ratio≤0.998 | dmu 0.0043/0.0106 | ev 43
+o27:mat024_table:n5000       E_flex 0.14/0.50 | E_comp 0.21/0.84 | tab 1.36/1.99 | ratio≤1.010 | dmu 0.0036/0.0121 | ev 72
+o27:mat024_table:n2000       E_flex 0.14/0.50 | E_comp 0.54/1.21 | tab 1.09/2.07 | ratio≤1.016 | dmu 0.0040/0.0113 | ev 69
+o27f:mat024_coeff            E_flex 0.14/0.50 | E_comp 0.21/0.84 | tab 0.78/2.05 | ratio≤1.044 | ev 33
+o27f:mat024_table            E_flex 0.14/0.50 | E_comp 0.21/0.84 | tab 1.36/2.00 | ratio≤1.019 | ev 67
+ident:metal:raw              E 0.26/1.03 | tab 1.69/2.63 | ratio≤1.063
+ident:polymer:lttb           E 0.39/1.00 | tab 2.48/4.48 | ratio≤1.037

@@ -2,6 +2,7 @@
 # 이 낱말과 같은 경로·환경 조각·배치 인자는 민감 값에서 빠진다(서버·노드 이름 변수의 값과 도메인 마디는 예외 없음).
 # 목록이 바뀌면 시험이 실패하고 늘거나 준 낱말을 알린다 — 보고서 키·문구로 꼭 필요한 낱말인지 확인한 뒤 이 파일을 고친다.
 # 1.7(계약 1.7) 증가분: acquired both curve difference dx fraction normally region
+# 1.8(계약 1.8, G3-17 결과 표·G3-18 마찰 보정 격자) 증가분: 17 18 adopted against baseline beta change coeff coefficient compressive configurations correction decided decision diff direct disabled enabled exceeds extended fe femu final flexural formula g0 gate given halves identified j large median method moduli noise noisy poisson primary recommend record redecide refit rejected residuals rows se setting signed slot slots swift tensile unpaired valid virtual
 0
 1
 10
@@ -9,6 +10,8 @@
 12x24
 15
 16
+17
+18
 2
 20
 24
@@ -40,10 +43,12 @@ ad
 adapter
 added
 address
+adopted
 adptmp
 affinity
 after
 again
+against
 alignment
 all
 allocated
@@ -98,6 +103,7 @@ background
 backslash
 barrel
 base
+baseline
 bash
 basic
 bat
@@ -113,6 +119,7 @@ begin
 bending
 bending3p
 best
+beta
 bg
 bin
 bind
@@ -149,6 +156,7 @@ case
 cases
 cfg
 cfm
+change
 check
 checked
 checklist
@@ -171,6 +179,8 @@ co
 code
 codecs
 codes
+coeff
+coefficient
 coincidence
 collect
 collections
@@ -184,11 +194,13 @@ completion
 component
 components
 compression
+compressive
 computer
 computername
 concurrent
 config
 configerror
+configurations
 configured
 connect
 connection
@@ -210,6 +222,7 @@ coordinate
 copy
 cores
 corp
+correction
 could
 count
 counted
@@ -253,6 +266,8 @@ dbsensor
 dcfail
 debug
 dec
+decided
+decision
 deck
 decreas
 default
@@ -273,10 +288,13 @@ dev
 diameter
 dict
 did
+diff
 difference
 different
+direct
 dirs
 dirty
+disabled
 discrete
 disk
 disp
@@ -328,6 +346,7 @@ elform
 elout
 else
 empty
+enabled
 encoding
 encodings
 encodingwarning
@@ -359,6 +378,7 @@ ex
 example
 examples
 exc
+exceeds
 exception
 excerpts
 excinfo
@@ -372,6 +392,7 @@ expanded
 expanding
 expected
 explicit
+extended
 extension
 external
 extract
@@ -389,13 +410,16 @@ fallback
 false
 fastapi
 fatal
+fe
 feb
+femu
 field
 fields
 file
 fileexistserror
 filenotfounderror
 files
+final
 finish
 finished
 first
@@ -405,6 +429,7 @@ fixtures
 flex
 flexlm
 flexnet
+flexural
 float
 float32
 float64
@@ -416,6 +441,7 @@ forces
 form
 format
 forms
+formula
 found
 fraction
 frames
@@ -429,7 +455,9 @@ ftp
 functools
 futurewarning
 g
+g0
 g3
+gate
 gave
 gb
 gceout
@@ -443,6 +471,7 @@ ghs
 ghu
 git
 github
+given
 global
 glpat
 glstat
@@ -461,6 +490,7 @@ h
 h10
 h3
 h5py
+halves
 hangul
 has
 have
@@ -485,6 +515,7 @@ i
 i686
 id
 identifiability
+identified
 ids
 ie
 if
@@ -539,6 +570,7 @@ iteration
 iterations
 itertools
 its
+j
 jacobian
 jan
 jig
@@ -577,6 +609,7 @@ l
 l2a
 label
 lan
+large
 largest
 lasso
 last
@@ -659,6 +692,7 @@ md
 meaning
 measured
 media
+median
 memory
 memoryerror
 mes
@@ -668,6 +702,7 @@ messag
 message
 messages
 metadata
+method
 mid
 mil
 min
@@ -685,6 +720,7 @@ mod
 mode
 module
 modulenotfounderror
+moduli
 moment
 momentum
 mon
@@ -729,6 +765,8 @@ node
 nodes
 nodfor
 nodout
+noise
+noisy
 nominal
 none
 nonlinear
@@ -835,6 +873,7 @@ pluggy
 pm
 point
 points
+poisson
 polymer
 porcelain
 port
@@ -850,6 +889,7 @@ prepared
 prepost
 pressure
 previous
+primary
 probes
 problem
 proc
@@ -896,18 +936,23 @@ reason
 rec
 recent
 recipes
+recommend
+record
 recursionerror
 redacted
+redecide
 reduc
 reduce
 reduced
 reducing
 ref
+refit
 reform
 reformation
 reformations
 region
 registry
+rejected
 rel
 relative
 remain
@@ -921,6 +966,7 @@ required
 rerun
 res
 residual
+residuals
 residue
 resourcewarning
 restart
@@ -939,6 +985,7 @@ roaming
 roamingprofile
 root
 rotation
+rows
 rr
 ruamel
 rule
@@ -972,6 +1019,7 @@ scr
 script
 scripts
 sd
+se
 sec
 secforc
 second
@@ -988,6 +1036,7 @@ server
 servers
 session
 set
+setting
 settings
 setup
 setuptools
@@ -1002,6 +1051,7 @@ shown
 shutil
 side
 sig
+signed
 single
 site
 size
@@ -1012,6 +1062,8 @@ slave
 sleout
 sliding
 slip
+slot
+slots
 slow
 smp
 smpd
@@ -1069,6 +1121,7 @@ sun
 support
 surface
 swforc
+swift
 switch
 syntax
 syntaxwarning
@@ -1090,6 +1143,7 @@ temp
 temperature
 tempfile
 tend
+tensile
 terminate
 terminated
 termination
@@ -1169,6 +1223,7 @@ uniform
 unittest
 unknown
 unlisted
+unpaired
 unrecognized
 untracked
 up
@@ -1192,6 +1247,7 @@ utf
 utf8
 uvicorn
 v
+valid
 value
 valueerror
 values
@@ -1203,6 +1259,7 @@ verdict
 verify
 version
 versions
+virtual
 vocabulary
 volume
 volumes

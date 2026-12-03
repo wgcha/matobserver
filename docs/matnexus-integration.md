@@ -1,12 +1,14 @@
 # matobserver ↔ MatNexus 연동: 현재 상태·G4 절차·요청·협의 사항
 
-작성 2026-11-09 · 갱신 2026-12-03 — matobserver 패키지 0.7.0·계약 schema 1.7(MatNexus `/source` 원본 직접 조회 포함), MatNexus 참조 v1.352.0, 사용자 결정(2026-12-01·12-02) 반영
+작성 2026-11-09 · 갱신 2026-12-03 — matobserver 패키지 0.8.0·계약 schema 1.8(탄성 직접 산정·종류별 카드·압축 μ 입력 기본, MatNexus 처리 결과·입력·재료 조회 포함 — 1.7 `/source` 원본 직접 조회 그대로), MatNexus 참조 v1.352.0, 사용자 결정(2026-12-01·12-02·12-03) 반영
 
 형식·필드·수치 규칙의 정본은 [계약 문서](contracts/)다. 이 문서는 연동에 필요한 결정과 미결 사항만 적고, 나머지는 계약을 가리킨다.
 
 ## 1. 요약
 
 matobserver는 MatNexus의 직접 환산(F-δ → σ-ε)을 보완하는 재료 역공학(FEMU) 엔진이다. 응력장이 불균일해 직접 환산할 수 없는 시험(1차 3점굽힘, 2차 압축)에 LS-DYNA 해석을 맞춰 탄성계수와 진응력–진소성변형률 테이블을 식별한다. LS-DYNA가 설치된 Windows PC에서 독립 서비스(REST API)로 동작한다.
+
+(1.8) 탄성계수는 기본으로 FE 없이 곡선에서 직접 산정하고(`direct`) 소성만 FE로 맞춘다. E는 모듈러스 종류(굽힘 `flexural`·압축 `compressive`)별로 구하고 종류마다 카드를 낸다(같은 소성 테이블, E만 다름). 압축 마찰계수 μ는 기본이 입력값이다(요청 값 → 재료 종류별 권장값). MatNexus와는 읽기 전용 조회 3가지가 늘었다 — 채택 탄성률(기록·선택 출처), 선언 물성(ν 출처), 재료군(μ 권장값용 재료 종류) — §2.3.
 
 확정된 결정([decisions.md](decisions.md) 2026-10-24, 2026-12-01, 2026-12-02):
 
@@ -15,6 +17,8 @@ matobserver는 MatNexus의 직접 환산(F-δ → σ-ε)을 보완하는 재료 
 | MatNexus 무수정 | matobserver는 MatNexus를 수정하지 않는다. MatNexus API는 읽기만 한다 |
 | G4 통과 기준 | 사용자가 matobserver API에 직접 제출하고, 결과를 MatNexus에 수동으로 반입한다. 반입 API·MatNexus 측 호출은 이후 과제 |
 | 시험 곡선 원천 | 장비 원본 해상도. (1.7) matobserver가 MatNexus `/source`를 직접 받거나(`source_fetch` 기본 `auto`), 사용자가 원본을 `inline_runs`로 제출한다. `/curve` LTTB 축약은 원본을 못 받을 때만 경고와 함께 쓴다(§2.1, §3.1) |
+| (1.8) MatNexus 채택 탄성률 | 같은 모듈러스 종류의 직접 산정 값과 **나란히 기록만** 하고 비교·경고하지 않는다(F2). 요청 `elastic.source = matnexus_adopted`일 때만 조건 ①–⑧을 만족하면 그 종류의 E 출처로 쓴다(D5, §2.3) |
+| (1.8) 압축 μ 기본 | 입력 고정 — 요청 값, 없으면 재료 종류별 권장값(플라스틱 0.05·금속 0.3·고무류 0.4 — 윤활하지 않은 시험 기준), 재료 종류는 슬롯 `material_class` 또는 MatNexus 재료군(`family`) 별칭에서. 둘 다 없으면 400. μ 식별은 선택 기능(§2.3) |
 | G4 압축 대상 | 폴리머형 재료만(§2.2). 금속형은 1.7 가드·경고까지(범위 밖) |
 
 | 구분 | 항목 수 | 상태 |
@@ -31,6 +35,9 @@ matobserver는 MatNexus의 직접 환산(F-δ → σ-ε)을 보완하는 재료 
 | matobserver → MatNexus | (1.7) 원본 파일 조회(`test_run_ids` 경로, `/curve`가 축약인 run만) | `GET /api/test-runs/{id}/source` — 장비 원본 파일 그대로. 같은 토큰([api.md §4.5.2](contracts/api.md)) |
 | 인증 | 개인 토큰(PAT) | MatNexus 토큰 발급 API |
 | MatNexus → matobserver | 없음 | — |
+| matobserver → MatNexus | (1.8) 채택 처리 결과 조회(모드 A의 MatNexus run마다, 기본 켬 — 기록용, 실패해도 잡 진행) | `GET /api/processing/results?test_run_id={id}` — `adopted_result_id`가 있는 run만 |
+| matobserver → MatNexus | (1.8) 처리 입력(선언 물성) 조회 | `GET /api/processing/inputs?test_run_id={id}` — `source = declared`의 `declared_poisson_ratio`·`declared_youngs_modulus` |
+| matobserver → MatNexus | (1.8) 재료군 조회(압축 μ도 슬롯 `material_class`도 없는 요청만, 재료당 1회) | `GET /api/test-runs/{id}` → `material_id`, `GET /api/materials/{material_id}` → `family` |
 | 결과 반입 | 없음(수동) | — |
 
 matobserver는 시험 종류(`flexural`, `compression`)·채널·치수 키·조건·카드 블록에 MatNexus 어휘(SI)를 그대로 쓴다. 대응표는 [result.md §7](contracts/result.md), 압축 데이터 매핑은 [testspec.md §13.1](contracts/testspec.md).
@@ -51,6 +58,20 @@ matobserver는 시험 종류(`flexural`, `compression`)·채널·치수 키·조
 
 형상은 원기둥·육면체(MatNexus 「압축」 치수), 원뿔대·STP는 요청 입력 경로다([api.md §4.4](contracts/api.md), [testspec.md §13.2](contracts/testspec.md)). 굽힘·압축 모두 실제 LS-DYNA 확인(G3)은 아직이다([lsdyna-checklist.md](lsdyna-checklist.md)). G4는 G3 뒤다.
 
+### 2.3 (1.8) 처리 결과·입력 조회 사용 — 탄성률 채택·기록, 재료군 → `material_class`
+
+공개 API만 쓰고 MatNexus는 수정하지 않는다. 처리 결과·입력·재료 조회는 run 열람 권한만 있으면 되므로 새 권한이 필요 없다(같은 `matnexus.base_url`·`matnexus.token`). 정본: [api.md §4.5.1·§4.5.3](contracts/api.md), [testspec.md §8.9.10·§8.9.12·§13.5](contracts/testspec.md), [result.md §4.1·§4.14](contracts/result.md).
+
+| 쓰임 | 조회와 쓰는 필드 | matobserver 동작 | 결과에 남는 곳 |
+| --- | --- | --- | --- |
+| 채택 탄성률 기록(기본) | `GET /api/test-runs/{id}`의 `adopted_result_id` → 있으면 `GET /api/processing/results?test_run_id={id}`에서 `is_adopted = true` 원소의 `scalars[]`(굽힘 `flexural_modulus`·`_from`·`_to`·`_points`·`_r2`, 압축 `compressive_modulus`·…), `steps[]`(`flexural.modulus`·`compression.modulus`의 `options.method`, `compression.engineering`의 `options.source`), `stale` | run의 시험 종류에 맞는 모듈러스 종류(굽힘 run → `flexural`, 압축 run → `compressive`)로 **기록만** 한다. 직접 산정 값과 비교하거나 경고하지 않는다(F2). 조회 실패(연결·시간 초과·4xx·5xx)는 잡을 막지 않고 그 run `status: failed`. 끄기: 설정 `matnexus.elastic_reference_fetch: false`. E3 동기 검증에서 run당 호출이 최대 2회 늘어난다 | `metadata.elastic.moduli.<k>.matnexus_adopted`(`value` = 값이 있는 run 평균, `runs[]` — 결과 id·값·방법·구간·점 수·R²·`stale`·압축 변형 원천·`eligible`·`ineligible_reason`) |
+| 채택 탄성률을 E 출처로(선택) | 위와 같음 | 요청 `elastic.source = "matnexus_adopted"`일 때만. 종류 k마다 그 종류 결합 대상의 **모든 run**이 조건 ①–⑧(MatNexus run, 채택 결과 있음, `stale = false`, 방법이 `regression`·`tangent`·`stress_window`(MatNexus 기본 `chord`·`secant`는 제외), 점 ≥ 5, 압축은 압축계 변형(`strain`), 양의 유한값, `direct` 적용 잡이고 `params.E.fixed_value` 없음)을 만족하면 그 종류 E = run 값 평균을 외부 고정 E로 쓴다. 위반은 400 `ELASTIC_SOURCE_UNAVAILABLE`(`reason`), 처리 결과 조회의 전송 실패·401/403은 502 | `moduli.<k>.used_source = matnexus_adopted`, 그 종류 카드(`slots[].cards[]`, 표기 「겉보기 E(MatNexus 정의)」), 해석된 요청의 `elastic.adopted`(채택 결과가 바뀌면 `input_hash`가 바뀐다) |
+| 선언 물성(ν) | `GET /api/processing/inputs?test_run_id={id}`의 `source = declared` 원소 `declared_poisson_ratio`·`declared_youngs_modulus`(MatNexus가 시험 온도에 가장 가까운 선언 점을 고른 값) | ν 출처 둘째 순위·기록(카드 ν가 먼저 — MatNexus는 ν를 재료 기본 칸에 두므로 `declared_poisson_ratio`는 대부분 없다). 조회 실패는 `declared_status: failed`만 | `moduli.<k>.direct.per_test[].conversion.nu_declared` |
+| 재료군 → `material_class`(압축 μ 권장값) | `GET /api/test-runs/{id}` → `material_id`, `GET /api/materials/{material_id}` → `family`(부서마다 표기가 다른 자유 라벨) | 1.8 기본(`testspec.compression.friction_default: fixed`)에서 압축 μ를 요청에 주지 않았고 슬롯 `material_class`도 없을 때만 부른다(재료당 1회). 라벨 별칭(대소문자·앞뒤 공백 무시): `metal` ← metal·steel·alloy·금속·합금, `polymer` ← polymer·plastic·고분자·플라스틱, `elastomer` ← rubber·elastomer·고무 등. 사내 라벨은 설정 `matnexus.material_class_aliases`(`{라벨: 종류}`)로 더한다. 종류가 정해지면 권장 μ(플라스틱 0.05·금속 0.3·고무류 0.4 — 윤활하지 않은 시험 기준) + 경고 `FRICTION_RECOMMENDED_USED`, 못 정하면 400 `FRICTION_VALUE_REQUIRED`(요청에 `friction.value` 또는 슬롯 `material_class`를 주라는 안내) | `metadata.tests[].friction.source`(`recommended_<종류>`)·`material_class`·`class_source`·`family`, `specimen_meta.material_family_label` |
+
+- 권장 μ가 실제와 0.05 다르면 압축 E가 약 1.3% 치우친다(보정식 c_β·ν·Δμ·D₀/h₀) — 측정한 μ가 있으면 요청 `friction.value`로 준다. 금속 0.3·고무류 0.4는 보정식 검증 범위(μ ≤ 0.2) 밖이라 경고 `ELASTIC_FRICTION_CORRECTED`(`in_range = false`)가 붙고, 실솔버 대조는 G3-18([lsdyna-checklist.md §8.3](lsdyna-checklist.md))이 본다.
+- 1.7 결과를 다시 만들 때는 설정 재현 키(`engine.elastic_method: femu`, `testspec.compression.friction_default: identify` — [deploy.md §3.6](contracts/deploy.md))를 쓴다. 이때 재료군 조회는 하지 않는다.
+
 ## 3. G4 절차 (단기안 확정: 직접 제출 + 수동 반입)
 
 MatNexus를 수정하지 않고, matobserver를 다른 호스트에 노출하지 않는다(기본 바인드 127.0.0.1, LS-DYNA PC에서 직접 호출). 사용자가 matobserver API에 직접 제출하고, 결과를 MatNexus에 수동으로 반입한다(D1 ③·D3 ②).
@@ -62,9 +83,9 @@ MatNexus를 수정하지 않고, matobserver를 다른 호스트에 노출하지
 | 3 | `POST /v1/calibrations`로 제출한다(서비스 토큰). 압축은 폴리머형 재료만. 응답 `warnings`에 `SOURCE_FETCH_FALLBACK`·`CURVE_DOWNSAMPLED_INPUT`가 있으면 원본을 쓰지 못한 것이다 — G4 판정용 잡이면 취소(`POST …/cancel`)하고 원인을 고친 뒤 다시 낸다 | [api.md §4.2·§4.7](contracts/api.md) |
 | 4 | `GET /v1/calibrations/{job_id}`로 진행을 본다(폴링, 콜백 없음). 곡선 없는 평가가 연달아 5회면 잡이 `CONSECUTIVE_RUNS_FAILED`로 끝난다(1.7) | [api.md §4.9, §5·§7.3](contracts/api.md) |
 | 5 | `GET /v1/calibrations/{job_id}/result`와 artifact(LS-DYNA 카드 `.k`, 곡선 비교)를 받는다. 결과 `metadata.tests[].runs[].curve_source`·`curve_fetch`로 원본 사용을 확인한다(A 성공: `original`·`source`, B: `original`·null) | [result.md §4.1](contracts/result.md), [api.md §6](contracts/api.md) |
-| 6 | MatNexus에 수동으로 등록한다: E, 테이블, 카드. 함께 기록할 것 — `job_id`, `input_hash`, 계약 버전, 유효 범위(εp_valid), 기준 변형률속도, 경고 목록(특히 `ALIGN_TOE_SEARCH_REDUCED`·`CURVE_DOWNSAMPLED_INPUT`·`SOURCE_FETCH_FALLBACK`), 곡선 원천(`curve_fetch`·`curve_source`, `traceability.matnexus.source_sha256`) | [result.md §2, §4](contracts/result.md) |
+| 6 | MatNexus에 수동으로 등록한다: E, 테이블, 카드. 함께 기록할 것 — `job_id`, `input_hash`, 계약 버전, 유효 범위(εp_valid), 기준 변형률속도, 경고 목록(특히 `ALIGN_TOE_SEARCH_REDUCED`·`CURVE_DOWNSAMPLED_INPUT`·`SOURCE_FETCH_FALLBACK`), 곡선 원천(`curve_fetch`·`curve_source`, `traceability.matnexus.source_sha256`). (1.8) 카드는 모듈러스 종류별(`slots[].cards[]` — 굽힘 카드·압축 카드, 같은 테이블)이고 E는 그 종류 시험의 E다. 종류별 E의 출처(`metadata.elastic.moduli.<k>.used_source`)와 압축 μ 출처(`metadata.tests[].friction.source` — 권장값이면 `recommended_<종류>`)도 기록한다 | [result.md §2, §4](contracts/result.md) |
 
-통과 기준: 실시험 곡선으로 1–5단계가 끝까지 돌고(잡 `succeeded`), 6단계로 결과가 MatNexus에 들어간 것, 그리고 G4-1·G4-2(§3.2·§3.3)를 기록한 것. 수치 기준(F-δ 오차 임계값)은 [plan.md](plan.md)의 성공 기준 항목이며 아직 미결이다.
+통과 기준: 실시험 곡선으로 1–5단계가 끝까지 돌고(잡 `succeeded`), 6단계로 결과가 MatNexus에 들어간 것, 그리고 G4-1·G4-2·(1.8) G4-3(§3.2–§3.4)을 기록한 것. 수치 기준(F-δ 오차 임계값)은 [plan.md](plan.md)의 성공 기준 항목이며 아직 미결이다.
 
 ### 3.1 원본 곡선 제출 절차
 
@@ -114,13 +135,28 @@ B(inline 원본) 만들기([api.md §4.5](contracts/api.md) 「원본 곡선 제
 | 4 | 결과 표기 확인: A `runs[].curve_fetch = source`·`curve_source = original`, B `curve_fetch` null·`curve_source = original` |
 | 5 | 두 잡의 입력 채널(입력 스냅샷)과 치수를 먼저 비교한다 — ① 채널이 비트 동일하고 치수가 같으면 결과 E·μ·테이블 노드·J가 **비트 동일**해야 한다(엔진 결정성, 다르면 경로 버그). ② 채널 최대 상대차가 0 < d ≤ 1e-9(환산 산술 차)이면 E·μ·테이블 노드 상대차 ≤ 1e-3, J 상대차 ≤ 1e-2. ③ d > 1e-9이거나 행 수가 다르면 수치 비교 전에 제출 변환 차(재표본·반올림·결측 처리)로 기록하고 §3.1 B 절차를 고친다 |
 
+### 3.4 (1.8) G4-3 — 실데이터 직접 산정 기본 창 ([module-boundaries.md §8.2](contracts/module-boundaries.md))
+
+기본 창은 압축 `max_slope_band`, 굽힘 `prop_limit`이다(설정 `testspec.<종류>.elastic_window`). G2는 날카로운 항복이라 대역 창이 맞지만, 완만한 꺾임(폴리머 점탄성·금속 비례한도)에서는 대역 창 −1 ~ −1.6%, 비례한도 −0.4%만큼 E가 낮게 나온다([testspec.md T-23](contracts/testspec.md)). 실데이터로 기본 창이 맞는지 본다.
+
+| # | 단계 | 기록 |
+| --- | --- | --- |
+| 1 | 사내 폴리머 재료마다 압축·굽힘 run을 3건 이상 고른다(원본 곡선 — §3.1 A 또는 B, `curve_source = original`). 압축은 압축계 채널이 있는 run과 크로스헤드만 있는 run을 구분해 둔다 | 재료 수·run 수(익명 번호) |
+| 2 | run마다 `elastic: {method: "direct"}`(창 생략 = 기본 창)로 잡을 낸다. 같은 run을 `elastic.window`만 바꿔 `prop_limit`·`max_slope_band`·`iso_chord`로 한 번씩 더 낸다(`seed`·나머지 필드 같게). 창 비교만이면 `budget.max_evaluations`를 줄여도 된다 — 직접 산정은 FE 전에 끝난다 | 잡 id(로컬) |
+| 3 | 결과 `metadata.elastic.moduli.<k>.direct`에서 창별 E, `per_test[].se_rel`, `runs[].halves_ratio`(ρ_E)를 모은다. 경고 `ELASTIC_WINDOW_NONLINEAR`·`ELASTIC_DIRECT_IMPRECISE`의 빈도를 센다 | 창 간 E 차(기본 창 대비 %), se_rel·ρ_E 분포, 경고 빈도 |
+| 4 | 같은 결과의 `moduli.<k>.matnexus_adopted`(채택 탄성률이 있는 run만)를 직접 산정 값과 나란히 적는다 — 판정·경고 아님, 분포만 | 채택 값과 직접 산정 값의 나란한 표 |
+| 5 | 같은 run을 `elastic: {method: "femu"}`로 한 번 더 내 E 차를 적는다 | `femu` 대비 차 |
+| 6 | 창 간 E 차가 0.5%(굽힘)·1%(압축)를 넘는 재료가 많으면 기본 창을 다시 정한다 — 설정 기본값 변경을 [decisions.md](decisions.md)에 1줄 | 결정 기록 |
+
+게시물에는 재료 이름·run ID·부서 이름을 적지 않는다(익명 번호와 MatNexus 처리 방법 이름만). 직접 산정 값과 MatNexus 채택 값의 차는 정의 차(겉보기 E·창·변형 원천)를 포함하므로 어느 쪽이 맞다고 판정하지 않는다(F2).
+
 ## 4. MatNexus에 공유할 내용
 
 | 항목 | 요약 | 정본 |
 | --- | --- | --- |
 | API | 비동기 잡: 파일 업로드, 잡 생성·목록·상태·결과·이력·취소, artifact 다운로드. 상태 `queued → running → succeeded / failed / cancelled`, 폴링 방식 | [api.md §3–§6](contracts/api.md) |
-| 스키마 버전 | 응답 `1.7`, 요청 `1.0`–`1.7` 수용. 추가만 하는 MINOR 개정으로 하위 호환 유지(1.7 호환 주의: `source_fetch` 기본 `auto`로 행 수 > 5000 run의 입력이 원본으로 바뀜, inline 채널당 20만 점 상한 — api.md 변경 이력) | [api.md §1, §9](contracts/api.md) |
-| 결과 | 슬롯별 E·ν·진응력–진소성변형률 테이블(MatNexus 카드 블록 어휘), 유효 범위, 기준 변형률속도, 불확도(하한), 식별성 진단, 잔차, 추적성, 경고 | [result.md](contracts/result.md) |
+| 스키마 버전 | 응답 `1.8`, 요청 `1.0`–`1.8` 수용. 추가만 하는 MINOR 개정으로 하위 호환 유지(1.7 호환 주의: `source_fetch` 기본 `auto`로 행 수 > 5000 run의 입력이 원본으로 바뀜, inline 채널당 20만 점 상한. 1.8 호환 주의: 탄성 `direct` 기본이라 같은 모드 A 요청의 E·테이블·J·평가 수가 1.7과 다름, 압축 μ 생략이 식별이 아니라 입력(권장값 또는 400), 종류별 카드 `cards[]`·`metadata.elastic` 추가, MatNexus 호출이 run당 최대 2회 늘어남 — api.md 변경 이력) | [api.md §1, §9](contracts/api.md) |
+| 결과 | 슬롯별 E·ν·진응력–진소성변형률 테이블(MatNexus 카드 블록 어휘), 유효 범위, 기준 변형률속도, 불확도(하한), 식별성 진단, 잔차, 추적성, 경고. (1.8) 모듈러스 종류별 카드(`cards[]`)와 종류·출처별 E 기록(`metadata.elastic` — 직접 산정·MatNexus 채택·사용자 지정·FE를 나란히) | [result.md](contracts/result.md) |
 | 압축 고유 항목 | 마찰 μ 식별 결과, 치수 출처(`dimension_sources`), 축대칭·1/8 대칭 가정 | [result.md §4](contracts/result.md), [testspec.md §13](contracts/testspec.md) |
 | ADR 0026(제안) 대응 | `InverseRun`·`EstimatedProperty` 필드 대응표 | [result.md §7.3](contracts/result.md) |
 | 파일 | 서버 경로는 노출하지 않고 `artifact_id`로만 제공 | [api.md §6](contracts/api.md) |

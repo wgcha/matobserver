@@ -11,6 +11,10 @@
   implicit 수렴 실패·explicit 폴백 여부, 라이선스 대기 관찰용 타임스탬프, 디스크 사용량, 로그 발췌.
   (1.7) 압축 출력 간격 규칙 grid_min 대 region 비교(스텝 수·시간·하중–변위 차, G3-15 ②), 라이선스 대기·획득 문구
   설정의 패턴별 일치 여부(불리언)와 실행기 대기 분류 조건 대조(G3-16 ①).
+  (1.8) G3-17 direct joint 게이트 표: 무잡음 LS-DYNA 가상 시험 잡 결과 JSON(1.8 기본 = joint 끔, `joint: on`) 두 실행을
+  읽어 종류별 g₀ = |E_joint/E_d − 1|·두 실행의 E·테이블 오차·평가 수(`--joint-result`, 잡은 이 도구 밖에서 돌린다 —
+  결과 파일에서는 수·불리언·고정 어휘만 꺼낸다). G3-18 압축 마찰 보정식 대조 격자(`--elastic-friction`): MAT_001 축대칭
+  원기둥 h₀/D₀ {0.5, 1, 2} × (μ, ν) — 검증 범위 9쌍·권장 μ 범위 밖 4쌍(12점)·μ 0 기준 — 의 겉보기 강화 β_LS와 식 β의 차.
 
 결과 파일은 공개 게시(GitHub 이슈 댓글)를 전제로 한다. 보고서의 모든 문자열은 필드별 규칙표(`FIELD_RULES`)의
 「닫힌 어휘(이 파일의 고정 목록) / 닫힌 형식(버전·시각 같은 정규식 전체 일치)」 중 하나여야 하고, 숫자·불리언 외에는
@@ -72,6 +76,25 @@ BENDING_ELASTIC_FRACTION = 0.2
 OUTPUT_RULES = frozenset({"uniform", "grid_min", "region"})
 #: (1.7, G3-15·G3-R) region 대 grid_min 하중–변위 차 상한: 엔진 격자 위 |ΔF|의 최대 / 격자 위 최대 하중
 FORCE_RULE_LIMIT = 0.005
+#: (1.8, G3-17) direct joint 게이트 상한 g₀ = |E_joint/E_d − 1|(무잡음) — 한 구성이라도 넘으면 `joint: on` 권고
+JOINT_GATE_LIMIT = 0.005
+#: (1.8, G3-17) 가상 시험 참값 = G3-14 재료(E 70 GPa, Swift 500 MPa·0.01·0.2). E·테이블 오차 열(기록)에만 쓴다 — g₀ 판정과 무관
+G3_14_E = 70.0e9
+G3_14_SWIFT = (500.0e6, 0.01, 0.2)
+#: (1.8, G3-17) 결과 JSON 한 파일의 크기 상한(바이트)
+RESULT_MAX_BYTES = 64 * 1024 * 1024
+#: (1.8, G3-18) 압축 마찰 보정식 대조: 검증 범위 격자(기록, |β 식 − β_LS| ≤ 0.5%p), 권장 μ 범위 밖 4쌍(판정, |e_β| ≤ 0.75%),
+#: μ 0 기준(기록). h₀/D₀ 마다 돈다. 재료 MAT_001 E 70 GPa, 공칭 변형률 0.1%까지(겉보기 초기 기울기)
+EF_ASPECTS = (0.5, 1.0, 2.0)
+EF_PRIMARY = tuple((mu, nu) for mu in (0.0, 0.1, 0.2) for nu in (0.30, 0.38, 0.45))
+EF_EXTENDED = ((0.3, 0.30), (0.4, 0.49), (0.3, 0.49), (0.4, 0.30))
+EF_BASELINE = ((0.0, 0.49),)
+EF_E = 70.0e9
+EF_RHO = 2700.0
+EF_STRAIN = 0.001
+EF_E_BETA_LIMIT = 0.0075
+EF_DIFF_LIMIT = 0.005
+EF_BETA_COEFF_DEFAULT = 0.7
 
 
 # ======================================================================================
@@ -245,7 +268,19 @@ REASONS = frozenset({
 STOP_REASONS = frozenset({
     "batch command could not be started", "license not available in the previous case",
     "the error deck did not finish in time (license queue or batch start problem?)"})
-JUDGE_IDS = frozenset({"G3-0", "G3-V", "G3-T1", "G3-T2", "G3-B", "G3-I", "G3-S", "G3-R", "G3-L", "G3-D", "G3-M"})
+JUDGE_IDS = frozenset({"G3-0", "G3-V", "G3-T1", "G3-T2", "G3-B", "G3-I", "G3-S", "G3-R", "G3-L", "G3-D", "G3-M",
+                       "G3-17", "G3-18"})
+#: (1.8) 결과 JSON(result.md §4.14 `metadata.elastic`)에서 꺼내는 열거 값 — 이 목록 밖 값은 `other`
+MODULUS_KINDS = ("compressive", "flexural", "tensile")
+E_SOURCES = frozenset({"direct", "direct_joint", "matnexus_adopted", "user", "fe", "other"})
+JOINT_REASONS = frozenset({"config_off", "config_on", "friction_identified", "mu_input_compression",
+                           "disabled_by_stage_setting", "elastic_only", "external_E", "other"})
+ELASTIC_METHODS = frozenset({"direct", "femu", "other"})
+#: (1.8, G3-17) 결과 파일을 쓰지 않은 사유(개수만 싣는다 — 경로·파일 이름은 싣지 않는다)
+RESULT_REJECTS = frozenset({"missing", "too_large", "not_text", "mixed_encoding", "not_json", "not_a_result"})
+#: (1.8, G3-18) 격자 구분과 판정
+EF_GRIDS = frozenset({"primary", "extended", "baseline"})
+EF_VERDICTS = frozenset({"keep", "refit", "femu_redecide", "not_measured"})
 #: binout 블록·변수 이름, 응답 키의 닫힌 문법: 밑줄로 이은 아래 낱말들
 NAME_WORDS = frozenset("""
     x y z rx ry rz xx yy zz xy yz zx force moment displacement velocity acceleration coordinate rotation energy kinetic
@@ -326,7 +361,7 @@ def pkg_version(v: Any) -> str | None:
 #: 문자열 상수이지만 이 도구의 어휘가 아닌 목록(`_source_strings`에서 뺀다): 튜닝 변수 값에서만 빼는 키워드 — 어휘가 되면
 #: 같은 이름의 서버·클러스터(`compact`)가 다른 변수에서도 민감 값에서 빠진다. 출력 간격 계산에 읽기만 하는 설정 키
 #: (`_RULE_KEYS` — 보고서에 싣지 않는다)
-_NOT_VOCAB = frozenset({"TUNING_KEYWORDS", "_RULE_KEYS"})
+_NOT_VOCAB = frozenset({"TUNING_KEYWORDS", "_RULE_KEYS", "_FRICTION_KEYS"})
 
 
 def _dict_call(node: ast.Call) -> bool:
@@ -476,6 +511,14 @@ FIELD_RULES: tuple[tuple[str, Callable[[str], bool]], ...] = (
     ("judgement/#/id", _in(JUDGE_IDS)), ("judgement/#/title", closed_text), ("judgement/#/status", _in(STATUSES)),
     ("judgement/#/detail", closed_text),
     ("masking/leak_check/#", closed_text),
+    # (1.8, G3-17) 결과 JSON 에서 꺼낸 열거 값(수·불리언 외 문자열은 이것뿐)
+    ("elastic_joint_gate/kinds/*/*/method", _in(ELASTIC_METHODS)),
+    ("elastic_joint_gate/kinds/*/*/used_source", _in(E_SOURCES)),
+    ("elastic_joint_gate/kinds/*/*/joint_reason", _in(JOINT_REASONS)),
+    # (1.8, G3-18)
+    ("elastic_friction/verdict", _in(EF_VERDICTS)), ("elastic_friction/rows/#/skipped", _in(STOP_REASONS)),
+    ("elastic_friction/rows/#/grid", _in(EF_GRIDS)), ("elastic_friction/rows/#/state", _in(STATES)),
+    ("elastic_friction/rows/#/mode_used", _in(MODES)), ("elastic_friction/rows/#/exception", _in(EXC_NAMES)),
 )
 
 
@@ -502,6 +545,9 @@ KEY_RULES: tuple[tuple[str, Callable[[str], bool]], ...] = (
     ("cases/*/binout/blocks/*", lambda k: k in ("_state_dirs_listed", "_other_names", "error") or closed_name(k)),
     ("cases/*/binout/required_missing", closed_name),
     ("cases/*/extract/energy", closed_name),
+    # (1.8) 결과 JSON 의 모듈러스 종류(고정 목록만 — 그 밖의 키는 싣지 않는다), 거부 사유별 개수
+    ("elastic_joint_gate/kinds", _in(MODULUS_KINDS)),
+    ("elastic_joint_gate/files/rejected", _in(RESULT_REJECTS)),
 )
 
 
@@ -2486,6 +2532,306 @@ def output_rule_check(cases: Mapping[str, Any], curves: Mapping[str, Any], cfg: 
 
 
 # ======================================================================================
+# (1.8) G3-17 direct joint 게이트 — 결과 JSON 두 실행 비교(수·불리언·고정 어휘만)
+# ======================================================================================
+def _mapping(v: Any) -> Mapping[str, Any]:
+    return v if isinstance(v, Mapping) else {}
+
+
+def _seq(v: Any) -> list[Any]:
+    return list(v) if isinstance(v, (list, tuple)) else []
+
+
+def load_result(path: Path) -> tuple[Mapping[str, Any] | None, str | None]:
+    """결과 JSON(E6 `GET /v1/calibrations/{job_id}/result` 본문) 1개 → (사전, None) 또는 (None, 거부 사유 `RESULT_REJECTS`).
+    텍스트는 `read_text(strict=True)`로 읽는다(`--mask-file`과 같다 — 인코딩이 섞이거나 어느 인코딩으로도 읽히지 않으면 거부).
+    경로·파일 이름·내용은 어디에도 싣지 않는다(호출자는 사유만 센다)."""
+    try:
+        if not path.is_file():
+            return None, "missing"
+        if path.stat().st_size > RESULT_MAX_BYTES:
+            return None, "too_large"
+        text = read_text(path, strict=True)
+    except MixedEncodingError:
+        return None, "mixed_encoding"
+    except UnicodeError:
+        return None, "not_text"
+    except OSError:
+        return None, "missing"
+    try:
+        obj = json.loads(text)
+    except Exception:  # noqa: BLE001 - JSON 아님·지나친 중첩(RecursionError) 모두 같은 사유
+        return None, "not_json"
+    if not isinstance(obj, Mapping) or not isinstance(_mapping(_mapping(obj.get("metadata")).get("elastic")).get("moduli"),
+                                                       Mapping):
+        return None, "not_a_result"
+    return obj, None
+
+
+def _swift_error(slot_res: Mapping[str, Any]) -> float | None:
+    """카드 테이블(유효 범위)의 Swift 참값(G3-14 재료) 대비 최대 상대 오차. 모양이 다르면 None."""
+    rows = _seq(_mapping(slot_res.get("card_blocks")).get("table"))
+    lim = _num(_mapping(slot_res.get("valid_range")).get("max_plastic_strain"))
+    K, e0, n = G3_14_SWIFT
+    errs = []
+    for r in rows:
+        ep, sg = _num(_mapping(r).get("plastic_strain")), _num(_mapping(r).get("true_stress"))
+        if ep is None or sg is None or ep < 0 or (lim is not None and ep > lim * (1 + 1e-9)):
+            continue
+        errs.append(abs(sg / (K * (e0 + ep) ** n) - 1.0))
+    return _num(max(errs)) if errs else None
+
+
+def result_summary(res: Mapping[str, Any], kind: str) -> dict[str, Any]:
+    """결과 1개의 종류 `kind` 요약(수·불리언·열거 값만): 쓴 방법·출처·joint 사유, 직접 E·joint E·카드 E, G3-14 참값 대비
+    E·테이블 오차, J, 평가 수, 직접 산정 se_rel 최대·ρ_E(반쪽 기울기 비) 범위. 문자열 값은 고정 목록에 없으면 `other`."""
+    md = _mapping(res.get("metadata"))
+    el = _mapping(md.get("elastic"))
+    mk = _mapping(_mapping(el.get("moduli")).get(kind))
+    direct, joint = _mapping(mk.get("direct")), _mapping(mk.get("joint"))
+    tests = [_mapping(t) for t in _seq(direct.get("per_test"))]
+    se = [v for v in (_num(t.get("se_rel")) for t in tests) if v is not None]
+    halves = [v for v in (_num(_mapping(r).get("halves_ratio")) for t in tests for r in _seq(t.get("runs"))) if v is not None]
+    E_final = _num(mk.get("value_final"))
+    slot_name = el.get("slot")
+    slot = next((_mapping(s) for s in _seq(res.get("slots"))
+                 if isinstance(slot_name, str) and _mapping(s).get("slot") == slot_name), {})
+    return {"method": enum(el.get("method"), ELASTIC_METHODS), "used_source": enum(mk.get("used_source"), E_SOURCES),
+            "joint_enabled": joint.get("enabled") is True, "joint_reason": enum(joint.get("reason"), JOINT_REASONS),
+            "E_direct": _num(direct.get("value")), "E_joint": _num(joint.get("E_final")), "E_final": E_final,
+            "E_rel_error": _num(E_final / G3_14_E - 1.0) if E_final else None,
+            "table_max_rel_error": _swift_error(slot) if slot else None,
+            "J": _num(_mapping(md.get("residuals")).get("J")),
+            "evaluations": _num(_mapping(md.get("termination")).get("evaluations")),
+            "se_rel_max": max(se) if se else None,
+            "halves_ratio_min": min(halves) if halves else None, "halves_ratio_max": max(halves) if halves else None}
+
+
+def _gate_g(summary: Mapping[str, Any]) -> float | None:
+    """joint 켬 실행의 g = E_joint/E_d − 1(부호 있음). joint E가 없으면(joint 미실행) None."""
+    ed, ej = _num(summary.get("E_direct")), _num(summary.get("E_joint"))
+    return _num(ej / ed - 1.0) if ed and ej else None
+
+
+def _role(summary: Mapping[str, Any]) -> str | None:
+    """두 실행의 구분: `off` = 1.8 기본(joint 끔, 사유 `config_off`), `on` = `engine.elastic_direct.joint: on`."""
+    if summary["method"] != "direct":
+        return None
+    if summary["joint_enabled"] and summary["joint_reason"] == "config_on":
+        return "on"
+    if not summary["joint_enabled"] and summary["joint_reason"] == "config_off":
+        return "off"
+    return None
+
+
+def joint_gate(results: Sequence[str | Path], noisy: Sequence[str | Path] = ()) -> dict[str, Any]:
+    """(1.8, G3-17) 무잡음 가상 시험 결과(`results` — 구성마다 1.8 기본 실행과 `joint: on` 실행)와 잡음 시드의 `joint: on`
+    결과(`noisy`, 기록)로 종류별 게이트 표를 만든다. 실행 구분은 파일 이름이 아니라 결과의 `metadata.elastic.moduli.<k>.joint`
+    (`enabled`·`reason`)로 한다. 판정 g₀ = |E_joint/E_d − 1|(joint 켬 실행 안의 직접 E와 joint E). 같은 종류·구분이 둘 이상이면
+    처음 것을 쓰고 `unpaired`에 센다. 보고서에는 수·불리언·고정 어휘만 — 경로·파일 이름·결과의 문자열(잡 id, 슬롯 이름,
+    경고 문구 등)은 싣지 않는다."""
+    rejected: dict[str, int] = {}
+    unpaired = 0
+    kinds: dict[str, dict[str, Any]] = {}
+    noisy_g: dict[str, list[float]] = {}
+
+    def accept(paths: Sequence[str | Path]) -> list[Mapping[str, Any]]:
+        out = []
+        for p in paths:
+            res, why = load_result(Path(p))
+            if why:
+                rejected[why] = rejected.get(why, 0) + 1
+            else:
+                out.append(res)
+        return out
+
+    for res in accept(results):
+        moduli = _mapping(_mapping(_mapping(res.get("metadata")).get("elastic")).get("moduli"))
+        for kind in MODULUS_KINDS:
+            if kind not in moduli:
+                continue
+            s = result_summary(res, kind)
+            role = _role(s)
+            slot = kinds.setdefault(kind, {"off": None, "on": None})
+            if role is None or slot[role] is not None:
+                unpaired += 1
+                continue
+            slot[role] = s
+    for res in accept(noisy):
+        moduli = _mapping(_mapping(_mapping(res.get("metadata")).get("elastic")).get("moduli"))
+        for kind in MODULUS_KINDS:
+            if kind in moduli:
+                s = result_summary(res, kind)
+                g = _gate_g(s) if _role(s) == "on" else None
+                if g is None:
+                    unpaired += 1
+                else:
+                    noisy_g.setdefault(kind, []).append(abs(g))
+    import numpy as np
+
+    for kind in MODULUS_KINDS:
+        rec = kinds.get(kind)
+        if rec is None and kind not in noisy_g:
+            continue
+        rec = kinds.setdefault(kind, {"off": None, "on": None})
+        g = _gate_g(rec["on"]) if rec["on"] else None
+        rec.update(g0=_num(abs(g)) if g is not None else None, g0_signed=g,
+                   direct_above_fe=(g < 0) if g is not None else None,
+                   exceeds=(abs(g) > JOINT_GATE_LIMIT) if g is not None else None)
+        gs = noisy_g.get(kind) or []
+        rec["noisy"] = {"n": len(gs), "g_median": _num(float(np.median(gs))) if gs else None,
+                        "g_max": _num(max(gs)) if gs else None,
+                        "n_over_limit": sum(1 for v in gs if v > JOINT_GATE_LIMIT)}
+    measured = {k: v["g0"] for k, v in kinds.items() if v.get("g0") is not None}
+    over = any(v > JOINT_GATE_LIMIT for v in measured.values())
+    complete = {"compressive", "flexural"} <= set(measured)
+    return {"g_limit": JOINT_GATE_LIMIT, "true_E": G3_14_E, "true_swift": list(G3_14_SWIFT),
+            "files": {"given": len(results), "noisy_given": len(noisy), "rejected": rejected, "unpaired": unpaired},
+            "kinds": kinds, "complete": complete,
+            "recommend_joint_on": True if over else (False if complete else None)}
+
+
+# ======================================================================================
+# (1.8) G3-18 압축 마찰 보정식 대조 — MAT_001 축대칭 원기둥의 겉보기 강화
+# ======================================================================================
+#: 계산에 읽기만 하는 설정 키(보고서에 싣지 않는다 — `_NOT_VOCAB`)
+_FRICTION_KEYS = ("engine.elastic_direct.friction_beta_coeff",)
+
+
+def friction_points() -> list[dict[str, Any]]:
+    """G3-18 격자: 권장 μ 범위 밖(①′, 판정) → 검증 범위(①, 기록) → μ 0·ν 0.49 기준 순서(라이선스·시간으로 끊겨도 판정 점이
+    먼저 남게). 원소: grid, h_over_d, mu, poisson(ν)."""
+    out = []
+    for grid, pairs in (("extended", EF_EXTENDED), ("primary", EF_PRIMARY), ("baseline", EF_BASELINE)):
+        for hd in EF_ASPECTS:
+            out.extend({"grid": grid, "h_over_d": hd, "mu": mu, "poisson": nu} for mu, nu in pairs)
+    return out
+
+
+def beta_coeff(cfg: Any) -> float:
+    try:
+        v = _num(cfg.get(_FRICTION_KEYS[0]))
+    except Exception:  # noqa: BLE001
+        v = None
+    return float(v) if v is not None and v > 0 else EF_BETA_COEFF_DEFAULT
+
+
+def _beta_formula(c: float, p: Mapping[str, Any]) -> float:
+    """testspec.md §8.9.4 β = c_β·ν·μ·D₀/h₀."""
+    return c * float(p["poisson"]) * float(p["mu"]) / float(p["h_over_d"])
+
+
+def friction_row(p: Mapping[str, Any], c: float, k_ratio: float | None) -> dict[str, Any]:
+    """점 하나의 표 행: β_식, β_LS = k_app·h₀/(E·A₀) − 1, e_β = (1 + β_LS)/(1 + β_식) − 1(마찰 보정 직접 E의 상대 오차),
+    β 차 = β_식 − β_LS, 검증 범위 안인지(`in_range` — testspec.md §8.9.4)."""
+    bf = _beta_formula(c, p)
+    k = _num(k_ratio)
+    row = {"grid": p["grid"], "h_over_d": p["h_over_d"], "mu": p["mu"], "poisson": p["poisson"], "beta_formula": _num(bf),
+           "in_range": 0.5 <= p["h_over_d"] <= 2.0 and p["mu"] <= 0.2 and 0.30 <= p["poisson"] <= 0.45,
+           "k_ratio": k, "beta_ls": None, "e_beta": None, "beta_diff": None}
+    if k is not None and k > 0:
+        row.update(beta_ls=_num(k - 1.0), e_beta=_num(k / (1.0 + bf) - 1.0), beta_diff=_num(bf - (k - 1.0)))
+    return row
+
+
+def friction_summary(rows: Sequence[Mapping[str, Any]], c: float) -> dict[str, Any]:
+    """(1.8, G3-18) 표와 판정 기록(module-boundaries.md §8.1 G3-18): ①′(`extended`) 모든 점 |e_β| ≤ 0.75%면 `keep`(1.8 규칙
+    유지). 넘으면 먼저 계수를 ①·①′ 전체로 다시 맞춘다 — c* = Σ β_LS·x / Σ x²(x = ν·μ·D₀/h₀, μ > 0 점) — c*로 ①′ 모든 점
+    ≤ 0.75%이고 ① 모든 점 |β 식 − β_LS| ≤ 0.5%p면 `refit`(계수 조정 MINOR), 아니면 `femu_redecide`(「femu 전환 재결정」 —
+    결정 기록에 측정 표·선택지를 올려 사용자 결정). ①′ 점이 다 측정되지 않았으면 `not_measured`. ①의 0.5%p 초과 점 수
+    (`primary_over_limit`)는 계수·적용 범위 조정 결정 기록용(판정과 별도)."""
+    def measured(grid: str) -> list[Mapping[str, Any]]:
+        return [r for r in rows if r.get("grid") == grid and _num(r.get("e_beta")) is not None]
+
+    ext, prim = measured("extended"), measured("primary")
+    n_ext = sum(1 for r in rows if r.get("grid") == "extended")
+    n_prim = sum(1 for r in rows if r.get("grid") == "primary")
+    ext_max = max((abs(r["e_beta"]) for r in ext), default=None)
+    prim_max = max((abs(r["beta_diff"]) for r in prim), default=None)
+    fit = [r for r in ext + prim if r["mu"] > 0]
+    sxx = sum((r["poisson"] * r["mu"] / r["h_over_d"]) ** 2 for r in fit)
+    c_star = _num(sum(r["beta_ls"] * r["poisson"] * r["mu"] / r["h_over_d"] for r in fit) / sxx) if sxx > 0 else None
+    r_ext = r_prim = None
+    if c_star is not None:
+        r_ext = max((abs(friction_row(r, c_star, r["k_ratio"])["e_beta"]) for r in ext), default=None)
+        r_prim = max((abs(friction_row(r, c_star, r["k_ratio"])["beta_diff"]) for r in prim), default=None)
+    if len(ext) < n_ext or not ext:
+        verdict = "not_measured"
+    elif ext_max is not None and ext_max <= EF_E_BETA_LIMIT:
+        verdict = "keep"
+    elif (r_ext is not None and r_ext <= EF_E_BETA_LIMIT and len(prim) == n_prim
+          and (r_prim is None or r_prim <= EF_DIFF_LIMIT)):
+        verdict = "refit"
+    else:
+        verdict = "femu_redecide"
+    return {"beta_coeff": c, "E": EF_E, "strain": EF_STRAIN, "e_beta_limit": EF_E_BETA_LIMIT,
+            "beta_diff_limit": EF_DIFF_LIMIT, "extended_total": n_ext, "extended_measured": len(ext),
+            "extended_max_abs_e_beta": _num(ext_max), "primary_total": n_prim, "primary_measured": len(prim),
+            "primary_max_abs_beta_diff": _num(prim_max),
+            "primary_over_limit": sum(1 for r in prim if abs(r["beta_diff"]) > EF_DIFF_LIMIT),
+            "refit_coeff": c_star, "refit_extended_max_abs_e_beta": _num(r_ext),
+            "refit_primary_max_abs_beta_diff": _num(r_prim), "verdict": verdict, "rows": [dict(r) for r in rows]}
+
+
+def run_friction_point(adapter: Any, ss: Any, cfg: Any, root: Path, i: int, p: Mapping[str, Any], c: float, ncpu: int,
+                       timeout_s: float) -> dict[str, Any]:
+    """G3-18 점 하나: 축대칭 원기둥 D 10 mm·h₀ = h₀/D₀ × 10 mm(ELFORM 15, 반지름 12요소·정사각에 가까운 요소), 강체 압판
+    마찰 μ(레시피 `fric`), MAT_001 E 70 GPa·ν, 공칭 변형률 `EF_STRAIN`까지 implicit. 겉보기 기울기 k_app = 하중 10–90% 구간의
+    최소제곱 기울기(`verify.recipe_checks.initial_slope`), k_ratio = k_app·h₀/(E·A₀)."""
+    from matobserver.core.types import ElasticBlock, NeutralMaterial
+    from matobserver.verify.recipe_checks import initial_slope
+
+    d = root / "elastic_friction" / f"p{i:02d}"
+    n = 12
+    h = float(p["h_over_d"]) * ss.CYL_D
+    mesh = ss.write_axisym_specimen(d / "in" / "mesh", nr=n, ny=max(4, int(round(2 * n * float(p["h_over_d"])))),
+                                    height_mm=h * 1e3)
+    jig = ss.write_platen_jig(d / "in" / "mesh" / "jig", mesh, n=2 * n, elform=15)
+    case = ss.make_case("compression-axisym", d / "in", mesh=mesh, jig=jig, x_u=EF_STRAIN * h, cfg=cfg,
+                        params={"fric": float(p["mu"])})
+    mat = NeutralMaterial(elastic=ElasticBlock(EF_E, float(p["poisson"]), EF_RHO))
+    prep = adapter.prepare(case, {"body": mat}, d / "run", mode="implicit")
+    st = adapter.run(prep, ncpu, timeout_s, _Never())
+    k_ratio = None
+    if st.state.value == "normal":
+        try:
+            cv = adapter.extract(prep, st).curves.get("force_disp")
+            k = initial_slope(cv.x, cv.y, 0.1, 0.9) if cv is not None else None
+            if k is not None:
+                k_ratio = k * h / (EF_E * math.pi * ss.CYL_D ** 2 / 4.0)
+        except Exception:  # noqa: BLE001 - 추출 실패는 측정 안 됨(null)
+            k_ratio = None
+    row = friction_row(p, c, k_ratio)
+    row.update(state=enum(st.state.value, STATES), mode_used=enum(st.mode_used, MODES),
+               fallback_used=bool(st.fallback_used), elapsed_s=_num(round(float(st.elapsed_s), 2)))
+    return row
+
+
+def friction_grid(adapter: Any, ss: Any, cfg: Any, root: Path, ncpu: int, timeout_s: float,
+                  progress: Callable[[str], None] = lambda s: None) -> dict[str, Any]:
+    """G3-18 격자 전체를 돌려 `friction_summary` 표를 만든다. 배치 기동 실패·라이선스 시간 초과면 남은 점은 측정 안 됨."""
+    c = beta_coeff(cfg)
+    pts = friction_points()
+    rows: list[dict[str, Any]] = []
+    stop = None
+    for i, p in enumerate(pts):
+        if stop:
+            rows.append({**friction_row(p, c, None), "skipped": stop})
+            continue
+        progress(f"running G3-18 point {i + 1}/{len(pts)} ...")
+        try:
+            row = run_friction_point(adapter, ss, cfg, root, i, p, c, ncpu, timeout_s)
+        except Exception as e:  # noqa: BLE001 - 한 점의 실패가 격자 전체를 막지 않게
+            row = {**friction_row(p, c, None), "exception": exc_name(e)}
+            if type(e).__name__ == "SolverUnavailable":
+                stop = "batch command could not be started"
+        if row.get("state") == "license_timeout":
+            stop = "license not available in the previous case"
+        rows.append(row)
+    return friction_summary(rows, c)
+
+
+# ======================================================================================
 # 환경·설정 요약
 # ======================================================================================
 def _git(*args: str) -> str | None:
@@ -2632,6 +2978,7 @@ def judge_report(report: Mapping[str, Any]) -> list[dict[str, str]]:
     structural = {k: v for k, v in cases.items() if k != "error_deck" and "state" in v}
     if not (report.get("lsdyna") or {}).get("available"):
         add("G3-0", "LS-DYNA available", "info", str((report.get("lsdyna") or {}).get("reason") or "not available"))
+        items.extend(judge_elastic(report))  # (1.8) G3-17 은 결과 파일만 읽으므로 이 PC 에 LS-DYNA 가 없어도 판정한다
         return items
     versions = sorted({str(v.get("solver_version")) for v in cases.values() if v.get("solver_version")})
     add("G3-V", "version string matched by solver.lsdyna.version_pattern",
@@ -2707,6 +3054,57 @@ def judge_report(report: Mapping[str, Any]) -> list[dict[str, str]]:
         add("G3-D", "disk space for one job (keep-all worst case)", "pass" if free >= need else "fail",
             f"largest evaluation folder {per_eval / 1e6:.1f} MB x {evals} evals = {need / 1e9:.2f} GB, "
             f"free {free / 1e9:.1f} GB")
+    items.extend(judge_elastic(report))
+    return items
+
+
+def _g(v: Any) -> str:
+    """판정 문구의 수(`_num`을 거친다 — NaN·inf 는 「not measured」)."""
+    x = _num(v)
+    return f"{x:.4g}" if x is not None else "not measured"
+
+
+def judge_elastic(report: Mapping[str, Any]) -> list[dict[str, str]]:
+    """(1.8) G3-17·G3-18 판정 — 보고서에 그 절(`elastic_joint_gate`·`elastic_friction`)이 있을 때만 항목을 낸다.
+
+    G3-17: 무잡음 g₀가 한 구성이라도 `JOINT_GATE_LIMIT`를 넘으면 fail(`engine.elastic_direct.joint: on` 권고 — 결정 기록 1줄·
+    계약 §6 기본값 변경), 압축·굽힘 모두 이하면 pass(끔 유지), 그 밖(두 구성이 다 측정되지 않음)은 info.
+    G3-18: ①′ 12점이 모두 측정되면 pass(판정 결과가 `refit`·`femu_redecide`여도 — G3 통과 조건은 표와 판정 기록), 측정되지 않은
+    점이 있으면 fail. 문구에 판정 결과와 다음 조치를 적는다."""
+    items: list[dict[str, str]] = []
+    gate = report.get("elastic_joint_gate")
+    if isinstance(gate, Mapping):
+        kinds = _mapping(gate.get("kinds"))
+        g0 = {k: _num(_mapping(kinds.get(k)).get("g0")) for k in ("compressive", "flexural")}
+        over = [k for k, v in g0.items() if v is not None and v > JOINT_GATE_LIMIT]
+        files = _mapping(gate.get("files"))
+        rej = sum(int(_num(v) or 0) for v in _mapping(files.get("rejected")).values())
+        detail = (f"compressive g0 {_g(g0['compressive'])}, flexural g0 {_g(g0['flexural'])} "
+                  f"(limit {JOINT_GATE_LIMIT:g}, noise-free); result files {_num(files.get('given'))}, "
+                  f"rejected {rej}, unpaired {_num(files.get('unpaired'))}")
+        if over:
+            status, detail = "fail", detail + "; recommend engine.elastic_direct.joint on (decision record and default change)"
+        elif all(v is not None for v in g0.values()):
+            status, detail = "pass", detail + "; keep engine.elastic_direct.joint off"
+        else:
+            status, detail = "info", detail + "; both configurations need a default run and a joint on run"
+        items.append({"id": "G3-17", "title": "direct joint gate (noise-free virtual test)", "status": status,
+                      "detail": detail})
+    ef = report.get("elastic_friction")
+    if isinstance(ef, Mapping):
+        n, m = _num(ef.get("extended_total")), _num(ef.get("extended_measured"))
+        verdict = enum(ef.get("verdict"), EF_VERDICTS)
+        detail = (f"verdict {verdict}: extended grid {m} of {n} points, max abs e_beta "
+                  f"{_g(ef.get('extended_max_abs_e_beta'))} (limit {EF_E_BETA_LIMIT:g}); primary grid max abs beta "
+                  f"difference {_g(ef.get('primary_max_abs_beta_diff'))} (limit {EF_DIFF_LIMIT:g}, over "
+                  f"{_num(ef.get('primary_over_limit'))}); refit coefficient {_g(ef.get('refit_coeff'))} "
+                  f"(extended {_g(ef.get('refit_extended_max_abs_e_beta'))}, primary "
+                  f"{_g(ef.get('refit_primary_max_abs_beta_diff'))})")
+        detail += {"keep": "; keep the 1.8 rule", "refit": "; refit the coefficient first (decision record)",
+                   "femu_redecide": "; femu switch to be decided (decision record)"}.get(verdict, "")
+        status = "pass" if n and m == n else "fail"
+        items.append({"id": "G3-18", "title": "compression friction correction against LS-DYNA", "status": status,
+                      "detail": detail})
     return items
 
 
@@ -2716,11 +3114,19 @@ def judge_report(report: Mapping[str, Any]) -> list[dict[str, str]]:
 def collect(cfg: Any, work_root: Path, *, only: Sequence[str] | None = None, dense: bool = True,
             error_deck: bool = True, timeout_s: float | None = None, ncpu: int | None = None,
             log_excerpts: bool = True, label: str | None = None,
-            progress: Callable[[str], None] = lambda s: None) -> dict[str, Any]:
-    """원시(마스킹 전) 보고서. 게시용은 `finalize()`를 거친다."""
+            progress: Callable[[str], None] = lambda s: None, elastic_friction: bool = False,
+            joint_results: Sequence[str | Path] = (), joint_noisy: Sequence[str | Path] = ()) -> dict[str, Any]:
+    """원시(마스킹 전) 보고서. 게시용은 `finalize()`를 거친다.
+
+    (1.8) `joint_results`·`joint_noisy`(결과 JSON 경로)가 있으면 G3-17 게이트 표(`elastic_joint_gate`)를 맨 먼저 만든다
+    (LS-DYNA 와 무관, 실행 폴더를 비우기 전에 읽는다). `elastic_friction`(또는 `only`에 `elastic_friction`)이면 다른 케이스 뒤에
+    G3-18 격자(`elastic_friction`)를 돈다."""
     report: dict[str, Any] = {"schema": REPORT_SCHEMA, "generated_utc": utc_now(),
                               "label": label if label in LABELS else None,
                               "environment": environment_info(), "config": config_summary(cfg), "cases": {}}
+    if joint_results or joint_noisy:
+        progress("reading G3-17 result files ...")
+        report["elastic_joint_gate"] = joint_gate(joint_results, joint_noisy)
     ok, reason = lsdyna_availability(cfg)
     report["lsdyna"] = {"available": ok, "reason": reason or None, "version": None}
     report["disk"] = {"work": disk_free(work_root)}
@@ -2771,6 +3177,13 @@ def collect(cfg: Any, work_root: Path, *, only: Sequence[str] | None = None, den
             stop_reason = "the error deck did not finish in time (license queue or batch start problem?)"
     if rule_cases:
         report["output_rule_check"] = output_rule_check(report["cases"], curves, cfg)
+    if elastic_friction or (only and "elastic_friction" in only):
+        if stop_reason:
+            c = beta_coeff(cfg)
+            report["elastic_friction"] = friction_summary(
+                [{**friction_row(p, c, None), "skipped": stop_reason} for p in friction_points()], c)
+        else:
+            report["elastic_friction"] = friction_grid(adapter, ss, cfg, work_root, ncpu, timeout, progress)
     report["lsdyna"]["version"] = next((v.get("solver_version") for v in report["cases"].values()
                                         if v.get("solver_version")), None)
     report["disk"]["work"] = disk_free(work_root)
@@ -3016,7 +3429,8 @@ def main(argv: Sequence[str] | None = None, out_root: Path | None = None) -> int
     ap.add_argument("--out", help="report file inside data/g3 of this clone (default: g3_report_<UTC>.json)")
     ap.add_argument("--overwrite", action="store_true", help="allow replacing an existing --out file")
     ap.add_argument("--workdir", help="run folder, wiped first (default: data/g3/work)")
-    ap.add_argument("--only", help="comma list: bending, compression, compression_dense, compression_region, error")
+    ap.add_argument("--only", help="comma list: bending, compression, compression_dense, compression_region, error, "
+                                   "elastic_friction")
     ap.add_argument("--skip-dense", action="store_true", help="skip the dense-interval compression case (long)")
     ap.add_argument("--timeout", type=float, help="per-case time limit in seconds (default: min(run_timeout_s, 1800))")
     ap.add_argument("--ncpu", type=int, help="cores (default: solver.lsdyna.ncpu)")
@@ -3027,6 +3441,13 @@ def main(argv: Sequence[str] | None = None, out_root: Path | None = None) -> int
                     help="also include head/tail lines of d3hsp/messag, filtered to a fixed vocabulary")
     ap.add_argument("--keep-workdir", action="store_true", help="keep the run folder (default: deleted when all pass)")
     ap.add_argument("--mask-file", help="only mask this text file (e.g. pytest output) and exit")
+    ap.add_argument("--elastic-friction", action="store_true",
+                    help="(1.8, G3-18) also run the compression friction correction grid (42 short elastic runs)")
+    ap.add_argument("--joint-result", action="append", default=[], metavar="FILE",
+                    help="(1.8, G3-17) result JSON of a noise-free virtual test job: per configuration one default run "
+                         "and one run with engine.elastic_direct.joint on. Repeatable. Only numbers are read")
+    ap.add_argument("--joint-noisy", action="append", default=[], metavar="FILE",
+                    help="(1.8, G3-17 record) result JSON of a noisy seed run with joint on. Repeatable")
     args = ap.parse_args(argv)
     state: dict[str, Any] = {"stage": "setup", "partial": None}
     saved_hooks = _install_quiet_hooks()
@@ -3067,6 +3488,8 @@ def _run(args: argparse.Namespace, out_root: Path, state: dict[str, Any]) -> int
         stamp = _dt.datetime.now(_dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         out = resolve_out(args.out, out_root / f"g3_report_{stamp}.json", out_root, args.overwrite)
         work = resolve_workdir(args.workdir, out_root, out)
+        if any(Path(f).resolve().is_relative_to(work) for f in (*args.joint_result, *args.joint_noisy)):
+            raise UsageError("--joint-result / --joint-noisy files must not be inside the run folder (it is wiped)")
     except UsageError as e:
         _say(f"FAILED: {e}")
         return 2
@@ -3080,14 +3503,18 @@ def _run(args: argparse.Namespace, out_root: Path, state: dict[str, Any]) -> int
              f"and the YAML syntax.")
         return 2
     cfg_src = args.config or os.environ.get("MATOBSERVER_CONFIG") or ""
-    masker = default_masker(extra, cfg=cfg, extra_values=[str(work), cfg_src, str(Path.cwd())])
+    # (1.8) G3-17 결과 파일의 경로 조각도 민감 값에 넣는다(보고서에는 경로가 실리지 않지만 로그 줄·잔류 검사 대비)
+    inputs = [str(Path(f).resolve()) for f in (*args.joint_result, *args.joint_noisy)]
+    masker = default_masker(extra, cfg=cfg, extra_values=[str(work), cfg_src, str(Path.cwd()), *inputs])
     only = [s.strip() for s in args.only.split(",") if s.strip()] if args.only else None
 
     _say(f"matobserver G3 collect - started {utc_now()}")
     state["stage"] = "collect"
     try:
         report = collect(cfg, work, only=only, dense=not args.skip_dense, timeout_s=args.timeout, ncpu=args.ncpu,
-                         log_excerpts=args.log_excerpts, label=args.label, progress=_say)
+                         log_excerpts=args.log_excerpts, label=args.label, progress=_say,
+                         elastic_friction=args.elastic_friction, joint_results=args.joint_result,
+                         joint_noisy=args.joint_noisy)
     except WorkdirNotOwned as e:
         _say(f"FAILED: {e}")
         return 2

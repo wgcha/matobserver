@@ -82,3 +82,21 @@ def test_g3_collect_item(g3_report, item_id):
     if it["status"] == "info":
         pytest.skip(f"{it['title']}: {it['detail']}")
     assert it["status"] == "pass", f"{it['title']}: {it['detail']}"
+
+
+ITEMS_18 = ("G3-17", "G3-18")
+
+
+@pytest.mark.parametrize("item_id", ITEMS_18)
+def test_g3_collect_item_18(g3_report, item_id):
+    """(1.8) G3-17 direct joint 게이트(결과 JSON `--joint-result`), G3-18 압축 마찰 보정식 대조(`--elastic-friction`) —
+    보고서에 그 절이 있을 때만 판정한다(없으면 skip). G3-17 fail = `engine.elastic_direct.joint: on` 권고(결정 기록),
+    G3-18 은 표가 다 측정되면 pass(판정 결과 keep·refit·femu_redecide 는 문구에)."""
+    items = {i["id"]: i for i in g3_report["judgement"]}
+    if item_id not in items:
+        pytest.skip(f"{item_id} not in the report (run g3_collect with --joint-result / --elastic-friction)")
+    it = items[item_id]
+    print(f"[G3] {it['id']} {it['status']}: {it['title']}: {it['detail']}")
+    if it["status"] == "info":
+        pytest.skip(f"{it['title']}: {it['detail']}")
+    assert it["status"] == "pass", f"{it['title']}: {it['detail']}"
