@@ -1,0 +1,16 @@
+# n0.py 출력 (O-50 잡음 0% 기준 근거) — 2026-12-03 재실행
+# 코드: main dc5ba33(1.7 구현 0.7.0, src/·tests/fixtures/optim 그대로), Python 3.13, numpy 2.5
+# 실행: mkdir -p $MO_SCRATCH/elastic_direct && cp $MO_REPO/docs/evidence/1.8/elastic_direct/ed.py $MO_SCRATCH/elastic_direct/
+#       MO_REPO=<저장소> MO_SCRATCH=<임시> PYTHONPATH=$MO_REPO/src python3 $MO_REPO/docs/evidence/1.8/f1/n0.py
+# 열: 구성 · 점 수 · 규칙(band_nu05 = 압축 max_slope_band ν_k 0.5, plb80 = 굽힘 prop_limit 후행 [0.1, 0.8]) · E/E_true − 1 · 창 점 수
+# 최대 |E/E_true − 1| = 0.0168%(O-23/1.0 5000점) — 계약 작성 시 값(integ/review-fixes 961d5b8, work/contract-1.8-plan.md §4.1)과 같음
+O-22          5000 band_nu05  +0.0049%  pts 2088
+O-22          2000 band_nu05  +0.0049%  pts 835
+O-23/1.0      5000 band_nu05  +0.0168%  pts 200
+O-23/1.0      2000 band_nu05  +0.0166%  pts 81
+O-23/1.5      5000 band_nu05  +0.0168%  pts 200
+O-23/1.5      2000 band_nu05  +0.0163%  pts 80
+O-24/0.3      5000 band_nu05  -0.0066%  pts 204
+O-24/0.3      2000 band_nu05  -0.0038%  pts 81
+bend/mat024_table   300 plb80      -0.0019%  pts 133
+bend/mat001    300 plb80      +0.0000%  pts 210
