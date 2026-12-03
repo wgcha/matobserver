@@ -1,0 +1,6 @@
+mat024_table fc 0.15
+mat024_coeff fc 0.15
+mat024_table fc 0.3
+mat024_coeff fc 0.3
+mat024_table fcT 0.15
+mat024_table fcT 0.3

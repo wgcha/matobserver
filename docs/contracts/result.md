@@ -308,7 +308,7 @@ MatNexus `elastic` 블록은 온도별 행을 가질 수 있으나 이 SW는 온
 
 `{reason, evaluations, evaluations_failed, wall_time_s, per_stage: {elastic: {reason, evaluations, best_eval_index}, plastic: {...}, joint: {..., accepted: bool}}, final_stage, e_by_stage}`. (1.4) `per_stage.friction_check: {evaluations, tests: [test_key...]}`(체크가 없으면 키 없음). (1.2) `final_stage`: `elastic`\|`plastic`\|`joint`. `e_by_stage`: `[{slot, elastic: E₁, plastic: E(=E₁), joint: E₃\|null, rel_change_joint: (E₃−E₁)/E₁}]` (Pa, 1). `reason`: `budget` | `stagnation` | `converged` | `wall_time` (wall_time이면 경고 `WALL_TIME_REACHED`).
 
-(1.8) direct 모드([testspec.md §8.9](testspec.md)): `per_stage.elastic` 키가 없고 `per_stage.elastic_direct = {evaluations, record_eval_index, method: "direct", tests: [test_key...]}`(`evaluations`는 예산에 드는 평가 수로 항상 0, `record_eval_index`는 탄성 전용 잡의 기록 평가 history 번호 — 그 밖에는 null). `e_by_stage[]`는 모듈러스 종류마다 원소 1개(새 필드 `kind`, 1.7·`femu`는 null)이고 `elastic` = E_d,k(직접 산정 값), `plastic` = E_d,k, `joint`·`rel_change_joint`는 그 종류 E가 joint에서 풀렸을 때만 값. `final_stage`는 enum을 늘리지 않는다 — 탄성 전용 direct 잡은 `elastic`(「elastic 단계 또는 탄성 직접 산정」). joint 예약이 없으면 `per_stage.joint` 키도 없고(1.7과 같이 joint를 돌지 않은 잡), `budget_recommended`는 d_e 항 없이 계산한다(testspec.md §8.9.2). `femu` 모드는 1.7 그대로.
+(1.8) direct 모드([testspec.md §8.9](testspec.md)): `per_stage.elastic` 키가 없고 `per_stage.elastic_direct = {evaluations, record_eval_index, method: "direct", tests: [test_key...]}`(`evaluations`는 예산에 드는 평가 수로 항상 0, `record_eval_index`는 탄성 전용 잡의 기록 평가 history 번호 — 그 밖에는 null). `e_by_stage[]`는 모듈러스 종류마다 원소 1개(새 필드 `kind`, 1.7·`femu`는 null)이고 `elastic` = E_d,k(직접 산정 값), `plastic` = E_d,k, `joint`·`rel_change_joint`는 그 종류 E가 joint에서 풀렸을 때만 값. `final_stage`는 enum을 늘리지 않는다 — 탄성 전용 direct 잡은 `elastic`(「elastic 단계 또는 탄성 직접 산정」). joint 예약이 없으면 `per_stage.joint` 키도 없고(1.7과 같이 joint를 돌지 않은 잡), `budget_recommended`는 d_e 항 없이 계산한다(testspec.md §8.9.2). (K1) μ 식별 압축이 다른 종류 시험과 결합된 잡에서 plastic 2회차를 돌면(testspec.md §8.9.9 순위 2) `per_stage.plastic.evaluations`는 두 회차의 합이고 그 밖의 `per_stage.plastic` 필드는 2회차 값이다(회차별 기록은 §4.14 `friction_update.passes[]`, `phases` 키는 쓰지 않는다). `femu` 모드는 1.7 그대로.
 
 (1.7) 단계 항목 추가 필드([testspec.md §8.8](testspec.md)) — `reason` 값 집합은 그대로다:
 
@@ -379,7 +379,7 @@ Verifier 기능을 결과 확정 단계에서 자동 실행: 슬롯별 `card_blo
 | `ELASTIC_DIRECT_IMPRECISE` | run의 직접 산정 기울기 상대 표준오차 se_rel > `engine.elastic_direct.se_rel_warn`(0.0125). 최상위 `test_key`·`run_id`, context `{se_rel, points, window_rule}` | testspec.md §8.9.8 |
 | `ELASTIC_WINDOW_NONLINEAR` | 창의 반쪽 기울기 비 \|ρ_E − 1\| > max(`halves_tol`(0.15), 3·se_rel) — 창에 꺾임·토우가 섞였을 수 있음(창은 줄이지 않음). `test_key`·`run_id`, context `{halves_ratio, se_rel, window_rule}` | 같음 |
 | `ELASTIC_DIRECT_FALLBACK` | 직접 산정 일부·전체를 쓰지 못함. context `{scope, reason, ...}`: `scope = run`(`reason` ∈ `too_few_points` \| `nonpositive_slope` \| `empty_window` \| `no_poisson_ratio` \| `conversion_failed`, `run_id` 최상위) — 그 run 제외 / `test`(`all_runs_failed`) — 그 시험을 결합에서 제외 / `job`(`no_test` \| `out_of_bounds` \| `kinematics_undeclared`) — 잡 전체를 `femu`(1.7 단계)로 돌림(`on_failure = femu`) | testspec.md §8.9.1·§8.9.8 |
-| `ELASTIC_FRICTION_CORRECTED` | 압축 직접 산정에 압판 마찰 보정 β > `engine.elastic_direct.friction_warn_beta`(0.005)를 적용함(E가 겉보기보다 β만큼 낮아짐). `test_key`, context `{beta, mu, mu_source, nu, aspect_ratio, in_range}` — `in_range = false`면 보정식 검증 범위(h₀/D₀ 0.5–2, μ ≤ 0.2, ν 0.30–0.45) 밖이라 `femu` 권고 | testspec.md §8.9.4 |
+| `ELASTIC_FRICTION_CORRECTED` | 압축 직접 산정에 압판 마찰 보정 β > `engine.elastic_direct.friction_warn_beta`(0.005)를 적용함(E가 겉보기보다 β만큼 낮아짐). `test_key`, context `{beta, mu, mu_source, nu, aspect_ratio, in_range}`(`mu_source` = §4.14 `corrections.mu_source` — (K1) testspec.md §8.9.9 순위 2는 카드 E를 만든 μ: 2회차를 돌면 `identified_plastic`) — `in_range = false`면 보정식 검증 범위(h₀/D₀ 0.5–2, μ ≤ 0.2, ν 0.30–0.45) 밖이라 `femu` 권고 | testspec.md §8.9.4 |
 
 ### 4.11 `traceability`
 
@@ -485,8 +485,14 @@ Verifier 기능을 결과 확정 단계에서 자동 실행: 슬롯별 `card_blo
                                                      "strain_source": null, "eligible": true, "ineligible_reason": null}]},
       "user": null, "fe": null
     },
-    "compressive": {"test_keys": ["t2"], "used_source": "direct_joint", "value_final": 2.36e9, "direct": {"value": 2.39e9, "...": "…"},
-                    "joint": {"enabled": true, "reason": "friction_identified", "bound": [2.22e9, 2.44e9], "E_final": 2.36e9, "rel_change": -0.013},
+    "compressive": {"test_keys": ["t2"], "used_source": "direct", "value_final": 2.36e9,
+                    "direct": {"value": 2.36e9, "window_rule": "max_slope_band", "...": "…",
+                               "friction_update": {"rule": "identified_mu", "status": "rerun", "tol": 0.003,
+                                                   "mu_initial": {"t2": 0.1}, "mu_identified": {"t2": 0.148},
+                                                   "E_initial": 2.39e9, "E_identified": 2.36e9, "rel_change": -0.0126,
+                                                   "passes": [{"index": 1, "E": 2.39e9, "evaluations": 76, "best_eval_index": 70, "reason": "converged", "mu": {"t2": 0.148}},
+                                                              {"index": 2, "E": 2.36e9, "evaluations": 61, "best_eval_index": 133, "reason": "converged", "mu": {"t2": 0.151}}]}},
+                    "joint": {"enabled": false, "reason": "config_off", "bound": null, "E_final": null, "rel_change": null},
                     "matnexus_adopted": null, "user": null, "fe": null}
   }
 }
@@ -502,8 +508,9 @@ Verifier 기능을 결과 확정 단계에서 자동 실행: 슬롯별 `card_blo
 | `moduli.<k>` | 잡에 있는 모듈러스 종류 k(TestSpec `modulus_kind` — 굽힘 `flexural`, 압축 `compressive`, 예약 `tensile`)마다 하나. `test_keys` = 그 종류의 시험 |
 | `moduli.<k>.used_source` | 카드에 쓴 값의 출처: `direct`(직접 산정) \| `direct_joint`(직접 산정 시작 + joint 정밀화) \| `matnexus_adopted`(api.md §4.5.3 — 「겉보기 E(MatNexus 정의)」) \| `user`(요청 `params.E.fixed_value` — 모든 종류에 같은 값) \| `fe`(`femu` FE 식별 — 모든 종류 공유) |
 | `moduli.<k>.value_final` | 그 종류 카드의 E(`cards[]` 중 그 종류 카드의 `elastic.youngs_modulus`와 같음) |
-| `moduli.<k>.direct` | matobserver 직접 산정(어느 방법·출처든 적용 조건을 맞추면 계산 — `femu`·외부 값 잡에서는 기록용). `value` = E_d,k, `window_rule`, `combine`(역분산, 쓴 시험·뺀 시험 `[{test_key, reason, E}]` — `uncalibrated_compression` \| `friction_identified` \| `all_runs_failed`), `per_test[]`(`E`·`E_app`·`se_rel`·`conversion`(`kind`, ν와 출처 `card` \| `matnexus_declared`, ν_k, MatNexus 선언 ν)·`corrections`(K, β·μ·μ 출처 `fixed_request` \| `shared` \| `initial`, 전단 계수, 솔버 운동학 선언, 검증 범위 안 여부 — 끈 보정은 null)·`runs[]`(`E`·`E_app`·`se_rel`·`points`·`halves_ratio`·`window`·`sigma_pl`·`status`·`fail_reason`)). 계산하지 않았으면 null |
-| `moduli.<k>.joint` | 그 종류 E의 joint: `enabled`, `reason`(`config_off` \| `config_on` \| `friction_identified` \| `disabled_by_stage_setting` \| `elastic_only` \| `external_E`), `bound`([lo, hi] Pa), `E_final`, `rel_change`(E_final/E_d,k − 1) |
+| `moduli.<k>.direct` | matobserver 직접 산정(어느 방법·출처든 적용 조건을 맞추면 계산 — `femu`·외부 값 잡에서는 기록용). `value` = E_d,k, `window_rule`, `combine`(역분산, 쓴 시험·뺀 시험 `[{test_key, reason, E}]` — `uncalibrated_compression` \| `friction_identified` \| `all_runs_failed`), `per_test[]`(`E`·`E_app`·`se_rel`·`conversion`(`kind`, ν와 출처 `card` \| `matnexus_declared`, ν_k, MatNexus 선언 ν)·`corrections`(K, β·μ·μ 출처 `fixed_request` \| `shared` \| `initial` \| `identified_plastic`((K1) 카드 E를 plastic 1회차 μ̂로 보정 — testspec.md §8.9.9 순위 2), 전단 계수, 솔버 운동학 선언, 검증 범위 안 여부 — 끈 보정은 null)·`runs[]`(`E`·`E_app`·`se_rel`·`points`·`halves_ratio`·`window`·`sigma_pl`·`status`·`fail_reason`)). 계산하지 않았으면 null |
+| `moduli.compressive.direct.friction_update` | (K1) testspec.md §8.9.9 순위 2(μ 식별 압축이 다른 종류 시험과 결합, μ 고정 압축 없음)일 때만 — 그 밖에는 null. `rule` = `identified_mu`, `status`: `no_friction_correction`(운동학 `end_friction = false` → δ = 0, plastic 1회) \| `within_tol`(\|δ\| ≤ `tol`, 카드 E = μ₀ 보정값) \| `rerun`(plastic 2회차, 카드 E = μ̂ 보정값) \| `skipped_budget`(2회차 예산 부족, 카드 E = μ₀ 보정값). `mu_initial`·`mu_identified`(시험별 μ₀·1회차 μ̂), `E_initial`·`E_identified`(E_d,compressive(μ₀)·(μ̂), Pa), `rel_change` δ, `tol`, `passes[]`(회차별 `{index, E, evaluations, best_eval_index, reason, mu}` — `mu`는 그 회차 최적 μ). 카드 E(`value_final` = `direct.value`)는 마지막 회차의 `E`. `used_source`는 `direct` |
+| `moduli.<k>.joint` | 그 종류 E의 joint: `enabled`, `reason`(`config_off` \| `config_on` \| `friction_identified`(압축 단독 잡의 μ 식별 압축 — testspec.md §8.9.11 (i), 순위 3) \| `disabled_by_stage_setting` \| `elastic_only` \| `external_E`), `bound`([lo, hi] Pa), `E_final`, `rel_change`(E_final/E_d,k − 1) |
 | `moduli.<k>.matnexus_adopted` | 그 종류 시험 run의 MatNexus 채택 탄성률(같은 종류 값만 — 굽힘 run `flexural_modulus`, 압축 run `compressive_modulus`). `value` = 값이 있는 run의 평균, `runs[]`: `status`(`ok` \| `none` \| `no_modulus` \| `failed` \| `disabled` \| `not_matnexus`), 채택 결과 id·값·방법·구간·점 수·R²·`stale`·압축 변형 원천, `eligible`(출처 조건 ①–⑦ 충족)·`ineligible_reason`. 조회하지 않았거나 MatNexus run이 없으면 null. **다른 값과의 차이를 계산하거나 경고하지 않는다** |
 | `moduli.<k>.user` | `params.E.fixed_value`가 있으면 `{value}`, 아니면 null |
 | `moduli.<k>.fe` | `femu`에서 FE로 식별한 공유 E `{value}`(`femu`가 아니면 null) |
@@ -647,3 +654,4 @@ LS-DYNA 카드(.k)는 `card_blocks`에서 파생한 2차 산출물이다(artifac
 | 1.7 → 1.8 | 2026-12-03 | (Verifier 검토 반영) §4.14 예시 MatNexus 방법 `regression`(출처 조건에서 `chord` 제외, api.md §4.5.3), §6 `modulus_kind` 저장 = `artifacts` 표 새 열(DB 마이그레이션, deploy.md §3.6) |
 | 1.7 → 1.8 | 2026-12-03 | (2차 Verifier 검토 반영) §6 `ArtifactRef.modulus_kind` 문단을 artifact 표 아래로 옮김(표 깨짐 수정, 내용 불변) |
 | 1.7 → 1.8 | 2026-12-03 | (재기준) 1.7 확정본(main `dc5ba33` — 12-03 개정: `lsq` degraded 종료 시점 판정, n_e = max(`output_elastic_min_steps`, 4·`toe_fit_min_points`)·기본 20, joint 예약 참고 수치 정정, O-48 판정 결과)과 병합. 1.8 규칙·기본값 불변. §4.8 `reason_detail`·§4.10 `OPTIMIZER_STOP_DEGRADED`의 「겹친 최적화기 정지」를 예산 소진·정체·시간 초과로 명시(1.7 독립 Verifier 비차단 권고 ①, plugins.md §4.1 「겹침」 — 1.7 구현 동작, 결과 모양 불변) |
+| 1.7 → 1.8 | 2026-12-03 | (사용자 결정 K1) §4.14 `moduli.compressive.direct.friction_update`(μ 식별 압축이 다른 종류 시험과 결합될 때 μ₀·μ̂·두 E·δ·tol·`status`·회차별 `passes[]`), `corrections.mu_source`에 `identified_plastic`, 예시의 굽힘 + 압축 잡을 K1 모양(압축 `used_source = direct`, joint `config_off`)으로, `joint.reason = friction_identified`는 압축 단독(testspec.md §8.9.11 (i))만. §4.8 plastic 2회차의 `per_stage.plastic`(평가 수 합, 그 밖은 2회차 값), §4.10 `ELASTIC_FRICTION_CORRECTED` `mu_source` |

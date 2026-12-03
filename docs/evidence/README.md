@@ -1,6 +1,6 @@
 # 계약 판정 근거 원자료
 
-계약 1.7·1.8 문서가 인용하는 측정의 원자료와 측정 스크립트 사본이다. 모두 대리모델(`surrogate_beam`·`surrogate_compression`)·독립 선형 FE의 합성 수치이며 실데이터는 없다. 스크립트는 작성 당시 코드(통합 브랜치 `integ/review-fixes`, `1.8/rebase17/`만 main `dc5ba33`)를 몽키패치해 돌린 기록용 사본으로, 그대로 다시 돌리려면 그 시점 코드가 필요하다.
+계약 1.7·1.8 문서가 인용하는 측정의 원자료와 측정 스크립트 사본이다. 모두 대리모델(`surrogate_beam`·`surrogate_compression`)·독립 선형 FE의 합성 수치이며 실데이터는 없다. 스크립트는 작성 당시 코드(통합 브랜치 `integ/review-fixes`, `1.8/rebase17/`·`1.8/k1/`만 main `dc5ba33`)를 몽키패치해 돌린 기록용 사본으로, 그대로 다시 돌리려면 그 시점 코드가 필요하다.
 
 - 경로: 스크립트의 절대 경로는 환경 변수로 바꿨다 — `MO_REPO`(저장소 루트, 기본 `.`), `MO_SCRATCH`(원래 작업 폴더 — 하위 `plan17/`·`o28/`·`elastic_direct/`·`elastic_direct18/`가 이 폴더의 `1.7/…`·`1.8/…` 파일에 해당).
 - 빠진 것: MatNexus 기울기 모듈을 파일에서 직접 적재해 같은 곡선에 적용한 스크립트(1.8 `a4.py`)는 MatNexus 내부 경로를 담고 있어 싣지 않았다 — 결과 `1.8/elastic_direct/a4.jsonl`만 있다. 실행 로그·중간 파일·바이너리도 뺐다.
@@ -16,3 +16,4 @@
 | `1.8/elastic_direct/` | 탄성 직접 산정 설계 측정: 창 규칙 비교(`a*`), 전체 식별·편향·탄성 마찰(`b1*`, 요약 `b1_summary.txt`), 독립 FE(`fe_*`) | testspec.md §8.9.4–§8.9.13, module-boundaries.md O-49·O-50·O-53·G3-17 |
 | `1.8/f1/` | 무잡음 직접 E(`n0.py`), O-27형 모듈러스 종류별 E(`f1.py`, `f1_o27.jsonl` 13시드, `f1_zero_2seed.jsonl` §8.5 자동 0 켬 2시드) | testspec.md §8.9.2·§8.9.13, module-boundaries.md O-49·O-50 |
 | `1.8/rebase17/` | (2026-12-03) 1.8 측정의 1.7 최종 구현(main `dc5ba33`, 0.7.0 — 출력 간격 `region`·n_e 20, Φ, joint 예산 하한, §5.2·§5.4 최종 규칙) 위 재측정: O-24·O-27(압축 E joint)·O-23·금속형·LTTB 전체 식별(`r17.py` = `b1.py` 사본 + 변형 `direct_nu05_j2`, `results.jsonl`), O-27(`../f1/f1.py` 그대로 → `f1_o27.jsonl`), O-27 원인 분리(`f1r.py` 설정 덮어쓰기 → `f1r_o27_split.jsonl`) | testspec.md §8.9.13 「1.7 최종 규칙 위 재측정」, module-boundaries.md O-49 |
+| `1.8/k1/` | (2026-12-03, 사용자 결정 K1) O-27형(굽힘 + μ 식별 압축)의 압축 E 마찰 보정 순서 비교 — 탄성 마찰 대리모델(`../elastic_direct/b1.py` 「fric/」 패치) 위에서 μ₀ 보정만(`fc0`)·갱신만(`fc0u`)·μ̂ 재보정 + plastic 2회차(`fc2`)·참 μ(`fcT`), μ_true 0.15·0.3, table·coeff, 13시드(`k1_fric.py`·`runq.sh`·`jobs.txt`, 요약 `results.jsonl`, 시드별 `results.jsonl.seeds`) | testspec.md §8.9.9 「μ 식별 압축의 압축 E — 순위」 |
