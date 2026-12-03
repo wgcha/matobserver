@@ -24,9 +24,9 @@
   엔진 `preflight` 의 Issue 로 받는다(적용 조건 판정은 엔진 소유 — module-boundaries.md §11). 해석된 `elastic`
   (`{method, method_requested, window, user_window, source[, adopted]}`)은 해석된 요청(`request_hash`)과 `CalibrationSpec.elastic` 에.
 * (1.8) 압축 μ 해석(api.md §4.6 「압축 μ 해석」, testspec.md §13.5): ⑤ 직후 압축 시험마다 `_resolve_test_friction` 한 곳에서 TestSpec 의
-  순수 함수(`EngineHooks.resolve_friction` = `testspecs.compression.resolve_friction`, Impl-Optim)를 부른다. Backend 는 입력(요청 friction,
-  설정, 슬롯 `material_class`, MatNexus 재료군 유도 함수 — 재료당 1회 조회·별칭)과 결과 반영(해석된 friction -> 해석된 요청·스냅샷,
-  400 `FRICTION_VALUE_REQUIRED`(⑤ 실패처럼 뒤 단계 건너뜀), E3 경고 `FRICTION_RECOMMENDED_USED`)만 맡는다.
+  순수 함수(`EngineHooks.resolve_friction` = `testspecs.compression.resolve_compression_friction`, Impl-Optim)를 부른다. Backend 는
+  입력(요청 friction, 설정, 슬롯 `material_class`, 필요할 때만 MatNexus 재료군 라벨 — 재료당 1회 조회)과 결과 반영(해석된 friction ->
+  해석된 요청·스냅샷, 400 `FRICTION_VALUE_REQUIRED`(⑤ 실패처럼 뒤 단계 건너뜀), E3 경고 `FRICTION_RECOMMENDED_USED`)만 맡는다.
 """
 
 from __future__ import annotations
@@ -90,9 +90,7 @@ _COMPRESSION_BOX_KEYS = frozenset({"width", "thickness", "height"})
 _DEFAULT_FRICTION_MODE = {"compression": "identify"}
 #: (1.8) 시험 종류 -> 모듈러스 종류 (TestSpec 클래스 속성 `modulus_kind` 가 없을 때, plugins.md §4.5.1)
 _MODULUS_KIND = {"bending": "flexural", "compression": "compressive"}
-#: (1.8) FRICTION_VALUE_REQUIRED 안내 (api.md §7.4)
-_FRICTION_VALUE_REQUIRED_MSG = ("압축 시험 {tk}의 마찰계수 μ를 정할 수 없습니다 — tests[].friction.value(예: 플라스틱 0.05, 금속 0.3, 고무 0.4) "
-                                "또는 materials.slots[].material_class(polymer | metal | elastomer)를 입력하세요")
+
 #: 같은 코드는 field 가 달라도 한 건만 남기는 코드 (Backend 와 TestSpec.validate 가 같은 사유를 각자 낼 수 있다)
 _LOOSE_DEDUPE_CODES = frozenset({E.EXTENSOMETER_INVALID, E.SCALAR_INPUT_INVALID, E.SCALAR_RESPONSE_UNSUPPORTED,
                                  E.FRICTION_SHARE_INVALID, E.COMPLIANCE_IDENTIFY_UNSUPPORTED, E.GEOMETRY_KIND_AMBIGUOUS})
@@ -1004,38 +1002,35 @@ class _Validator:
             self._resolve_test_friction(i, t)
 
     def _resolve_test_friction(self, i: int, t: Mapping[str, Any]) -> None:
-        """N-B 순수 함수 호출 경계(validation/hooks.py `ResolveFriction` 규약). 함수가 없으면: 1.7 재현 설정(`friction_default:
-        identify`)은 해석하지 않는다(1.7 그대로 — 생략 = 식별, 값 없는 fixed = 레시피 fric), 1.8 기본은 서버 구성 오류(500)."""
+        """N-B 순수 함수 호출 경계 — 이 시험의 μ 해석은 이 메서드 한 곳에서만 부른다(validation/hooks.py `ResolveFriction` 규약 =
+        `testspecs.compression.resolve_compression_friction`). 슬롯 값이 없어 MatNexus 재료군이 필요하면(`needs_family`) 그 시험
+        run 의 재료군 라벨을 받아(재료당 1회) 한 번 더 부른다. 결과 Issue(400 `FRICTION_VALUE_REQUIRED`·경고
+        `FRICTION_RECOMMENDED_USED`)는 다른 플러그인 Issue 처럼 옮기고, `resolved` 면 해석된 friction 을 해석된 요청·스냅샷에 쓴다.
+        함수가 없으면: 1.7 재현 설정(`friction_default: identify`)은 해석하지 않는다(1.7 그대로 — 생략 = 식별, 값 없는 fixed = 레시피
+        fric), 1.8 기본은 서버 구성 오류(500) — 운영 경로에 해석 규칙의 사본을 두지 않는다."""
         tk = t["test_key"]
-        top = self.req.get("friction")
-        if t.get("friction") is not None:
-            fr, src = dict(t["friction"]), "test"
-        elif top is not None:
-            fr, src = {k: v for k, v in top.items() if k != "share_with"}, "top"
-        else:
-            fr, src = None, "default"
         fd = str(self.cfg.get("testspec.compression.friction_default"))
         fn = self.ctx.hooks.resolve_friction
         if fn is None:
             if fd == "identify":
                 return
-            raise MatObserverError("압축 μ 해석 함수(testspecs.compression.resolve_friction)가 없습니다.", code=E.INTERNAL_ERROR)
-        res = fn(fr, friction_default=fd, mu_recommended=dict(self.cfg.get("testspec.compression.mu_recommended")),
-                 slot_classes=self._slot_classes(tk), derive_class=lambda: self._derive_class(tk, t))
-        error = getattr(res, "error", None)
-        if error is not None:
-            self.err(E.FRICTION_VALUE_REQUIRED, _FRICTION_VALUE_REQUIRED_MSG.format(tk=tk), self.field_prefix(i) + "friction",
-                     test_key=tk, context={"reason": error, **dict(getattr(res, "error_context", None) or {})})
-            return
-        resolved = getattr(res, "friction", None)
-        if resolved is not None:
-            self.resolved_friction[tk] = (dict(resolved), src)
-        wctx = getattr(res, "warning_context", None)
-        if wctx is not None:
-            w = dict(wctx)
-            self.warn(E.FRICTION_RECOMMENDED_USED,
-                      f"압축 시험 {tk}의 μ 가 요청에 없어 재료 종류 {w.get('material_class')} 의 권장값 {w.get('mu')} 를 썼습니다 "
-                      "(실제 μ 를 알면 tests[].friction.value 로 입력하세요).", test_key=tk, context=w)
+            raise MatObserverError("압축 μ 해석 함수(testspecs.compression.resolve_compression_friction)가 없습니다.",
+                                   code=E.INTERNAL_ERROR)
+        aliases = dict(self.cfg.get("matnexus.material_class_aliases") or {})
+        kw: dict[str, Any] = {
+            "friction_default": fd, "mu_recommended": dict(self.cfg.get("testspec.compression.mu_recommended")),
+            "slot_classes": self._slot_classes(tk), "inline_runs": t.get("inline_runs") is not None, "aliases": aliases,
+            "test_key": tk, "field_path": self.field_prefix(i) + "friction",
+        }
+        res = fn(t.get("friction"), self.req.get("friction"), **kw)
+        if res.status == "needs_family":
+            res = fn(t.get("friction"), self.req.get("friction"), run_families=self._run_families(tk, aliases), **kw)
+            if res.status == "needs_family":  # 규약 위반(재료군을 주었는데도 필요하다고 함)
+                raise MatObserverError("압축 μ 해석 함수가 재료군을 받고도 needs_family 를 돌려주었습니다.", code=E.INTERNAL_ERROR)
+        self.add_issues(res.issues, tk)
+        if res.status == "resolved":
+            src = "test" if t.get("friction") is not None else ("top" if self.req.get("friction") is not None else "default")
+            self.resolved_friction[tk] = (dict(res.friction), src)
 
     def _slot_classes(self, tk: str) -> list[str | None]:
         """시험이 쓰는 슬롯(레시피 매니페스트 슬롯 중 요청에 있는 것)의 `material_class`(값 없는 슬롯 None), 요청 슬롯 순."""
@@ -1051,31 +1046,20 @@ class _Validator:
             self.family_cache[material_id] = client.material_family(material_id)
         return self.family_cache[material_id]
 
-    def _derive_class(self, tk: str, t: Mapping[str, Any]) -> dict[str, Any]:
-        """MatNexus 재료군 -> 재료 종류(api.md §4.5.1 별칭 + 설정 `matnexus.material_class_aliases`). 그 시험의 모든 run 이 같은 종류로
-        유도될 때만 종류, 아니면 사유(`inline_runs`·`class_conflict`·`no_material_class`·`unmapped_family`). run 의
-        `specimen_meta.material_family_label`·`material_class` 를 채운다."""
-        if t.get("inline_runs") is not None:
-            return {"material_class": None, "reason": "inline_runs", "family": None}
-        aliases: Mapping[str, str] = self.cfg.get("matnexus.material_class_aliases") or {}
-        per: list[tuple[RunRecord, str | None, str | None]] = []
+    def _run_families(self, tk: str, aliases: Mapping[str, str]) -> list[str | None]:
+        """그 시험 MatNexus run 마다 재료군 라벨(run 의 `material_id` 가 없으면 None), run 순. run 의 `specimen_meta` 에
+        `material_family_label`(받은 라벨)·`material_class`(별칭 표 — 설정 `matnexus.material_class_aliases`, 기본 표와 라벨 단위 병합된
+        값 — 로 유도, 없으면 null)를 기록한다(api.md §4.5.1)."""
+        labels: list[str | None] = []
+        out: list[RunRecord] = []
         for r in self.tests_runs.get(tk, []):
             label = self._family_of(r.material_id) if r.material_id else None
             norm = normalize_material_label(label) if isinstance(label, str) else ""
-            per.append((r, label, aliases.get(norm) if norm else None))
-        self.tests_runs[tk] = [dataclasses.replace(r, specimen_meta={**dict(r.specimen_meta or {}), "material_family_label": label,
-                                                                     "material_class": cls}) for r, label, cls in per]
-        classes = {c for _, _, c in per if c is not None}
-        if not per:
-            return {"material_class": None, "reason": "no_material_class", "family": None}
-        if len(classes) >= 2:
-            return {"material_class": None, "reason": "class_conflict", "family": None}
-        if any(not (isinstance(lb, str) and lb.strip()) for _, lb, _ in per):
-            return {"material_class": None, "reason": "no_material_class", "family": None}
-        unmapped = next((lb for _, lb, c in per if c is None), None)
-        if unmapped is not None:
-            return {"material_class": None, "reason": "unmapped_family", "family": unmapped}
-        return {"material_class": next(iter(classes)), "reason": None, "family": per[0][1]}
+            out.append(dataclasses.replace(r, specimen_meta={**dict(r.specimen_meta or {}), "material_family_label": label,
+                                                             "material_class": aliases.get(norm) if norm else None}))
+            labels.append(label)
+        self.tests_runs[tk] = out
+        return labels
 
     # ================================================================ ⑤-b (1.4) kind 확정
     def _resolve_kind(self, i: int, t: dict[str, Any], spec: Any, runs: Sequence[RunRecord]) -> bool:

@@ -210,46 +210,68 @@ def fake_run_calibration(spec: Any, services: Any) -> dict[str, Any]:
 # ---------------------------------------------------------------------- (1.8) 압축 μ 해석 대역
 @dataclass
 class FakeFrictionResolution:
-    """`testspecs.compression.resolve_friction` 결과 대역(validation/hooks.py `ResolveFriction` 규약의 읽는 속성만)."""
+    """`testspecs.compression.FrictionResolution` 대역 — validation/hooks.py `ResolveFriction` 규약에서 Backend 가 읽는 속성."""
 
-    friction: dict[str, Any] | None = None
-    error: str | None = None
-    error_context: dict[str, Any] = field(default_factory=dict)
-    warning_context: dict[str, Any] | None = None
+    status: str  # "passthrough" | "resolved" | "needs_family" | "error"
+    friction: dict[str, Any] | None
+    issues: tuple[Any, ...] = ()
 
 
-def fake_resolve_friction(friction: Mapping[str, Any] | None, *, friction_default: str, mu_recommended: Mapping[str, float],
-                          slot_classes: Any, derive_class: Callable[[], Mapping[str, Any]] | None) -> FakeFrictionResolution:
-    """**시험 전용 대역** — N-B(Impl-Optim)의 압축 μ 해석 순수 함수(`testspecs.compression.resolve_friction`)가 병합되기 전까지 Backend
-    시험이 쓴다(운영 경로에는 없다). testspec.md §13.5 「μ 해석」 표·api.md §4.6 「압축 μ 해석」을 그대로 옮긴 것."""
-    fr = dict(friction or {})
-    if fr.get("share_with") is not None or fr.get("mode") == "identify":  # 1번: 식별(선택 기능)·공유 — 1.4 규칙 그대로
-        return FakeFrictionResolution()
-    if friction is None and friction_default == "identify":  # 1.7 재현 설정: 생략 = 식별
-        return FakeFrictionResolution()
+def fake_resolve_friction(test_friction: Mapping[str, Any] | None, top_friction: Mapping[str, Any] | None = None, *,
+                          friction_default: str = "fixed", mu_recommended: Mapping[str, float] | None = None,
+                          slot_classes: Any = (), run_families: Any = None, inline_runs: bool = False,
+                          aliases: Mapping[str, str] | None = None, test_key: str | None = None,
+                          field_path: str | None = None) -> FakeFrictionResolution:
+    """**시험 전용 대역** — N-B(Impl-Optim)의 압축 μ 해석 순수 함수(`testspecs.compression.resolve_compression_friction`)가 병합되기
+    전까지 Backend 시험이 쓴다(운영 경로에는 없다). testspec.md §13.5 「μ 해석」·api.md §4.6 「압축 μ 해석」 표를 옮긴 것."""
+    from matobserver.core import errors as _E
+    from matobserver.core.config import normalize_material_label
+    from matobserver.core.types import Issue
+
+    eff = dict(test_friction) if test_friction is not None else (
+        None if top_friction is None else {k: v for k, v in top_friction.items() if k != "share_with"})
+    fr = dict(eff or {})
+    mode = "shared" if fr.get("share_with") is not None else str(fr.get("mode", friction_default))
+    if mode in ("shared", "identify"):  # 1번: 식별(선택 기능)·공유 — 1.4 규칙 그대로
+        return FakeFrictionResolution("passthrough", eff)
     if fr.get("value") is not None:  # 2번: 사용자 입력
-        return FakeFrictionResolution(friction={"mode": "fixed", "value": float(fr["value"]), "source": "fixed_request",
-                                                "material_class": None, "class_source": None})
+        return FakeFrictionResolution("resolved", {"mode": "fixed", "value": float(fr["value"]), "source": "fixed_request",
+                                                   "material_class": None, "class_source": None})
     if friction_default == "identify":  # 1.7 재현 설정: 값 없는 fixed 는 해석하지 않는다(레시피 fric)
-        return FakeFrictionResolution()
+        return FakeFrictionResolution("passthrough", eff)
+    ctx_tk = {"test_key": test_key} if test_key is not None else {}
+
+    def error(reason: str, **extra: Any) -> FakeFrictionResolution:
+        iss = Issue(_E.FRICTION_VALUE_REQUIRED, f"압축 시험 {test_key}의 마찰계수 μ를 정할 수 없습니다 — tests[].friction.value 또는 "
+                    "materials.slots[].material_class 를 입력하세요", "error", field_path, {**ctx_tk, "reason": reason, **extra})
+        return FakeFrictionResolution("error", eff, (iss,))
+
     given = {c for c in slot_classes if c is not None}
     family = None
     if len(given) > 1:
-        return FakeFrictionResolution(error="class_conflict")
+        return error("class_conflict")
     if given:
         cls, cls_src = next(iter(given)), "request"
+    elif inline_runs:
+        return error("inline_runs")
+    elif run_families is None:
+        return FakeFrictionResolution("needs_family", eff)
     else:
-        if derive_class is None:  # 엔진 직접 호출(조회 없음)
-            return FakeFrictionResolution(error="no_material_class")
-        d = derive_class()
-        if d.get("reason"):
-            ctx = {"family": d.get("family")} if d["reason"] == "unmapped_family" else {}
-            return FakeFrictionResolution(error=str(d["reason"]), error_context=ctx)
-        cls, cls_src, family = str(d["material_class"]), "matnexus_family", d.get("family")
-    mu = float(mu_recommended[cls])
-    return FakeFrictionResolution(
-        friction={"mode": "fixed", "value": mu, "source": f"recommended_{cls}", "material_class": cls, "class_source": cls_src},
-        warning_context={"mu": mu, "material_class": cls, "class_source": cls_src, "family": family})
+        labels = list(run_families)
+        table = {normalize_material_label(k): v for k, v in (aliases or {}).items()}
+        if not labels or any(lb is None or not str(lb).strip() for lb in labels):
+            return error("no_material_class")
+        derived = [table.get(normalize_material_label(str(lb))) for lb in labels]
+        if None in derived:
+            return error("unmapped_family", family=labels[derived.index(None)])
+        if len(set(derived)) > 1:
+            return error("class_conflict")
+        cls, cls_src, family = derived[0], "matnexus_family", labels[0]
+    mu = float((mu_recommended or {})[cls])
+    warn = Issue(_E.FRICTION_RECOMMENDED_USED, f"압축 시험 {test_key}의 μ 가 요청에 없어 {cls} 권장값 {mu:g} 를 씁니다.", "warning",
+                 field_path, {**ctx_tk, "mu": mu, "material_class": cls, "class_source": cls_src, "family": family})
+    return FakeFrictionResolution("resolved", {"mode": "fixed", "value": mu, "source": f"recommended_{cls}", "material_class": cls,
+                                               "class_source": cls_src}, (warn,))
 
 
 def default_resolve_friction() -> Callable[..., Any]:
