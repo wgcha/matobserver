@@ -32,7 +32,9 @@ plugins:
     name: lsdyna
     class: "matobserver.solvers.lsdyna.adapter:LsDynaAdapter"
     # 1.1.0 (계약 1.4): 축대칭 2D·1/8 대칭 압축, nodout_radial_max·field_percentile, material_families (plugins.md §2 — MINOR)
-    version: "1.1.0"
+    # 1.2.0 (계약 1.8): 탄성 운동학 선언 elastic_kinematics = (poisson, true, true) (plugins.md §4.2·S20 — MINOR).
+    #   덱·실행·추출 경로는 1.1.0과 같다
+    version: "1.2.0"
     enabled: true
     defaults:
       # binout rcforc metadata `side` 값 ↔ 면 (실제 LS-DYNA binout으로 확인 필요 — U-1)

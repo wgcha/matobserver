@@ -1,4 +1,4 @@
-"""SolverAdapter 계약 테스트 S1–S19 (plugins.md §5.2). 소유: Impl-Solver.
+"""SolverAdapter 계약 테스트 S1–S20 (plugins.md §5.2). 소유: Impl-Solver.
 
 레지스트리의 `enabled: true` solver 전부에 대해 매개변수화된다(conftest `plugin_name`). 구현별 차이(가짜 실행 환경,
 고장 주입, 생성 재료 파일 읽기)는 아래 `Harness`가 맡고 판정은 공통이다.
@@ -11,6 +11,10 @@
   등)이 아직 없으면 tests 스텁(solver_support `*14`)으로 `lsdyna`만 돌리고, 다른 구현은 core 반영 후 판정한다.
 * (1.7) S19 라이선스 대기 분류는 `lsdyna`만(plugins.md §4.2 「대리모델 솔버는 해당 없음」): 가짜 배치 스크립트 동작
   `license_wait`(대기 문구만 쓰고 시간 초과까지 머묾, 선택: 획득 문구·binout 1단계). 문구·패턴은 시험 전용(G3-16 전).
+* (1.8) S20 탄성 운동학 선언: `lsdyna` 선언·레지스트리 버전(module-boundaries.md S-23)은 바로 판정한다. 대리모델
+  (`surrogate_beam`·`surrogate_compression`) 선언과 압축 대리모델 탄성 구간 μ 무관 사례는 대리모델 선언 코드
+  (Impl-Optim, 구현 묶음 N-B)를 판정하므로, 대리모델이 아직 1.7 상태(1.7 레지스트리 버전 + 선언 없음)이면
+  「N-B 병합 뒤 활성」으로 skip하고 선언이 들어오면(또는 버전이 오르면) 자동으로 판정한다.
 """
 
 from __future__ import annotations
@@ -19,6 +23,7 @@ import dataclasses
 import hashlib
 import importlib.util
 import json
+import math
 import shutil
 import sys
 import threading
@@ -28,15 +33,18 @@ from typing import Any
 
 import numpy as np
 import pytest
+import yaml
 
 from matobserver.core.config import Config
 from matobserver.core.errors import IncompatibleMaterial, IncompatibleOverride
 from matobserver.core.types import (
     ElasticBlock,
+    ElasticKinematics,
     NeutralMaterial,
     RunOverrides,
     RunState,
     SolverAdapter,
+    SolverCapabilities,
     TableRow,
 )
 
@@ -680,3 +688,170 @@ def test_s19_not_license_wait_is_timeout(h, variant):
         assert "not classified as license wait" in st.termination_message
         assert ("1 output step" if variant == "output" else "license acquired") in st.termination_message
     assert took <= _S19_TIMEOUT + h.grace_s + 1.0
+
+
+# ======================================================================================
+# (1.8) S20 탄성 운동학 선언 (plugins.md §4.2·§4.2.1·§5.2, module-boundaries.md S-23)
+# ======================================================================================
+_INCOMPRESSIBLE = ElasticKinematics(lateral="incompressible", end_friction=False, beam_shear=False)
+#: 저장소 구현의 선언(plugins.md §5.2 S20). 표에 없는 저장소 구현도 선언해야 한다(값은 그 구현의 계약 절이 정한다)
+_S20_DECLARED = {"lsdyna": ElasticKinematics(lateral="poisson", end_friction=True, beam_shear=True),
+                 "surrogate_beam": _INCOMPRESSIBLE, "surrogate_compression": _INCOMPRESSIBLE}
+#: 계약 1.7의 `lsdyna` 레지스트리 버전 — 1.8 선언은 MINOR 상승으로 표시한다(S-23)
+_LSDYNA_17_VERSION = (1, 1, 0)
+_SOLVER_YAML = Path(__file__).resolve().parents[2] / "config" / "plugins.d" / "solver.yaml"
+#: 대리모델의 계약 1.7 레지스트리 버전(optim.yaml, Impl-Optim). 대리모델 선언·탄성 구간 μ 무관은 구현 묶음 N-B가 넣는다
+_SURROGATE_17_VERSIONS = {"surrogate_beam": "1.0.0", "surrogate_compression": "1.0.0"}
+_NB_PENDING = "N-B 병합 뒤 활성"
+
+
+def _skip_until_surrogate_declared(plugin_name: str, a: Any) -> None:
+    """대리모델이 아직 1.7 상태(1.7 레지스트리 버전이고 선언 없음)면 「N-B 병합 뒤 활성」으로 skip한다. 선언이 들어오거나
+    버전이 오르면 판정한다 — 버전만 오르고 선언이 없으면 S20 실패로 드러난다. `lsdyna`는 skip하지 않는다."""
+    if (plugin_name in _SURROGATE_17_VERSIONS and a.capabilities().elastic_kinematics is None
+            and getattr(a, "version", None) == _SURROGATE_17_VERSIONS[plugin_name]):
+        pytest.skip(f"{_NB_PENDING}: {plugin_name} {a.version} has no elastic_kinematics declaration yet "
+                    "(surrogate declaration is owned by Impl-Optim, plugins.md §4.2.1)")
+
+
+def test_s20_elastic_kinematics_declared(h, plugin_name):
+    """S20: 저장소 구현은 모두 선언 — `lsdyna` = (`poisson`, true, true), `surrogate_beam`·`surrogate_compression` =
+    (`incompressible`, false, false)."""
+    a = h.adapter()
+    _skip_until_surrogate_declared(plugin_name, a)
+    k = a.capabilities().elastic_kinematics
+    assert isinstance(k, ElasticKinematics), f"{plugin_name}: elastic_kinematics not declared ({k!r})"
+    assert k.lateral in ("poisson", "incompressible")
+    assert type(k.end_friction) is bool and type(k.beam_shear) is bool
+    if plugin_name in _S20_DECLARED:
+        assert k == _S20_DECLARED[plugin_name]
+
+
+def test_s23_lsdyna_declaration_and_registry_minor(registry):
+    """S-23(S20, `lsdyna`): `capabilities().elastic_kinematics = ElasticKinematics("poisson", True, True)`,
+    레지스트리 `solver.yaml`의 `version` MINOR 증가(1.7 = 1.1.0, MAJOR 불변), 클래스 `version`·로드된 레지스트리와 일치."""
+    raw = yaml.safe_load(_SOLVER_YAML.read_text(encoding="utf-8"))
+    ent = [p for p in raw["plugins"] if p.get("type") == "solver" and p.get("name") == "lsdyna"]
+    assert len(ent) == 1 and ent[0].get("enabled", True) is True
+    ver = ent[0]["version"]
+    major, minor, _ = (int(v) for v in ver.split("."))
+    assert major == _LSDYNA_17_VERSION[0] and minor > _LSDYNA_17_VERSION[1], ver
+    assert registry.entry("solver", "lsdyna").version == ver
+    a = registry.create("solver", "lsdyna", {"config": ss.fake_config()})
+    assert type(a).version == ver
+    assert a.capabilities().elastic_kinematics == ElasticKinematics(lateral="poisson", end_friction=True,
+                                                                    beam_shear=True)
+
+
+@pytest.mark.parametrize("recipe,h0", [("compression-axisym", ss.CYL_H), ("compression-eighth", ss.BOX_H)])
+def test_s20_surrogate_compression_elastic_load_mu_independent(registry, tmp_path, recipe, h0):
+    """S20: `surrogate_compression` 탄성 구간 하중이 μ와 무관 — μ 0·0.1·0.3 무잡음 곡선이 탄성 구간에서 비트 동일
+    (`end_friction = false` 선언의 근거). 탄성 구간 = 균일 진변형률 ln(h₀/(h₀ − x)) < σ_y/E(x = 전체 변형량)."""
+    if "surrogate_compression" not in registry.names("solver", enabled_only=True):
+        pytest.skip("surrogate_compression not enabled")
+    a = registry.create("solver", "surrogate_compression", {})
+    _skip_until_surrogate_declared("surrogate_compression", a)
+    E, sy = 2.0e9, 4.0e7  # ε_y = 0.02 → 하중 구간 앞쪽 약 10 %가 탄성 구간
+    mat = {"body": ss.compression_material(E=E, sy=sy)}
+    curves = {}
+    for mu in (0.0, 0.1, 0.3):
+        case = ss.make_case(recipe, tmp_path / f"c{mu}", params={"fric": mu})
+        prep = a.prepare(case, mat, tmp_path / f"run{mu}")
+        st = a.run(prep, 1, 30.0, Never())
+        assert st.state is RunState.NORMAL
+        curves[mu] = a.extract(prep, st).curves["force_disp"]
+    ref = curves[0.0]
+    elastic = ref.x < -h0 * math.expm1(-sy / E) * (1.0 - 1e-6)
+    assert elastic.sum() >= 20 and not elastic.all()
+    for mu in (0.1, 0.3):
+        c = curves[mu]
+        assert np.array_equal(c.x, ref.x)
+        diff = np.nonzero(c.y[elastic] != ref.y[elastic])[0]
+        assert diff.size == 0, f"mu={mu}: elastic load differs from mu=0 at x={ref.x[elastic][diff[:3]]}"
+        assert c.y[-1] > ref.y[-1]  # 소성 구간에는 마찰이 들어간다(μ가 실제로 바뀐 실행)
+
+
+def _undeclared(a: Any) -> Any:
+    """1.7 플러그인처럼 `elastic_kinematics`를 넘기지 않고 만든 capabilities(필드 없음 → 기본 None)를 돌려주는 가짜
+    어댑터. 같은 인스턴스의 `capabilities`만 바꾼다(덱·실행·추출은 원래 구현)."""
+    declared = a.capabilities
+
+    def capabilities() -> SolverCapabilities:
+        c = declared()
+        return SolverCapabilities(**{f.name: getattr(c, f.name) for f in dataclasses.fields(SolverCapabilities)
+                                     if f.name != "elastic_kinematics"})
+
+    a.capabilities = capabilities
+    return a
+
+
+def _undeclared_harness(h: Harness, mp: pytest.MonkeyPatch, sub: str) -> Harness:
+    base = type(h)
+
+    class Undeclared(base):  # type: ignore[misc, valid-type]
+        def adapter(self):
+            return _undeclared(base.adapter(self))
+
+    tmp = h.tmp / sub
+    tmp.mkdir(parents=True)
+    return Undeclared(h.make_plugin, mp, tmp)
+
+
+#: 선언 없는 가짜 어댑터로 다시 도는 기존 계약 시험(이름, 함수, 매개변수). S4(시간 초과)·S7·S9·S19는 실행 루프의 시간·
+#: 재시도 판정만 보고 capabilities를 읽지 않으므로 다시 돌리지 않는다(같은 실행 경로를 위 원래 시험이 판정한다).
+_S20_REPLAY = (
+    ("S1", test_s1_capabilities, {}),
+    ("S2", test_s2_prepare_writes_only_inside_workdir, {}),
+    ("S3", test_s3_prepare_deterministic, {}),
+    ("S5", test_s5_extract_si_monotonic_positive_symmetry_scaled, {}),
+    ("S6", test_s6_material_roundtrip_units, {}),
+    ("S8", test_s8_unsupported_extension_raises, {}),
+    ("S10", test_s10_cleanup_inside_only, {"keep": "results"}),
+    ("S11", test_s11_single_element_reproduces_table, {}),
+    ("S12", test_s12_run_overrides, {}),
+    ("S13", test_s13_render_card, {}),
+)
+_S20_REPLAY_14 = (  # h14 조건(lsdyna 또는 core 1.4 타입)일 때만 — 원래 시험과 같은 조건
+    ("S14", test_s14_axisym_section_hourglass_or_incompatible_case, {}),
+    ("S15e", test_s15_symmetry_scales_force_and_disp, {"recipe": "compression-eighth", "f_ratio": 4.0, "x_ratio": 2.0}),
+    ("S15a", test_s15_symmetry_scales_force_and_disp,
+     {"recipe": "compression-axisym", "f_ratio": 2.0 * np.pi, "x_ratio": 1.0}),
+    ("S16", test_s16_nodout_radial_max, {}),
+    ("S17", test_s17_non_j2_family_rejected, {}),
+    ("S18", test_s18_symmetry_source_mesh_and_field_percentile, {}),
+)
+
+
+def test_s20_undeclared_fake_adapter_passes_contract(h, plugin_name):
+    """S20: 선언 없는 가짜 어댑터(필드 없음 = None)도 기존 계약 시험을 통과한다. 선언은 capabilities에만 있고 덱 바이트·
+    실행 상태·추출 곡선을 바꾸지 않는다(S-23 「덱·실행 경로 변경 없음」)."""
+    probe = _undeclared(h.adapter())
+    assert isinstance(probe, SolverAdapter) and probe.capabilities().elastic_kinematics is None
+    # 선언 어댑터 vs 선언 없는 가짜: 같은 케이스 → 같은 덱 바이트·상태·곡선
+    case, cancel = h.inject(h.case(sub="s20dc"), "normal")
+    out = {}
+    for tag, a in (("declared", h.adapter()), ("undeclared", _undeclared(h.adapter()))):
+        prep = a.prepare(case, _mat(), h.tmp / f"s20_{tag}")
+        digest = {str(p.relative_to(prep.workdir)): hashlib.sha256(p.read_bytes()).hexdigest()
+                  for p in prep.workdir.rglob("*") if p.is_file()}
+        st = a.run(prep, 1, 30.0, cancel)
+        out[tag] = (digest, st.state, st.mode_used, a.extract(prep, st).curves["force_disp"])
+    (d1, s1, m1, c1), (d0, s0, m0, c0) = out["declared"], out["undeclared"]
+    assert d1 == d0 and (s1, m1) == (s0, m0) and s1 is RunState.NORMAL
+    assert np.array_equal(c1.x, c0.x) and np.array_equal(c1.y, c0.y)
+    # 기존 계약 시험을 선언 없는 가짜 어댑터로(시험마다 새 작업 폴더·새 monkeypatch — 원래 시험과 같은 출발 상태)
+    replay = _S20_REPLAY + (_S20_REPLAY_14 if (plugin_name == "lsdyna" or ss.CORE_14) else ())
+    ran, not_applicable = [], []
+    for label, fn, kw in replay:
+        with pytest.MonkeyPatch.context() as mp:
+            hu = _undeclared_harness(h, mp, f"undeclared_{label}")
+            args = {**kw, "plugin_name": plugin_name} if fn is test_s13_render_card else kw
+            try:
+                fn(hu, **args)
+            except pytest.skip.Exception:
+                not_applicable.append(label)  # 원래 시험도 이 구현에서 같은 사유로 skip
+                continue
+            except Exception as e:  # noqa: BLE001
+                raise AssertionError(f"{label} fails for {plugin_name} without elastic_kinematics: {e!r}") from e
+        ran.append(label)
+    assert "S1" in ran and len(ran) >= 6, (ran, not_applicable)
