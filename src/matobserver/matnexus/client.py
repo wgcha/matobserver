@@ -22,6 +22,16 @@ MatNexus 는 수정하지 않는다. 쓰는 엔드포인트(openapi.json 기준)
 (`matnexus.source.*` — 크기 사전·받는 중 검사, sha256 대조, 표 읽기, `/curve` 값 대조) 채널을 원본 행으로 바꾼다(`curve_fetch = source`).
 원본 내용 실패는 `require` 면 `SourceContentError`(400), `auto` 면 `/curve` 로 대체하고 `specimen_meta.source_fallback` 에 사유를 남긴다.
 전송 실패(연결·시간 초과·끊김·5xx)는 `require` 면 `UpstreamUnavailable`(502), `auto` 면 대체(사용자 결정 E1). `/source` 401/403 은 모드 무관 502.
+
+(1.7 규칙, 1.8 계약 명시 — api.md §4.5.1) `/curve` 응답에 정수 `row_count` 가 없으면(구버전 MatNexus 등) 채널 쌍 응답 점 수의 최대가
+`curve_max_points` 이상이면 축약으로 본다(상한까지 찬 응답은 축약됐을 수 있으므로). 여러 쌍이면 정수 `row_count` 가 있는 첫 쌍의 값.
+
+(1.8, api.md §4.5.3) `fetch_run_record(..., elastic_reference=)`: MatNexus 채택 탄성률·선언 물성 조회 — `GET /api/processing/results
+?test_run_id=`(run 상세 `adopted_result_id` 가 null 이면 부르지 않음)·`GET /api/processing/inputs?test_run_id=`, 추출·출처 조건은
+`matnexus.elastic_reference`. 결과는 `specimen_meta["matnexus_elastic"]`(fetched_hash 밖). 조회 실패(연결·시간 초과·4xx·5xx)는
+`status`·`declared_status` = `failed` 로 남기고 진행 — 단 `require`(요청 `elastic.source = matnexus_adopted`)에서 처리 결과 조회의 전송 실패
+(연결·시간 초과·5xx)는 `UpstreamUnavailable`(502). (1.8, §4.5.1) `material_family(material_id)`: `GET /api/materials/{id}` 의 `family`
+(압축 μ 권장값의 재료군, 404 면 None, 그 밖 실패 502).
 """
 
 from __future__ import annotations
@@ -38,6 +48,7 @@ from ..core.config import Config
 from ..core.errors import MatObserverError
 from ..core.hashing import sha256_json
 from ..core.types import RunRecord
+from . import elastic_reference as ER
 from .source import (CURVE_DOWNSAMPLED, CURVE_FETCH_CURVE, CURVE_FETCH_SOURCE, CURVE_ORIGINAL, CurvePair, SourceContentError,
                      SourceOptions, SourceTransportError, match_source_channels, normalized_sha256, not_available,
                      read_source_table, too_large_bytes)
@@ -64,6 +75,14 @@ class RunNotFound(MatObserverError):
 
 class RunUnreadable(MatObserverError):
     code = E.RUN_UNREADABLE
+
+
+class _Transport(Exception):
+    """(1.8) 대조값 조회의 전송 실패(연결·시간 초과·5xx) — `require` 면 502, 그 밖은 `status: failed`."""
+
+
+#: (1.8) `fetch_run_record(elastic_reference=)` 값 — None = 조회·기록 없음(1.7 동작, 모드 B·대조값 대상 밖)
+ELASTIC_REFERENCE_MODES = ("disabled", "record", "require")
 
 
 class MatNexusClient:
@@ -149,6 +168,24 @@ class MatNexusClient:
             raise UpstreamUnavailable(f"MatNexus 오류 (HTTP {resp.status_code})")
         raise UpstreamUnavailable(f"MatNexus 가 예상하지 못한 응답을 보냈습니다 (HTTP {resp.status_code})")
 
+    def _try_get(self, path: str, params: Mapping[str, Any] | None = None) -> tuple[int, Any]:
+        """(1.8) (HTTP 상태, JSON 본문 | None). 연결·시간 초과·5xx 는 `_Transport`. 4xx 는 상태 그대로 돌려준다(호출자가 판단)."""
+        if not self.base_url:
+            raise _Transport("matnexus.base_url 이 설정되지 않았습니다.")
+        try:
+            resp = self._http().get(self.base_url + path, params=dict(params or {}), headers=self._headers("application/json"),
+                                    timeout=self.timeout_s)
+        except httpx.HTTPError as e:
+            raise _Transport(type(e).__name__) from e
+        if resp.status_code >= 500:
+            raise _Transport(f"HTTP {resp.status_code}")
+        if resp.status_code != 200:
+            return resp.status_code, None
+        try:
+            return 200, resp.json()
+        except ValueError:
+            return 200, None
+
     def close(self) -> None:
         if self._client is not None:
             self._client.close()
@@ -199,6 +236,47 @@ class MatNexusClient:
             raise SourceTransportError("timeout") from e
         except httpx.HTTPError as e:  # 연결 실패·받는 중 끊김(프로토콜 오류 포함)
             raise SourceTransportError("connection") from e
+
+    def material_family(self, material_id: str) -> str | None:
+        """(1.8) 재료군 라벨 `GET /api/materials/{id}` -> `family`(MatNexus 기준정보 값, 부서마다 표기가 다른 자유 라벨, api.md §4.5.1).
+        재료가 없으면(404) None, 연결·시간 초과·5xx·401/403 은 `UpstreamUnavailable`(502)."""
+        body = self._get(f"/api/materials/{material_id}", missing_ok=True)
+        fam = body.get("family") if isinstance(body, Mapping) else None
+        return fam if isinstance(fam, str) else None
+
+    def elastic_reference(self, run_id: str, detail: Mapping[str, Any], *, mode: str,
+                          channel_keys: Sequence[str]) -> dict[str, Any]:
+        """(1.8) api.md §4.5.3 — `specimen_meta["matnexus_elastic"]` 값. `mode`: `disabled`(호출 0회) | `record` | `require`."""
+        if mode not in ELASTIC_REFERENCE_MODES:
+            raise ValueError(f"elastic_reference mode {mode!r}")
+        kind = ER.kind_of(detail.get("test_type_key"))
+        if mode == "disabled":
+            return ER.empty_record(kind, ER.DISABLED, ER.DISABLED)
+        adopted = detail.get("adopted_result_id")
+        if adopted is None:  # 채택 없음: 처리 결과 조회를 하지 않는다
+            rec = ER.from_result(kind, None, channel_keys)
+        else:
+            try:
+                st, body = self._try_get("/api/processing/results", {"test_run_id": run_id})
+            except _Transport as e:
+                if mode == "require":
+                    raise UpstreamUnavailable(f"MatNexus 처리 결과 조회 실패: {e}") from e
+                st, body = -1, None
+            if st != 200 or not isinstance(body, list):
+                rec = ER.from_result(kind, None, channel_keys)
+                rec["status"] = ER.FAILED
+            else:
+                rec = ER.from_result(kind, ER.adopted_element(adopted, body), channel_keys)
+        try:  # 선언 물성 — 처리 결과와 독립(실패해도 탄성률 값은 그대로)
+            st, body = self._try_get("/api/processing/inputs", {"test_run_id": run_id})
+        except _Transport:
+            st, body = -1, None
+        if st != 200 or not isinstance(body, list):
+            rec.update(declared_status=ER.FAILED, declared_poisson_ratio=None, declared_youngs_modulus=None)
+        else:
+            ds, nu, E_ = ER.declared_of(body)
+            rec.update(declared_status=ds, declared_poisson_ratio=nu, declared_youngs_modulus=E_)
+        return ER.judged({k: rec.get(k) for k in ER.RECORD_KEYS})
 
     def get_specimen_sizes(self, specimen_id: str) -> dict[str, Any]:
         """`SpecimenSizesOut` 원본(없으면 빈 매핑)."""
@@ -323,12 +401,14 @@ class MatNexusClient:
         return res.channels, res.dropped
 
     def fetch_run_record(self, run_id: str, *, source_fetch: str = "off",
-                         select_x: Callable[[Sequence[str]], str | None] | None = None) -> RunRecord:
+                         select_x: Callable[[Sequence[str]], str | None] | None = None,
+                         elastic_reference: str | None = None) -> RunRecord:
         """MatNexus run -> RunRecord.
 
         (1.7) `source_fetch`: `off`(1.6 동작, 기본) | `auto` | `require` (api.md §4.5.2). `select_x(채널 목록)`: TestSpec 변위 채널
         선택 함수로 필수 x 채널을 정한다(규칙은 TestSpec 소관, ValueError 면 고를 채널이 없음 -> 원본 조회를 하지 않는다 — 그 run 은
         검증 ⑤ 의 채널 사유로 거절된다).
+        (1.8) `elastic_reference`: None(조회·기록 없음 — 1.7 동작) | `disabled` | `record` | `require` (api.md §4.5.3, `elastic_reference()`).
         """
         detail = self.get_run(run_id)
         status = detail.get("status")
@@ -379,6 +459,8 @@ class MatNexusClient:
                     if source_fetch == "require":
                         raise UpstreamUnavailable(str(e)) from e
                     meta["source_fallback"] = e.fallback_context()
+        if elastic_reference is not None:
+            meta["matnexus_elastic"] = self.elastic_reference(run_id, detail, mode=elastic_reference, channel_keys=channel_keys)
         conditions = dict(detail.get("conditions") or {})
         if dropped:
             conditions["_dropped_channels"] = dropped

@@ -9,7 +9,7 @@ import json
 
 import pytest
 
-from be_support import (MN_BASE, RECIPE_REF, RUN_ID, SLOT_ANY, build_env, calibration_body, compression_manifest, error_codes,
+from be_support import (FRICTION_17, MN_BASE, RECIPE_REF, RUN_ID, SLOT_ANY, build_env, calibration_body, compression_manifest, error_codes,
                         inline_run, mats, mn_body, patch_recipe_manifest)
 from matobserver.recipes.repository import unlock_tree
 
@@ -25,6 +25,8 @@ def flex_table() -> ms.SourceTable:
 
 def _env(tmp_path, *runs, config_over=None, compression=False):
     mn = ms.FakeSourceMatNexus(*runs)
+    if compression:  # (1.8) 압축 μ 는 1.7 규칙(μ 생략 = 식별, 재현 키 10번) — 이 파일은 /source 조회 시험
+        config_over = {**FRICTION_17, **(config_over or {})}
     e = build_env(tmp_path, mn=mn, config_over=config_over, extra_plugins=compression)
     e.activate_recipe()
     if compression:

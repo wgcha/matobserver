@@ -329,3 +329,38 @@ def test_compression_curve_origin_non_measured_is_recorded():
     assert comp_client(mn).fetch_run_record(COMP_RUN_ID).specimen_meta["curve_origin"] == "digitized"
     del mn.runs[COMP_RUN_ID]["curve_origin"]
     assert comp_client(mn).fetch_run_record(COMP_RUN_ID).specimen_meta["curve_origin"] == "measured"
+
+
+# ---------------------------------------------------------------- (1.8 계약 명시) B-37: row_count 없는 /curve 응답 (api.md §4.5.1)
+def _curve_without_row_count(n: int, x: str) -> dict:
+    """구버전 MatNexus 모양: `row_count`·`returned` 없는 응답(점 n개)."""
+    pts = [[i * 1e-6 if x == "displacement" else i * 0.01, 10.0 * i] for i in range(n)]
+    return {"x": x, "y": "force", "points": pts}
+
+
+@pytest.mark.parametrize("n,expected", [(4999, "original"), (5000, "downsampled")])
+def test_b37_no_row_count_uses_point_count_against_limit(n, expected):
+    """`row_count` 가 없으면 채널 쌍 응답 점 수의 최대 ≥ `curve_max_points`(5000)이면 축약(상한까지 찬 응답은 축약됐을 수 있음)."""
+    mn = FakeMatNexus()
+    mn.runs[RUN_ID] = dict(mn.runs[RUN_ID], channels=["time", "displacement", "force"])
+    mn.curves = {("displacement", "force"): _curve_without_row_count(n, "displacement"),
+                 ("time", "force"): _curve_without_row_count(n, "time")}
+    rec = client_for(mn).fetch_run_record(RUN_ID, source_fetch="off")
+    assert rec.specimen_meta["curve_source"] == expected and rec.specimen_meta["curve_fetch"] == "curve"
+    assert len(rec.channels["force"]) == n
+    assert not [c for c in mn.calls if c[1].endswith("/source")]
+
+
+def test_b37_first_pair_with_integer_row_count_decides():
+    """여러 채널 쌍이면 정수 `row_count` 가 있는 첫 쌍의 값을 쓴다 — 점 수가 상한이어도 row_count ≤ 상한이면 무손실."""
+    mn = FakeMatNexus()
+    mn.runs[RUN_ID] = dict(mn.runs[RUN_ID], channels=["time", "displacement", "force"])
+    no_rc = _curve_without_row_count(5000, "time")  # 첫 쌍(time): row_count 없음, 점 5000
+    with_rc = dict(_curve_without_row_count(5000, "displacement"), row_count=5000, returned=5000)
+    over = dict(with_rc, row_count=20000)
+    mn.curves = {("time", "force"): no_rc, ("displacement", "force"): with_rc}
+    assert client_for(mn).fetch_run_record(RUN_ID).specimen_meta["curve_source"] == "original"
+    mn.curves[("displacement", "force")] = over
+    assert client_for(mn).fetch_run_record(RUN_ID).specimen_meta["curve_source"] == "downsampled"
+    mn.curves[("displacement", "force")] = dict(with_rc, row_count=True)  # bool 은 정수 row_count 가 아니다 -> 점 수 규칙
+    assert client_for(mn).fetch_run_record(RUN_ID).specimen_meta["curve_source"] == "downsampled"

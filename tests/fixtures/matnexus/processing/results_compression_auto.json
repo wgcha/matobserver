@@ -1,0 +1,119 @@
+[
+ {
+  "id": "a1a1a1a1-0000-4000-8000-0000000000c1",
+  "is_adopted": true,
+  "stale": false,
+  "test_run_id": "6f1c2a3b-0000-4000-8000-0000000000c1",
+  "source_curve_key": "compression",
+  "recipe_key": "compression-default",
+  "recipe_label": "compression-default",
+  "recipe_revision": 1,
+  "steps_hash": "9f0e9f0e9f0e9f0e9f0e9f0e9f0e9f0e9f0e9f0e9f0e9f0e9f0e9f0e9f0e9f0e",
+  "steps": [
+   {
+    "plugin": "compression.engineering",
+    "options": {}
+   },
+   {
+    "plugin": "compression.modulus",
+    "options": {
+     "method": "regression"
+    }
+   }
+  ],
+  "stages": [],
+  "scalars": [
+   {
+    "key": "compressive_modulus",
+    "label": "압축 탄성률",
+    "value": 2050000000.0,
+    "si_unit": "Pa",
+    "dimension": "stress",
+    "source": null
+   },
+   {
+    "key": "compressive_modulus_from",
+    "label": "압축 탄성률 구간 시작",
+    "value": 0.001,
+    "si_unit": "1",
+    "dimension": "strain",
+    "source": null
+   },
+   {
+    "key": "compressive_modulus_to",
+    "label": "압축 탄성률 구간 끝",
+    "value": 0.004,
+    "si_unit": "1",
+    "dimension": "strain",
+    "source": null
+   },
+   {
+    "key": "compressive_modulus_points",
+    "label": "압축 탄성률 점 수",
+    "value": 30,
+    "si_unit": "1",
+    "dimension": "count",
+    "source": null
+   },
+   {
+    "key": "compressive_modulus_r2",
+    "label": "압축 탄성률 결정계수",
+    "value": 0.998,
+    "si_unit": "1",
+    "dimension": null,
+    "source": null
+   },
+   {
+    "key": "flexural_modulus",
+    "label": "굽힘 탄성률",
+    "value": 7700000000.0,
+    "si_unit": "Pa",
+    "dimension": "stress",
+    "source": null
+   },
+   {
+    "key": "flexural_modulus_from",
+    "label": "굽힘 탄성률 구간 시작",
+    "value": 0.0005,
+    "si_unit": "1",
+    "dimension": "strain",
+    "source": null
+   },
+   {
+    "key": "flexural_modulus_to",
+    "label": "굽힘 탄성률 구간 끝",
+    "value": 0.0025,
+    "si_unit": "1",
+    "dimension": "strain",
+    "source": null
+   },
+   {
+    "key": "flexural_modulus_points",
+    "label": "굽힘 탄성률 점 수",
+    "value": 40,
+    "si_unit": "1",
+    "dimension": "count",
+    "source": null
+   },
+   {
+    "key": "flexural_modulus_r2",
+    "label": "굽힘 탄성률 결정계수",
+    "value": 0.99,
+    "si_unit": "1",
+    "dimension": null,
+    "source": null
+   }
+  ],
+  "failures": [],
+  "warnings": [],
+  "row_count": 1200,
+  "columns": [
+   "displacement",
+   "force"
+  ],
+  "runtime": {
+   "matnexus": "1.352.0"
+  },
+  "created_at": "2026-11-20T01:00:00Z"
+ }
+]

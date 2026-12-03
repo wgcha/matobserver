@@ -1,0 +1,21 @@
+{
+  "best_J": 0.01,
+  "materials": [
+    {
+      "slot": "body",
+      "card_blocks": {
+        "elastic": {
+          "youngs_modulus": 70000000000.0,
+          "poisson_ratio": 0.3,
+          "density": 2700.0
+        }
+      }
+    }
+  ],
+  "warnings": [],
+  "schema_version": "1.7",
+  "job_id": "cal_01M8XGDD6ZV2VZ85MZQ47GS48X",
+  "status": "succeeded",
+  "created_at": "2026-12-03T08:30:24Z",
+  "finished_at": "2026-12-03T08:30:25Z"
+}

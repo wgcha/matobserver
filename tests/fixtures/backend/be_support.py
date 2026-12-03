@@ -33,6 +33,8 @@ from matobserver.validation.hooks import EngineHooks
 
 FIX = Path(__file__).resolve().parent
 SHARED = FIX.parent / "shared"
+#: (1.8) MatNexus 처리 결과·입력·재료 응답 기록 픽스처(공개 API 응답 모양만, api.md §4.5.1·§4.5.3)
+PROCESSING = FIX.parent / "matnexus" / "processing"
 REPO_ROOT = FIX.parents[2]
 PLUGINS_DIR = REPO_ROOT / "config" / "plugins.d"
 RECIPE_DIR = FIX / "recipes" / "bending3p-param"
@@ -58,6 +60,11 @@ def sha256_hex(text: str) -> str:
 
 def load_json(*parts: str) -> Any:
     return json.loads(FIX.joinpath(*parts).read_text(encoding="utf-8"))
+
+
+def load_processing(name: str) -> Any:
+    """(1.8) tests/fixtures/matnexus/processing/<name>.json"""
+    return json.loads((PROCESSING / f"{name}.json").read_text(encoding="utf-8"))
 
 
 def inline_run(run_key: str = "spec01") -> dict[str, Any]:
@@ -100,6 +107,12 @@ class FakeMatNexus:
     def __init__(self) -> None:
         self.calls: list[tuple[str, str]] = []
         self.mode: str | None = None  # None | "5xx" | "timeout" | "401"
+        # (1.8) 처리 결과·입력(run 별, api.md §4.5.3)·재료(재료 id 별, §4.5.1). 없으면 처리 결과·입력은 빈 목록, 재료는 404.
+        # `path_modes`: 경로 접두 -> "5xx" | "timeout" | "404" (그 경로만 실패 — 예 {"/api/processing/results": "5xx"})
+        self.processing_results: dict[str, list[Any]] = {}
+        self.processing_inputs: dict[str, list[Any]] = {}
+        self.materials: dict[str, dict[str, Any]] = {}
+        self.path_modes: dict[str, str] = {}
         self.runs: dict[str, dict[str, Any]] = {RUN_ID: load_json("matnexus", "run_flexural.json"),
                                                 RUN_ID_BAD: load_json("matnexus", "run_unparsed.json")}
         self.curves: dict[tuple[str, str], dict[str, Any]] = {
@@ -124,7 +137,21 @@ class FakeMatNexus:
             return httpx.Response(503, json={"detail": "unavailable"})
         if self.mode == "401":
             return httpx.Response(401, json={"detail": "unauthorized"})
+        for prefix, pm in self.path_modes.items():
+            if path.startswith(prefix):
+                if pm == "timeout":
+                    raise httpx.ReadTimeout("timeout", request=request)
+                return httpx.Response({"5xx": 503, "404": 404, "403": 403}[pm], json={"detail": pm})
         parts = path.strip("/").split("/")
+        if parts[:2] == ["api", "processing"] and len(parts) == 3 and parts[2] in ("results", "inputs"):
+            rid = request.url.params.get("test_run_id")
+            if rid not in self.runs:
+                return httpx.Response(404, json={"detail": "not found"})
+            src = self.processing_results if parts[2] == "results" else self.processing_inputs
+            return httpx.Response(200, json=src.get(rid, []))
+        if parts[:2] == ["api", "materials"] and len(parts) == 3:
+            mat = self.materials.get(parts[2])
+            return httpx.Response(200, json=mat) if mat else httpx.Response(404, json={"detail": "not found"})
         if parts[:2] == ["api", "test-runs"] and len(parts) == 3:
             run = self.runs.get(parts[2])
             return httpx.Response(200, json=run) if run else httpx.Response(404, json={"detail": "not found"})
@@ -144,6 +171,10 @@ class FakeMatNexus:
 
     def client(self, config: Config) -> MatNexusClient:
         return MatNexusClient.from_config(config, transport=httpx.MockTransport(self.handler))
+
+    def count(self, prefix: str) -> int:
+        """(1.8) 경로가 `prefix` 로 시작하는 호출 수."""
+        return sum(1 for _, p in self.calls if p.startswith(prefix))
 
 
 # ---------------------------------------------------------------------- 엔진 대역
@@ -176,9 +207,85 @@ def fake_run_calibration(spec: Any, services: Any) -> dict[str, Any]:
     return fake_result()
 
 
+# ---------------------------------------------------------------------- (1.8) 압축 μ 해석 대역
+@dataclass
+class FakeFrictionResolution:
+    """`testspecs.compression.FrictionResolution` 대역 — validation/hooks.py `ResolveFriction` 규약에서 Backend 가 읽는 속성."""
+
+    status: str  # "passthrough" | "resolved" | "needs_family" | "error"
+    friction: dict[str, Any] | None
+    issues: tuple[Any, ...] = ()
+
+
+def fake_resolve_friction(test_friction: Mapping[str, Any] | None, top_friction: Mapping[str, Any] | None = None, *,
+                          friction_default: str = "fixed", mu_recommended: Mapping[str, float] | None = None,
+                          slot_classes: Any = (), run_families: Any = None, inline_runs: bool = False,
+                          aliases: Mapping[str, str] | None = None, test_key: str | None = None,
+                          field_path: str | None = None) -> FakeFrictionResolution:
+    """**시험 전용 대역** — N-B(Impl-Optim)의 압축 μ 해석 순수 함수(`testspecs.compression.resolve_compression_friction`)가 병합되기
+    전까지 Backend 시험이 쓴다(운영 경로에는 없다). testspec.md §13.5 「μ 해석」·api.md §4.6 「압축 μ 해석」 표를 옮긴 것."""
+    from matobserver.core import errors as _E
+    from matobserver.core.config import normalize_material_label
+    from matobserver.core.types import Issue
+
+    eff = dict(test_friction) if test_friction is not None else (
+        None if top_friction is None else {k: v for k, v in top_friction.items() if k != "share_with"})
+    fr = dict(eff or {})
+    mode = "shared" if fr.get("share_with") is not None else str(fr.get("mode", friction_default))
+    if mode in ("shared", "identify"):  # 1번: 식별(선택 기능)·공유 — 1.4 규칙 그대로
+        return FakeFrictionResolution("passthrough", eff)
+    if fr.get("value") is not None:  # 2번: 사용자 입력
+        return FakeFrictionResolution("resolved", {"mode": "fixed", "value": float(fr["value"]), "source": "fixed_request",
+                                                   "material_class": None, "class_source": None})
+    if friction_default == "identify":  # 1.7 재현 설정: 값 없는 fixed 는 해석하지 않는다(레시피 fric)
+        return FakeFrictionResolution("passthrough", eff)
+    ctx_tk = {"test_key": test_key} if test_key is not None else {}
+
+    def error(reason: str, **extra: Any) -> FakeFrictionResolution:
+        iss = Issue(_E.FRICTION_VALUE_REQUIRED, f"압축 시험 {test_key}의 마찰계수 μ를 정할 수 없습니다 — tests[].friction.value 또는 "
+                    "materials.slots[].material_class 를 입력하세요", "error", field_path, {**ctx_tk, "reason": reason, **extra})
+        return FakeFrictionResolution("error", eff, (iss,))
+
+    given = {c for c in slot_classes if c is not None}
+    family = None
+    if len(given) > 1:
+        return error("class_conflict")
+    if given:
+        cls, cls_src = next(iter(given)), "request"
+    elif inline_runs:
+        return error("inline_runs")
+    elif run_families is None:
+        return FakeFrictionResolution("needs_family", eff)
+    else:
+        labels = list(run_families)
+        table = {normalize_material_label(k): v for k, v in (aliases or {}).items()}
+        if not labels or any(lb is None or not str(lb).strip() for lb in labels):
+            return error("no_material_class")
+        derived = [table.get(normalize_material_label(str(lb))) for lb in labels]
+        if None in derived:
+            return error("unmapped_family", family=labels[derived.index(None)])
+        if len(set(derived)) > 1:
+            return error("class_conflict")
+        cls, cls_src, family = derived[0], "matnexus_family", labels[0]
+    mu = float((mu_recommended or {})[cls])
+    warn = Issue(_E.FRICTION_RECOMMENDED_USED, f"압축 시험 {test_key}의 μ 가 요청에 없어 {cls} 권장값 {mu:g} 를 씁니다.", "warning",
+                 field_path, {**ctx_tk, "mu": mu, "material_class": cls, "class_source": cls_src, "family": family})
+    return FakeFrictionResolution("resolved", {"mode": "fixed", "value": mu, "source": f"recommended_{cls}", "material_class": cls,
+                                               "class_source": cls_src}, (warn,))
+
+
+def default_resolve_friction() -> Callable[..., Any]:
+    """N-B 의 실제 함수가 있으면 그것, 없으면 대역(병합 전)."""
+    return EngineHooks.discover().resolve_friction or fake_resolve_friction
+
+
+_DEFAULT = object()
+
+
 def make_hooks(run: Callable[..., Any] | None = fake_run_calibration, preflight: Callable[..., Any] | None = None,
-               verify: Callable[..., Any] | None = passing_verification) -> EngineHooks:
-    return EngineHooks(run_calibration=run, preflight=preflight, verify_recipe=verify)
+               verify: Callable[..., Any] | None = passing_verification, resolve_friction: Any = _DEFAULT) -> EngineHooks:
+    rf = default_resolve_friction() if resolve_friction is _DEFAULT else resolve_friction
+    return EngineHooks(run_calibration=run, preflight=preflight, verify_recipe=verify, resolve_friction=rf)
 
 
 # ---------------------------------------------------------------------- 레시피 번들
@@ -512,6 +619,9 @@ def env(tmp_path: Path):
 
 
 # ---------------------------------------------------------------------- (1.4) 압축 요청·환경
+#: (1.8) 1.4–1.7 압축 시험(μ 생략 = 식별, 값 없는 fixed = 레시피 fric)을 그 규칙 그대로 검증하는 환경 설정 — 1.7 재현 키 10번
+#: (deploy.md §3.6). 1.8 기본(μ 입력·권장값·FRICTION_VALUE_REQUIRED)은 tests/api/test_b45_friction_default.py.
+FRICTION_17: dict[str, Any] = {"testspec.compression.friction_default": "identify"}
 SLOT_ANY = {"slot": "body", "role": "identify", "material_model": "mat001_any",
             "reference": {"elastic": {"poisson_ratio": 0.3, "density": 7800.0}}}
 
@@ -530,8 +640,8 @@ def cmp_post(e: "Env", **over: Any) -> httpx.Response:
 
 @pytest.fixture
 def ecmp(tmp_path: Path):
-    """압축(축대칭) 레시피로 바꿔 끼운 환경: 대역 TestSpec·메셔·솔버 포함."""
-    e = build_env(tmp_path, extra_plugins=True)
+    """압축(축대칭) 레시피로 바꿔 끼운 환경: 대역 TestSpec·메셔·솔버 포함. (1.8) 압축 μ 는 1.7 규칙(FRICTION_17)."""
+    e = build_env(tmp_path, extra_plugins=True, config_over=FRICTION_17)
     e.activate_recipe()
     patch_recipe_manifest(e, RECIPE_REF, compression_manifest)
     yield e
