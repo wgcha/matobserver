@@ -128,6 +128,11 @@ CREATE INDEX IF NOT EXISTS ix_recipes_ref ON recipes(recipe_id, version);
 # 스키마 버전 (deploy.md §2.3): SQLite `PRAGMA user_version`. 앞으로만, 단계별 트랜잭션.
 #   1 = 1.0~1.2 의 표 (user_version 0 + 표 있음은 1로 본다)
 #   2 = 1.3: 워커 하트비트 표
+#   3 = (1.8, deploy.md §3.6) `artifacts.modulus_kind TEXT`(NULL 허용) — 종류별 카드 artifact 의 모듈러스 종류
+#       (result.md §6 `ArtifactRef.modulus_kind`). 기존 행은 NULL = 단일 카드(1.7 이하 결과의 의미 그대로).
+#       0.7.x 로 되돌릴 때는 user_version 3 DB 를 열 수 없으므로 업데이트 직전 백업을 복원한다(rollback.bat, deploy.md §1.12).
+# `SCHEMA` 는 버전 1 의 표 그대로 두고(옛 DB 와 같은 모양), 새 DB 도 MIGRATIONS 를 차례로 적용해 만든다 — 새 DB 와
+# 마이그레이션한 DB 의 표 모양이 같다.
 # --------------------------------------------------------------------------------------
 HEARTBEAT_SCHEMA = """
 CREATE TABLE IF NOT EXISTS worker_heartbeat (
@@ -137,8 +142,11 @@ CREATE TABLE IF NOT EXISTS worker_heartbeat (
     job_id TEXT
 );
 """
-MIGRATIONS: dict[int, str] = {2: HEARTBEAT_SCHEMA}
-SCHEMA_VERSION = 2
+ARTIFACT_MODULUS_KIND = """
+ALTER TABLE artifacts ADD COLUMN modulus_kind TEXT;
+"""
+MIGRATIONS: dict[int, str] = {2: HEARTBEAT_SCHEMA, 3: ARTIFACT_MODULUS_KIND}
+SCHEMA_VERSION = 3
 
 
 class SchemaOutdated(MatObserverError):
@@ -168,6 +176,11 @@ def stored_version(conn: sqlite3.Connection) -> int:
     return ver
 
 
+def _statements(script: str) -> list[str]:
+    """`;` 로 나눈 SQL 문(빈 문 제외). 스키마·마이그레이션 문에는 문자열 안 `;` 가 없다."""
+    return [x for x in script.split(";") if x.strip()]
+
+
 def migrate(path: str | Path, *, backup: bool = True) -> MigrateResult:
     """DB 를 코드 버전까지 전진시킨다. 새 DB 는 최신 스키마로 만든다. 더 새 버전은 `SchemaTooNew`. 실패 시 롤백(예외)."""
     path = Path(path)
@@ -182,8 +195,18 @@ def migrate(path: str | Path, *, backup: bool = True) -> MigrateResult:
             return MigrateResult(ver, ver, None)
         conn.execute("PRAGMA journal_mode=WAL")
         if ver == 0:
-            conn.executescript(SCHEMA + HEARTBEAT_SCHEMA)
-            conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                for stmt in _statements(SCHEMA):
+                    conn.execute(stmt)
+                for target in range(2, SCHEMA_VERSION + 1):
+                    for stmt in _statements(MIGRATIONS[target]):
+                        conn.execute(stmt)
+                conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+            conn.execute("COMMIT")
             return MigrateResult(0, SCHEMA_VERSION, None)
         bak: Path | None = None
         if backup:
@@ -196,7 +219,7 @@ def migrate(path: str | Path, *, backup: bool = True) -> MigrateResult:
         for target in range(ver + 1, SCHEMA_VERSION + 1):
             conn.execute("BEGIN IMMEDIATE")
             try:
-                for stmt in [x for x in MIGRATIONS[target].split(";") if x.strip()]:
+                for stmt in _statements(MIGRATIONS[target]):
                     conn.execute(stmt)
                 conn.execute(f"PRAGMA user_version={target}")
             except BaseException:

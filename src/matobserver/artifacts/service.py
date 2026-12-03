@@ -4,6 +4,9 @@
 * 노출: `GET /v1/artifacts/{artifact_id}` 한 곳. 응답에는 경로를 넣지 않는다 (ArtifactRef 에 파일 이름·크기·해시만).
 * 안전: 다운로드 시 실제 경로(심볼릭 링크 해석 후)가 소유자 artifact 루트 안인지 검사한다. 밖이면 NotFound.
 * 불변: 등록된 파일 내용은 바뀌지 않는다 (읽기 전용으로 바꾼다). 재생성은 새 ID.
+* (1.8) `modulus_kind`: 종류별 카드 artifact(`card_lsdyna`·`card_blocks_json`)의 모듈러스 종류(result.md §6 — 카드가 여럿인 잡만,
+  카드 하나면 None). 그 밖의 kind 에는 줄 수 없다(ValueError). JobStore `artifacts.modulus_kind` 열(DB user_version 3, deploy.md §3.6) —
+  1.7 이하 DB 에서 마이그레이션된 행은 NULL = 단일 카드.
 """
 
 from __future__ import annotations
@@ -11,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import mimetypes
 import os
+import re
 import shutil
 import sqlite3
 from dataclasses import dataclass
@@ -28,6 +32,10 @@ from ..jobs.db import Database
 OWNER_JOB: Final = "job"
 OWNER_RECIPE_VERIFICATION: Final = "recipe_verification"
 OWNER_KINDS: Final = frozenset({OWNER_JOB, OWNER_RECIPE_VERIFICATION})
+#: (1.8) result.md §6 — `modulus_kind` 를 가질 수 있는 artifact kind (종류별 카드)
+CARD_KINDS: Final = frozenset({"card_lsdyna", "card_blocks_json"})
+#: (1.8) 모듈러스 종류 (result.md §4.14 `moduli.<k>`: tensile·flexural·compressive — 확장 가능, 형식만 검사)
+_MODULUS_KIND_RE: Final = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 
 #: result.md §6 kind -> media_type
 KIND_MEDIA_TYPES: Final[dict[str, str]] = {
@@ -70,13 +78,14 @@ class ArtifactRecord:
     slot: str | None
     test_key: str | None
     created_at: str
+    modulus_kind: str | None = None  # (1.8) result.md §6
 
     def ref(self) -> dict[str, Any]:
-        """result.md §6 ArtifactRef (경로 없음)."""
+        """result.md §6 ArtifactRef (경로 없음). (1.8) `modulus_kind` 는 항상 있다(카드 하나·그 밖 artifact 는 null)."""
         return {
             "artifact_id": self.artifact_id, "kind": self.kind, "media_type": self.media_type, "filename": self.filename,
             "bytes": self.bytes, "sha256": self.sha256, "slot": self.slot, "test_key": self.test_key,
-            "created_at": self.created_at,
+            "modulus_kind": self.modulus_kind, "created_at": self.created_at,
         }
 
 
@@ -123,14 +132,20 @@ class ArtifactService:
         test_key: str | None = None,
         media_type: str | None = None,
         filename: str | None = None,
+        modulus_kind: str | None = None,
     ) -> str:
         """파일을 artifact 로 등록하고 `artifact_id`를 돌려준다.
 
         파일이 소유자 `artifacts/` 안에 있으면 그대로, 소유자 작업 폴더의 다른 곳에 있으면 `artifacts/`로 복사한다.
-        소유자 작업 폴더 밖이면 ValueError (경로 탈출 방지).
+        소유자 작업 폴더 밖이면 ValueError (경로 탈출 방지). (1.8) `modulus_kind` 는 카드 kind(`CARD_KINDS`)에만(그 밖 ValueError).
         """
         if owner_kind not in OWNER_KINDS:
             raise ValueError(f"unknown owner_kind {owner_kind!r}")
+        if modulus_kind is not None:
+            if kind not in CARD_KINDS:
+                raise ValueError(f"modulus_kind is only for card artifacts {sorted(CARD_KINDS)}, not {kind!r}")
+            if not isinstance(modulus_kind, str) or not _MODULUS_KIND_RE.match(modulus_kind):
+                raise ValueError(f"invalid modulus_kind {modulus_kind!r}")
         work = self.work_root(owner_kind, owner_id)
         root = self.artifact_root(owner_kind, owner_id)
         root.mkdir(parents=True, exist_ok=True)
@@ -156,9 +171,9 @@ class ArtifactService:
         with self.db.tx() as c:
             c.execute(
                 "INSERT INTO artifacts (artifact_id, owner_kind, owner_id, rel_path, filename, sha256, bytes, media_type,"
-                " kind, slot, test_key, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                " kind, slot, test_key, modulus_kind, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (art_id, owner_kind, owner_id, rel, name, file_sha256(dest), dest.stat().st_size, mt, kind, slot, test_key,
-                 iso(self.clock())),
+                 modulus_kind, iso(self.clock())),
             )
         return art_id
 

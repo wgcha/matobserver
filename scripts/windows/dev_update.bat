@@ -2,7 +2,7 @@
 rem matobserver developer clone update (docs/contracts/deploy.md section 1.13).
 rem For a git clone on a developer PC only. Installed PCs use update.bat in the install folder.
 rem ASCII only: the console code page may be cp949. activate.bat is not used.
-rem Exit codes: 0 ok, 31 git pull, 32 venv, 33 pip, 34 config missing, token creation failed or doctor FAIL.
+rem Exit codes: 0 ok, 31 git pull, 32 venv, 33 pip, 34 config missing, token creation failed, db migrate failed or doctor FAIL.
 rem Auth tokens: if config\matobserver.yaml has no service or admin token, step 4 first creates them with
 rem "matobserver token new" in %USERPROFILE%\.matobserver\ and appends their sha256 to the config (existing content kept).
 setlocal EnableExtensions
@@ -50,11 +50,15 @@ if not exist "%MATOBSERVER_CONFIG%" (
   goto :end
 )
 
-echo [4/4] matobserver doctor (auth tokens are created first if missing)
+echo [4/4] matobserver doctor (auth tokens are created first if missing, then db migrate)
 ".venv\Scripts\matobserver.exe" token new --if-missing --force --name dev-service --out "%USERPROFILE%\.matobserver\service.token" --config "%MATOBSERVER_CONFIG%"
 if errorlevel 1 goto :tokenfail
 ".venv\Scripts\matobserver.exe" token new --if-missing --force --admin --name dev-admin --out "%USERPROFILE%\.matobserver\admin.token" --config "%MATOBSERVER_CONFIG%"
 if errorlevel 1 goto :tokenfail
+
+rem DB schema migration (deploy.md section 3.6, 0.8.0: user_version 2 to 3). A backup .bak-vN is made next to the DB.
+".venv\Scripts\matobserver.exe" db migrate --config "%MATOBSERVER_CONFIG%"
+if errorlevel 1 goto :migratefail
 
 ".venv\Scripts\matobserver.exe" doctor --config "%MATOBSERVER_CONFIG%"
 set "MO_DOC=%ERRORLEVEL%"
@@ -62,6 +66,12 @@ if %MO_DOC% GEQ 2 (
   set "MO_RC=34"
   echo FAILED: matobserver doctor reported FAIL, exit code %MO_DOC%. See the table above.
 )
+goto :end
+
+:migratefail
+set "MO_RC=34"
+echo FAILED: matobserver db migrate. If the DB is newer than this code (exit code 2), restore the .bak file next to the DB
+echo or switch back to the newer branch. A failed migration is rolled back and the DB is left as it was.
 goto :end
 
 :tokenfail

@@ -109,8 +109,12 @@ class JobServices:
         p.mkdir(parents=True, exist_ok=True)
         return p
 
-    def add_artifact(self, path: Path, kind: str, *, slot: str | None = None, test_key: str | None = None) -> str:
-        return self._artifacts.register(self.owner_kind, self.owner_id, path, kind, slot=slot, test_key=test_key)
+    def add_artifact(self, path: Path, kind: str, *, slot: str | None = None, test_key: str | None = None,
+                     modulus_kind: str | None = None) -> str:
+        """(1.8) `modulus_kind`: 종류별 카드 artifact(`card_lsdyna`·`card_blocks_json`)의 모듈러스 종류(result.md §6,
+        module-boundaries.md §4.1) — 카드가 하나면 None. 1.7 엔진처럼 인자 없이 부르면 None."""
+        return self._artifacts.register(self.owner_kind, self.owner_id, path, kind, slot=slot, test_key=test_key,
+                                        modulus_kind=modulus_kind)
 
     def _roots(self) -> list[Path]:
         out = []
