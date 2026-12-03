@@ -903,14 +903,11 @@ def test_o50_bending_distribution(tmp_path, model):
 # ======================================================================================
 # O-54 femu 비트 재현 — v0.7.0(dc5ba33) 지문 대조 (대표 시드 1)
 # ======================================================================================
-_V070 = json.loads((Path(O54.__file__).with_name("o54_v070.json")).read_text(encoding="utf-8"))["jobs"]
-
-
 def _o54(name, path):
+    """지문은 기준 수치 환경(`o54_v070.json` `env`)에서만 비트 비교, 다른 환경은 평가 수·J 상대 허용오차(O54.assert_reference)."""
     fp = O54.fingerprint(name, cfg=dict(O54.REPRO_CFG)) if path == "config" else \
         O54.fingerprint(name, elastic=dict(O54.REQUEST_FEMU))
-    ref = _V070[name]
-    assert (fp["result"], fp["history"]) == (ref["result"], ref["history"]), (name, path, fp, ref)
+    O54.assert_reference(name, fp, f"O-54 {name} {path}")
 
 
 @pytest.mark.parametrize("path", ["config", "request"])

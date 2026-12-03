@@ -24,6 +24,7 @@ import pytest
 import cmp_g2 as G
 import cmp_g2_lttb as LT
 import mo_optim_doubles as D
+import numeric_env as NE
 from matobserver.core import errors as E
 from matobserver.core.config import Config
 from matobserver.core.errors import EngineFailure
@@ -373,6 +374,11 @@ HEAD_16 = {
     "o23_coeff_s1": (0.02131291645423817, {"elastic": ["converged", 10, 8, None], "plastic": ["converged", 34, 30, None],
                                            "joint": ["converged", 22, 49, True]}, 71),
 }
+# HEAD_16이 비트 단위로 재현되는 수치 환경(numeric_env.py — 개발 컨테이너). 다른 환경(CI 러너의 CPU별 BLAS 커널·numpy 판·
+# OS)에서는 J가 상대 1e-14 안팎 달라지므로 이산 값(사유·평가 수·best 순번·채택·history 길이)은 그대로, J는 상대 REL_TOL
+HEAD_16_ENV = {"os": "Linux", "machine": "x86_64", "libc": "glibc 2.39", "python": "3.13", "numpy": "2.5.3",
+               "scipy": "1.18.1", "blas": "openblas 0.3.31.dev SkylakeX; openblas 0.3.34.106.0 SkylakeX",
+               "simd": "X86_V3 X86_V4 AVX512_ICL AVX512_SPR"}
 
 
 def _core(res, evals):
@@ -393,7 +399,8 @@ def test_o44f_rules_16_bit_identical_to_head_bending(tmp_path):
                               "reference": D.reference()}], optimizer=("", {}), elastic_optimizer=("", {}),
                        max_evaluations=30)
     svc = D.FakeServices(tmp_path, D.make_registry(D.double_entries()), Config(dict(RULES_16)))
-    assert _core(run_calibration(spec, svc), svc.evals) == HEAD_16["bend_coeff"]
+    NE.assert_matches_reference(_core(run_calibration(spec, svc), svc.evals), HEAD_16["bend_coeff"], HEAD_16_ENV,
+                                "O-44 (f) bend_coeff")
 
 
 @pytest.mark.slow
@@ -403,7 +410,8 @@ def test_o44f_rules_16_bit_identical_to_head_compression(tmp_path):
     spec = D.make_spec([t], [G.slot_input("mat024_coeff")], optimizer=("", {}), elastic_optimizer=("", {}),
                        solver=("surrogate_compression", {}), max_evaluations=160)
     svc = G._svc(tmp_path, dict(RULES_16))
-    assert _core(run_calibration(spec, svc), svc.evals) == HEAD_16["o23_coeff_s1"]
+    NE.assert_matches_reference(_core(run_calibration(spec, svc), svc.evals), HEAD_16["o23_coeff_s1"], HEAD_16_ENV,
+                                "O-44 (f) o23_coeff_s1")
 
 
 # ======================================================================================

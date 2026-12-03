@@ -1,4 +1,14 @@
 {
+ "env": {
+  "blas": "openblas 0.3.31.dev SkylakeX; openblas 0.3.34.106.0 SkylakeX",
+  "libc": "glibc 2.39",
+  "machine": "x86_64",
+  "numpy": "2.5.3",
+  "os": "Linux",
+  "python": "3.13",
+  "scipy": "1.18.1",
+  "simd": "X86_V3 X86_V4 AVX512_ICL AVX512_SPR"
+ },
  "jobs": {
   "O-22": {
    "J": 0.007319217049609199,

@@ -123,11 +123,8 @@ def test_o58e_engine_direct_call(tmp_path):
 
 # ---------------------------------------------------------------- (f) 1.7 재현 설정
 def test_o58f_repro_omitted_is_identify_bit_identical_to_v070(tmp_path):
-    """`friction_default: identify` + femu: 생략 = 식별 — v0.7.0의 O-24(명시 identify)와 결과·history 지문이 같다."""
-    import json
-    from pathlib import Path
-
-    ref = json.loads(Path(O54.__file__).with_name("o54_v070.json").read_text(encoding="utf-8"))["jobs"]["O-24"]
+    """`friction_default: identify` + femu: 생략 = 식별 — v0.7.0의 O-24(명시 identify)와 결과·history 지문이 같다(기준 수치
+    환경에서만 비트 비교 — O54.assert_reference)."""
     orig = G.cyl_test
 
     def omitted(*a, **kw):  # O-24 픽스처의 friction={"mode": "identify"} → 생략, 최상위 friction 없음
@@ -141,7 +138,7 @@ def test_o58f_repro_omitted_is_identify_bit_identical_to_v070(tmp_path):
         fp = O54.fingerprint("O-24", cfg=dict(O54.REPRO_CFG))
     finally:
         G.cyl_test, G.run_calibration = orig, orig_run
-    assert (fp["result"], fp["history"]) == (ref["result"], ref["history"])
+    O54.assert_reference("O-24", fp, "O-58 (f) O-24 friction omitted")
 
 
 def test_o58f_repro_fixed_without_value_is_recipe_fric(tmp_path):

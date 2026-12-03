@@ -522,13 +522,18 @@ def test_o12_rejected_trials_counted_per_batch(make_lsq):
 
 def test_o12_no_usable_column_switches_to_scalar(make_lsq):
     """첫 중심 주변의 차분점(재평가 포함)이 모두 벌점 → 그 반복만 스칼라 모드(`scalar_fallbacks` 1), 열은 만들지 않는다.
-    그 스칼라 반복에서 끝나면(마지막 반복이 스칼라 전환) `degraded = true`."""
+    그 스칼라 반복에서 끝나면(마지막 반복이 스칼라 전환) `degraded = true`.
+
+    그 중심의 시험점도 벌점으로 답한다(깨끗한 중심이므로 묶음마다 `rejected_trials` + 1). 차분점 J가 모두 같은 벌점이면
+    d = 3 완전 이차 모형은 정확히 특이(곡률 0 방향 (1, 1, 1), 기울기 0)라 시험점 방향이 반올림 잡음이다 — numpy·BLAS
+    판(예: py3.11의 numpy 2.4)에 따라 깨끗한 시험점이 우연히 채택되면 스칼라 반복에서 끝나지 않는다. 시험점을 벌점으로
+    두면 어느 환경에서도 그 스칼라 반복에서 끝난다(시험점 없음 또는 반경 붕괴)."""
     for quad in _O12_QUADS:
         sp, resid, _ = _quad_problem(*quad)
         o = make_lsq({})
         o.setup(sp, 0, [])
         c0 = [0.5] * quad[0]
-        ev = _run_events(o, resid, lambda e, c0=c0: e["kind"] == "stencil" and e["center"]["u"] == c0)
+        ev = _run_events(o, resid, lambda e, c0=c0: e["kind"] in ("stencil", "trial") and e["center"]["u"] == c0)
         dg = _check_counters(o, ev, quad[0])
         assert dg["scalar_fallbacks"] == 1 and dg["retries"] == quad[0] and dg["frozen_columns"] == 0
         assert o.suggest_stop().stop and o.state()["impl"]["mode"] == "scalar" and dg["degraded"]
@@ -620,16 +625,21 @@ def test_o13_stop_detail_noise_smooth_max_iter(make_lsq):
     def noisy(t, k=0):
         return EvalOutcome((_q2(t) + 0.01) * (1.0 + 1e-3 * math.sin(1e5 * t["a"] + 3e4 * t["c"])), False)
 
-    o = make_lsq({})
+    # ftol 0: 채택한 단계는 늘 xtol보다 크므로(중심에서 xtol 이내 후보는 버린다) small_steps가 구조적으로 나오지 않아 잡음
+    # 응답은 반경 붕괴로 끝난다. 기본 ftol(1e-6)이면 잡음 속 상대 개선 < ftol이 2회 연속 나오는지가 numpy·BLAS 판에 따라
+    # 갈린다(numpy 2.5 + OpenBLAS Haswell·Zen 커널에서 small_steps)
+    o = make_lsq({"ftol": 0.0})
     o.setup(_SP2, 0, init)
     _drive(o, noisy, n_max=500)
     sig, dg = o.suggest_stop(), o.diagnostics()
     assert (sig.stop, sig.reason, sig.detail) == (True, "converged", "radius_collapsed")
     assert dg["final_radius"] < o.xtol and not dg["degraded"]
 
+    # 매끄러운 이차 함수는 1e-6배: 배율 1이면 Newton 착지 J(3e-30–2e-28, numpy·BLAS 판마다 다름)가 `zero_objective` 문턱
+    # 1e-28에 걸쳐 환경에 따라 사유가 갈린다(착지 뒤 잡음 시험점 → radius_collapsed). 1e-6이면 착지 J ≤ 2e-34
     o = make_lsq({})
     o.setup(_SP2, 0, init)
-    _drive(o, lambda t, k: EvalOutcome(_q2(t), False), n_max=500)
+    _drive(o, lambda t, k: EvalOutcome(1e-6 * _q2(t), False), n_max=500)
     sig = o.suggest_stop()
     assert sig.stop and sig.reason == "converged" and sig.detail in ("small_steps", "zero_objective")
     assert not o.diagnostics()["degraded"]

@@ -37,6 +37,20 @@ def _q2(t):
     return (t["a"] - 0.7) ** 2 + 0.3 * (t["c"] / 10 - 0.35) ** 2
 
 
+#: 매끄러운 이차 함수의 `zero_objective` 판정용 배율. Newton 단계의 착지 오차(단위 좌표 상대 1e-12 안팎 — numpy·BLAS
+#: 판에 따라 다르다)로 배율 1의 착지 J는 3e-30–2e-28이라 문턱 1e-28(plugins.md §4.1)에 걸쳐 환경마다 사유가 갈린다.
+#: 1e-6이면 착지 J ≤ 2e-34로 문턱과 멀다(경로·평가 수는 같다).
+SMOOTH_SCALE = 1e-6
+#: 잡음 응답의 반경 붕괴 경로용 옵션. 채택한 단계는 늘 xtol보다 크므로(중심에서 xtol 이내 후보는 버린다) ftol 0이면
+#: small_steps가 구조적으로 나오지 않는다. 기본 ftol(1e-6)이면 잡음 속 상대 개선 < ftol이 2회 연속 나오는지가 numpy·BLAS
+#: 판에 따라 갈린다(numpy 2.5 + OpenBLAS Haswell·Zen 커널에서 small_steps).
+NOISY_OPTS = {"ftol": 0.0}
+
+
+def _noisy(t, k=0):
+    return EvalOutcome((_q2(t) + 0.01) * (1 + 1e-3 * math.sin(1e5 * t["a"] + 3e4 * t["c"])), False)
+
+
 def _drive(o, fn, n_max=1000):
     log = []
     while not o.suggest_stop().stop and len(log) < n_max:
@@ -69,9 +83,8 @@ def test_each_stop_path_sets_detail(case, detail):
     sp, init, opts = SP2, (INIT,), {}
     if case == "small_steps":  # 잔차 0이 아닌 최적점, 상대 개선 < ftol 2회 연속
         fn, opts = _offset_resid(0.1), {"ftol": 1e-3}
-    elif case == "radius_collapsed":  # 상대 1e-3 잡음 섞인 스칼라 목적
-        def fn(t, k):
-            return EvalOutcome((_q2(t) + 0.01) * (1 + 1e-3 * math.sin(1e5 * t["a"] + 3e4 * t["c"])), False)
+    elif case == "radius_collapsed":  # 상대 1e-3 잡음 섞인 스칼라 목적(ftol 0 — NOISY_OPTS 주석)
+        fn, opts = _noisy, NOISY_OPTS
     elif case == "zero_gradient":  # 잔차가 변수와 무관 → 야코비안 0
         def fn(t, k):
             return _res(G + 1.0)
@@ -83,9 +96,9 @@ def test_each_stop_path_sets_detail(case, detail):
     elif case == "no_trial_point":  # 선형 잔차(감쇠 GN) — 후보가 중심에서 xtol 이내
         def fn(t, k):
             return _res((t["a"] - 0.7) * G + (t["c"] / 10 - 0.35) * G**2)
-    elif case == "zero_objective":  # 스칼라 이차 함수 — 정확한 Newton 단계
+    elif case == "zero_objective":  # 스칼라 이차 함수 — 정확한 Newton 단계(배율은 SMOOTH_SCALE 주석)
         def fn(t, k):
-            return EvalOutcome(_q2(t), False)
+            return EvalOutcome(SMOOTH_SCALE * _q2(t), False)
     elif case == "no_variables":
         sp, init = ParamSpace(()), ()
 
@@ -176,7 +189,7 @@ def test_counters_are_recorded_but_not_used_for_degraded():
 
 def test_recovered_runs_are_not_degraded():
     """벌점 없는 반경 붕괴(잔차 없는 스칼라 모드는 전환이 아니다)와, 고정 1회 뒤 회복해 small_steps 로 끝난 단계는 아니다."""
-    o, _ = _run(lambda t, k: EvalOutcome((_q2(t) + 0.01) * (1 + 1e-3 * math.sin(1e5 * t["a"] + 3e4 * t["c"])), False))
+    o, _ = _run(_noisy, opts=NOISY_OPTS)
     assert o.suggest_stop().detail == "radius_collapsed" and o.state()["impl"]["mode"] == "scalar"
     assert not o.diagnostics()["degraded"]
 

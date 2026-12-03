@@ -13,8 +13,12 @@ history의 θ 수열·J·단계·상태(`J_components`는 제외 — N-B 대리�
 (`metadata.elastic`, `traceability.matnexus.elastic_results`, `slots[].cards`, `e_by_stage[].kind`, `artifacts[].modulus_kind`,
 `metadata.tests[].friction.material_class`·`class_source`), artifact 내용 해시·크기(작업 폴더 절대 경로가 든 zip이 있다).
 
-생성(1.7 기준 지문): `PYTHONPATH=<v0.7.0>/src:<v0.7.0>/tests/fixtures/optim python o54_snapshot.py <out.json>` — 이 파일만
-v0.7.0 픽스처 폴더 옆에 두고 실행한다(1.7 코드에는 1.8 설정 키가 없으므로 설정 덮어쓰기 없이 돈다).
+생성(1.7 기준 지문): `PYTHONPATH=<v0.7.0>/src:<v0.7.0>/tests/fixtures/optim python o54_snapshot.py <out.json>` — 이 파일
+(과 `numeric_env.py`)만 v0.7.0 픽스처 폴더 옆에 두고 실행한다(1.7 코드에는 1.8 설정 키가 없으므로 설정 덮어쓰기 없이 돈다).
+
+지문은 만든 **수치 환경**(CPU별 OpenBLAS 커널·numpy·scipy 판·OS — `numeric_env.py`)에서만 비트 단위로 다시 나온다.
+`o54_v070.json`의 `env`는 지문이 재현되는 환경(개발 컨테이너)이고, 시험은 그 환경에서만 지문을 비교하며 다른 환경
+(GitHub Actions 러너 등)에서는 평가 수·J(상대 허용오차)로 비교한다(`assert_reference`).
 """
 
 from __future__ import annotations
@@ -149,8 +153,39 @@ def fingerprint(name: str, *, cfg: dict[str, Any] | None = None, elastic: dict[s
             "evaluations": res["metadata"]["termination"]["evaluations"]}
 
 
+REFERENCE = Path(__file__).with_name("o54_v070.json")
+
+
+def load_reference() -> dict[str, Any]:
+    """`o54_v070.json` 전체: `jobs`(잡별 지문·J·평가 수), `env`(지문이 비트 단위로 재현되는 수치 환경 — numeric_env.py)."""
+    return json.loads(REFERENCE.read_text(encoding="utf-8"))
+
+
+def assert_reference(name: str, fp: dict[str, Any], what: str = "") -> None:
+    """`fp`(`fingerprint` 반환값)가 v0.7.0 기준과 같다. 기준 수치 환경(`env`)이면 결과·history 지문(sha256) 비트 비교, 다른
+    환경(CPU별 BLAS 커널·numpy 판·OS — numeric_env.py)이면 지문은 비교할 수 없으므로 평가 수 그대로·J 상대
+    `numeric_env.REL_TOL`(+ `ReferenceEnvWarning`)."""
+    import numeric_env as NE
+
+    data = load_reference()
+    ref, env = data["jobs"][name], data.get("env")
+    if NE.same_env(env):
+        assert (fp["result"], fp["history"]) == (ref["result"], ref["history"]), (what or name, fp, ref)
+        return
+    NE.assert_matches_reference({"J": fp["J"], "evaluations": fp["evaluations"]},
+                                {"J": ref["J"], "evaluations": ref["evaluations"]}, env, what or name)
+
+
+def _env() -> dict[str, str] | None:
+    try:  # v0.7.0 픽스처 폴더 옆에서 돌릴 때는 numeric_env.py도 함께 둔다(없으면 env 없음 → 시험은 늘 허용오차 비교)
+        import numeric_env as NE
+    except ImportError:
+        return None
+    return NE.numeric_env()
+
+
 def main(argv: list[str]) -> int:
-    out = {"seed": SEED, "noise": NOISE, "jobs": {n: fingerprint(n) for n in JOB_NAMES}}
+    out = {"seed": SEED, "noise": NOISE, "jobs": {n: fingerprint(n) for n in JOB_NAMES}, "env": _env()}
     Path(argv[1]).write_text(json.dumps(out, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     return 0
 
