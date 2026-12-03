@@ -3,6 +3,7 @@
 원본:
 * plugins.md §1 (Theta, Stage, Issue, ParamSpec, Constraint, ParamSpace, NeutralMaterial 계열, CancelToken)
 * plugins.md §4.1–4.5 (Optimizer, SolverAdapter, MaterialModel, GeometryMesher, TestSpec 와 부속 타입)
+  (1.8) §4.2 ElasticKinematics·SolverCapabilities.elastic_kinematics, §4.5.1 ElasticInput·ElasticConversion
 * testspec.md §3 (ExtractorRef, ResponseWindow, ResponseDef)
 * module-boundaries.md §4.1 (ResolvedRecipe, ResolvedTest, ResolvedMaterials, CalibrationSpec, EngineServices)
 
@@ -449,6 +450,13 @@ class Extracted:
 
 
 @dataclass(frozen=True)
+class ElasticKinematics:  # (1.8) 순방향 모델의 탄성 구간 운동학 — 직접 산정 보정을 켤지 정한다(testspec.md §8.9.7)
+    lateral: Literal["poisson", "incompressible"]  # 탄성 구간 횡변형: 카드 ν 그대로("poisson") / 체적 보존 ν_eff = 0.5("incompressible")
+    end_friction: bool  # 압판(지그) 마찰이 탄성 구간 강성에 들어가는가 → 압축 K_fric
+    beam_shear: bool  # 보 전단 변형·지지 압입이 처짐에 들어가는가 → 굽힘 K_shear
+
+
+@dataclass(frozen=True)
 class SolverCapabilities:
     analysis_modes: frozenset[str]  # {"implicit", "explicit"}
     extractors: frozenset[str]  # testspec.md §4 카탈로그 중 지원 이름
@@ -459,6 +467,8 @@ class SolverCapabilities:
     card_format: str | None = None  # (1.1) render_card 출력 형식. lsdyna: "lsdyna_k", surrogate_beam: None
     model_dimensions: frozenset[str] = frozenset({"3d"})  # (1.4) "3d" | "axisym"
     material_families: frozenset[str] = frozenset({"j2_plasticity"})  # (1.4) 해석 가능한 NeutralMaterial.family
+    elastic_kinematics: ElasticKinematics | None = None  # (1.8) None = 미선언 → 그 솔버의 잡은 direct 불가(femu + 경고,
+    # testspec.md §8.9.1). lsdyna: ("poisson", True, True), surrogate_beam·surrogate_compression: ("incompressible", False, False)
 
 
 @dataclass(frozen=True)
@@ -544,6 +554,8 @@ class RunRecord:  # MatNexus run 또는 inline run을 Backend가 정규화한 �
     specimen_meta: Mapping[str, Any] = dc_field(default_factory=dict)
     # (1.4) MatNexus 시편·곡선 메타(api.md §4.5.1): "cross_section", "area_m2", "standard", "curve_origin"(기본 "measured"),
     # "dimension_sources"({key: source}). fetched_hash 에는 넣지 않는다(1.3 해시 불변).
+    # (1.8) "matnexus_elastic"(MatNexus 채택 탄성률·선언 물성, api.md §4.5.3), "material_family_label"·"material_class"
+    # (압축 μ 권장값용 재료군, api.md §4.5.1) — 모두 fetched_hash 밖.
 
 
 @dataclass(frozen=True, eq=False)
@@ -604,6 +616,37 @@ class TestSpec(Protocol):
         self, window: Mapping[str, float], mode: Literal["implicit", "explicit"], mesh: MeshResult
     ) -> Mapping[str, float]: ...
     # mo_dend, mo_tend, mo_htop, mo_hbot (SI)만. mo_dtout/mo_dtplt/mo_dtmax는 엔진이 계산 (testspec.md §5 7단계)
+    # (1.8, 선택 — plugins.md §4.5.1) 클래스 속성 modulus_kind: ClassVar[str]("flexural" | "compressive" | (예약) "tensile"),
+    # 메서드 elastic_support(test_input, geometry_kind, displacement_source) -> str | None,
+    # elastic_conversion(data: ElasticInput) -> ElasticConversion. Protocol 멤버로 두지 않는다 — 1.7 TestSpec 이
+    # isinstance(TestSpec) 를 그대로 통과하도록. 엔진은 getattr 로 확인(없으면 그 시험은 직접 산정 미지원 → femu)
+
+
+# ---- (1.8) plugins.md §4.5.1 탄성 직접 산정 메서드의 입출력 ----
+@dataclass(frozen=True, eq=False)
+class ElasticInput:  # 엔진 → TestSpec (run 1개, 시험측 정렬 뒤)
+    x: np.ndarray  # x' = x − x₀ [m]: 1단계(C 보정 포함)·3단계 원점 이동 뒤, 하중 구간·피크 이전·x' > 0 원본 점
+    y: np.ndarray  # 하중 [N] (x와 같은 길이)
+    dims: Mapping[str, float]  # geometry_dimensions() 결과 + 하중 경로 레시피 파라미터(굽힘 span) [SI]
+    x_quantity: str  # TestData.x_quantity
+    displacement_source: str  # TestData.displacement_source
+    nu: float  # 엔진이 정한 ν(testspec.md §8.9.4 출처 순서)
+    mu: float | None  # 마찰 보정용 μ(압축, testspec.md §8.9.4 규칙). 마찰 없는 시험은 None
+    kinematics: ElasticKinematics  # 선택 솔버 선언(plugins.md §4.2)
+    friction_beta_coeff: float = 0.7  # 압축 마찰 보정 계수 c_β = 설정 engine.elastic_direct.friction_beta_coeff(엔진이 채움)
+
+
+@dataclass(frozen=True, eq=False)
+class ElasticConversion:  # TestSpec → 엔진
+    quantity: Literal["youngs_modulus", "shear_modulus"]  # 기울기가 뜻하는 상수. 1.8 구현은 youngs_modulus만.
+    # shear_modulus(n차 전단)면 엔진이 J2 등방 슬롯 E = 2(1 + ν)·G로 바꾼다
+    strain: np.ndarray  # ε (ElasticInput.x와 같은 길이·순서. 변환 불가 점은 NaN — 엔진이 뺀다)
+    stress: np.ndarray  # σ [Pa] (같음)
+    kind: str  # 변환 이름(결과 conversion.kind): "true_log_poisson" | "flexural_engineering"
+    factor: float  # K = K_geom·K_fric·K_shear, E = K·E_app (운동학 선언으로 끈 보정은 1)
+    corrections: Mapping[str, float | None]  # 기록용 {"nu_k", "friction_beta", "mu_used", "shear_factor"} (해당 없으면 None)
+    default_window: str  # 설정 testspec.<name>.elastic_window
+    in_range: bool = True  # 보정식 검증 범위 안인지(testspec.md §8.9.4·§8.9.5)
 
 
 # ======================================================================================
@@ -659,6 +702,8 @@ class CalibrationSpec:  # 검증·정규화 완료된 요청 (api.md §4.2 + 해
     request_hash: str
     plasticity_mode: str | None = None  # (1.1) 요청 plasticity_mode (None이면 엔진이 job_options → 설정 순으로 읽음)
     explicit_check: Mapping[str, Any] | None = None  # (1.1) 요청 explicit_check 해석값
+    elastic: Mapping[str, Any] | None = None  # (1.8) 해석된 요청 elastic(api.md §4.6.2): {method, window, user_window,
+    # source, adopted}. None = 설정 기본
 
 
 class EngineServices(Protocol):
@@ -672,7 +717,8 @@ class EngineServices(Protocol):
     def workdir(self, *parts: str) -> Path: ...
     # job: paths.work_dir/{job_id}/... / recipe_verification: paths.work_dir/_recipes/{verification_id}/... 생성·반환
     def add_artifact(
-        self, path: Path, kind: str, *, slot: str | None = None, test_key: str | None = None
-    ) -> str: ...  # artifact_id
+        self, path: Path, kind: str, *, slot: str | None = None, test_key: str | None = None,
+        modulus_kind: str | None = None,
+    ) -> str: ...  # artifact_id. (1.8) modulus_kind: 종류별 카드 artifact(result.md §6), 그 밖 None
     def record_eval(self, item: Mapping[str, Any]) -> None: ...  # api.md HistoryItem 형
     def progress(self, stage: str, **fields: Any) -> None: ...  # JobStatus.progress 갱신

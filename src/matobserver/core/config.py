@@ -13,16 +13,22 @@
 (1.7) 범위 검사(module-boundaries.md B-39): `KeySpec.gt`·`ge`·`lt`·`le`(수치 키), `regex_items`(정규식 목록 키). 범위 밖 값은
 파일·환경변수·`with_overrides` 어느 경로든 `ConfigError`(설정 로드 오류). `config_hash`(engine/finalize.py)는 접두 `alignment.`·
 `engine.` 등으로 하위집합을 고르므로 1.7 새 `alignment.*`·`engine.*` 키가 자동으로 들어가고 `api.*`·`solver.lsdyna.*`·`matnexus.*`는 밖이다.
+
+(1.8) module-boundaries.md §6 「(1.8)」 키·B-43 범위: `KeySpec.check`(창 쌍·권장 μ 표·별칭 표처럼 값 모양 검사),
+`label_keys`(`matnexus.material_class_aliases` — 사전 키 = 재료군 라벨, `normalize_material_label`로 정규화한 뒤 기본 표와
+라벨 단위 병합·한 출처 안 정규화 중복은 오류). 선택값에 `on`·`off`가 있는 키는 YAML 1.1 bool(`on`/`off`)을 문자열로 되돌린다.
+새 `engine.*`·`testspec.*` 키는 `config_hash` 접두 규칙으로 들어가고 `matnexus.*` 두 키는 밖이다. 엔진·검증은 아직 읽지 않는다.
 """
 
 from __future__ import annotations
 
 import copy
+import math
 import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final, Mapping
+from typing import Any, Callable, Final, Mapping
 
 import yaml
 
@@ -77,6 +83,10 @@ class KeySpec:
     lt: float | None = None  # 수치 상한(배타): 값 < lt
     le: float | None = None  # 수치 상한(포함): 값 <= le
     regex_items: bool = False  # (1.7) 값이 정규식 문자열 목록(원소가 str이고 re.compile 가능)
+    # (1.8) 값 모양 검사(module-boundaries.md B-43): 위반 설명 문자열(→ ConfigError) 또는 None. 타입·선택값 검사 뒤에 부른다
+    check: Callable[[Any], str | None] | None = None
+    # (1.8) 사전 값의 키가 라벨(`normalize_material_label`로 정규화, 기본값과 라벨 단위 병합, 한 출처 안 정규화 중복은 오류)
+    label_keys: bool = False
 
     def accepted_types(self) -> tuple[type, ...]:
         if self.types is not None:
@@ -99,12 +109,74 @@ class KeySpec:
 
 def _k(key: str, default: Any, doc: str, *, types: tuple[type, ...] | None = None,
        choices: tuple[Any, ...] | None = None, gt: float | None = None, ge: float | None = None,
-       lt: float | None = None, le: float | None = None, regex_items: bool = False) -> KeySpec:
-    return KeySpec(key, default, doc, types, choices, gt, ge, lt, le, regex_items)
+       lt: float | None = None, le: float | None = None, regex_items: bool = False,
+       check: Callable[[Any], str | None] | None = None, label_keys: bool = False) -> KeySpec:
+    return KeySpec(key, default, doc, types, choices, gt, ge, lt, le, regex_items, check, label_keys)
 
 
 _PLACEHOLDER = "미결(U-2): 자리표시값, plan 해석 예산 결정 대기"
 _NO_VALUE = "계약 값 없음 — 초기값, 환경/운영에서 조정"
+
+
+# ---- (1.8) 값 모양 검사 (module-boundaries.md B-43) ----
+def _is_num(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _window_pair(lo_min: float, hi_max: float | None) -> Callable[[Any], str | None]:
+    """[a, b] 두 수, lo_min ≤ a < b (≤ hi_max). NaN 은 비교가 거짓이라 거절된다."""
+    bound = f"{lo_min:g} <= a < b" + (f" <= {hi_max:g}" if hi_max is not None else "")
+
+    def check(value: Any) -> str | None:
+        if not (isinstance(value, list) and len(value) == 2 and all(_is_num(v) for v in value)):
+            return f"must be a list of two numbers [a, b] with {bound}, got {value!r}"
+        a, b = value
+        if not (lo_min <= a < b and (hi_max is None or b <= hi_max)):
+            return f"must satisfy {bound}, got {value!r}"
+        return None
+
+    return check
+
+
+#: (1.8) 압축 μ 권장값·재료군 별칭의 재료 종류(api.md §4.3 `SlotInput.material_class`, testspec.md §13.5)
+MATERIAL_CLASSES: Final[tuple[str, ...]] = ("polymer", "metal", "elastomer")
+
+
+def _check_mu_recommended(value: Any) -> str | None:
+    """`testspec.compression.mu_recommended`: 키 ⊆ 재료 종류 3개, 값 유한·≥ 0 수."""
+    bad_keys = sorted(str(k) for k in value if k not in MATERIAL_CLASSES)
+    if bad_keys:
+        return f"keys must be among {list(MATERIAL_CLASSES)}, got {bad_keys}"
+    for k, v in value.items():
+        if not (_is_num(v) and math.isfinite(v) and v >= 0):
+            return f"value for {k!r} must be a finite number >= 0, got {v!r}"
+    return None
+
+
+def _check_class_aliases(value: Any) -> str | None:
+    """`matnexus.material_class_aliases`: 라벨(문자열) → 재료 종류 3개 중 하나."""
+    for label, cls in value.items():
+        if not isinstance(label, str):
+            return f"label must be a string, got {label!r}"
+        if cls not in MATERIAL_CLASSES:
+            return f"label {label!r} must map to one of {list(MATERIAL_CLASSES)}, got {cls!r}"
+    return None
+
+
+def normalize_material_label(label: str) -> str:
+    """(1.8) 재료군 라벨 정규화 — 앞뒤 공백·대소문자 무시(api.md §4.5.1). 별칭 표 키와 MatNexus `family` 조회에 같이 쓴다."""
+    return label.strip().casefold()
+
+
+#: (1.8) api.md §4.5.1 재료군 라벨 → 재료 종류 기본 표(정규화된 라벨). 설정 `matnexus.material_class_aliases`의 기본값
+MATERIAL_CLASS_ALIASES_DEFAULT: Final[dict[str, str]] = {
+    **{lbl: "metal" for lbl in ("metal", "metals", "금속", "steel", "alloy", "합금")},
+    **{lbl: "polymer" for lbl in ("polymer", "polymers", "plastic", "plastics", "고분자", "플라스틱")},
+    **{lbl: "elastomer" for lbl in ("rubber", "elastomer", "고무", "엘라스토머")},
+}
+
+#: (1.8) 설정 기본 창 규칙(testspec.md §8.9.6). `user`는 요청 전용이라 설정 값이 될 수 없다(B-43)
+_ELASTIC_WINDOWS: Final[tuple[str, ...]] = ("max_slope_band", "prop_limit", "iso_chord", "stress_band")
 
 KEY_SPECS: Final[tuple[KeySpec, ...]] = (
     # ---- paths · jobstore (module-boundaries.md §4.5, §6) ----
@@ -141,6 +213,12 @@ KEY_SPECS: Final[tuple[KeySpec, ...]] = (
     _k("matnexus.source_timeout_s", 120, "api.md §4.5.2(1.7): /source 받기 시간 상한(s)", types=_NUM, gt=0),
     _k("matnexus.source_match_rel_tol", 1e-6,
        "testspec.md §5.5(1.7): /source 열 대조 허용치 r (절대항 r*S_c 와 결합), 범위 (0, 1e-3]", types=_NUM, gt=0, le=1e-3),
+    _k("matnexus.elastic_reference_fetch", True,
+       "api.md §4.5.3(1.8): MatNexus 채택 탄성률·선언 물성 조회(기록용, 실패해도 잡 진행). config_hash 밖", types=(bool,)),
+    _k("matnexus.material_class_aliases", dict(MATERIAL_CLASS_ALIASES_DEFAULT),
+       "api.md §4.5.1(1.8): 재료군 라벨 -> polymer|metal|elastomer. 기본 표와 라벨 단위 병합(설정 우선, 대소문자·앞뒤 공백 무시), "
+       "설정 안 라벨 정규화 중복은 로드 오류. config_hash 밖(유도된 종류·mu 는 request_hash)",
+       types=(dict,), check=_check_class_aliases, label_keys=True),
     _k("worker.cancel_poll_s", 5, "api.md §4.12: 워커 취소 폴링(s)", types=_NUM),
     _k("worker.heartbeat_s", 10, "deploy.md §2.1(1.3): 워커 하트비트 주기(s)", types=_NUM),
     # ---- runtime · logging · doctor (deploy.md §1.8, §2) ----
@@ -252,6 +330,38 @@ KEY_SPECS: Final[tuple[KeySpec, ...]] = (
     _k("engine.multi_test.temperature_tol_k", 5.0, "testspec.md §8.4(1.4): 시험 간 온도 차 허용(K)", types=_NUM),
     _k("engine.multi_test.zero_uncalibrated_compression_elastic", True,
        "testspec.md §8.5(1.4): 미보정 압축 탄성 구간 가중 0", types=(bool,)),
+    # ---- (1.8) engine: 탄성 직접 산정 (testspec.md §8.9, module-boundaries.md §6·B-43) ----
+    _k("engine.elastic_method", "direct", "testspec.md §8.9.1(1.8): 탄성계수 산정 방법 (femu = 1.7, 1.7 재현 키 9번)",
+       choices=("direct", "femu")),
+    _k("engine.elastic_direct.joint", "off",
+       "testspec.md §8.9.11(1.8): direct 모드 joint 단계 (on = G3-17 결과에 따라). 순위 3(압축 단독 mu 식별)은 설정과 무관하게 켬",
+       choices=("off", "on")),
+    _k("engine.elastic_direct.joint_e_bound_rel", 0.02, "testspec.md §8.9.11(1.8): direct joint 의 E 범위 ±상대폭, 범위 (0, 0.5]",
+       types=_NUM, gt=0.0, le=0.5),
+    _k("engine.elastic_direct.on_failure", "femu",
+       "testspec.md §8.9.8(1.8): 잡 단위 직접 산정 실패 처리 (femu = 1.7 단계로 전환 + 경고, error = ELASTIC_DIRECT_FAILED)",
+       choices=("femu", "error")),
+    _k("engine.elastic_direct.min_points", 5, "testspec.md §8.9.8(1.8): 창 최소 점 수 n_W (정수 >= 3)", ge=3),
+    _k("engine.elastic_direct.se_rel_warn", 0.0125, "testspec.md §8.9.8(1.8): ELASTIC_DIRECT_IMPRECISE 임계 se_rel (> 0)",
+       types=_NUM, gt=0.0),
+    _k("engine.elastic_direct.halves_tol", 0.15, "testspec.md §8.9.8(1.8): ELASTIC_WINDOW_NONLINEAR 반쪽 기울기 비 허용 (> 0)",
+       types=_NUM, gt=0.0),
+    _k("engine.elastic_direct.band_stress_floor", 0.1,
+       "testspec.md §8.9.6(1.8): max_slope_band 응력 하한 비 f_b (sigma >= f_b*sigma_end), 범위 [0, 1)", types=_NUM, ge=0.0, lt=1.0),
+    _k("engine.elastic_direct.prop_limit_dev", 0.01, "testspec.md §8.9.6(1.8): prop_limit 이탈 비 (> 0)", types=_NUM, gt=0.0),
+    _k("engine.elastic_direct.prop_limit_window", [0.1, 0.8],
+       "testspec.md §8.9.6(1.8): prop_limit 응력 비 범위 [a, b], 0 <= a < b <= 1", check=_window_pair(0.0, 1.0)),
+    _k("engine.elastic_direct.prop_limit_iterations", 2, "testspec.md §8.9.6(1.8): prop_limit 반복 수 (정수 >= 1)", ge=1),
+    _k("engine.elastic_direct.iso_strain_window", [0.0005, 0.0025],
+       "testspec.md §8.9.6(1.8): iso_chord 변형률 창 [lo, hi], 0 <= lo < hi", check=_window_pair(0.0, None)),
+    _k("engine.elastic_direct.stress_band", [0.1, 0.4],
+       "testspec.md §8.9.6(1.8): stress_band 응력 비 범위 [a, b], 0 <= a < b <= 1", check=_window_pair(0.0, 1.0)),
+    _k("engine.elastic_direct.friction_beta_coeff", 0.7,
+       "testspec.md §8.9.4(1.8): 압축 마찰 보정 계수 c_beta (>= 0, G3-18)", types=_NUM, ge=0.0),
+    _k("engine.elastic_direct.friction_warn_beta", 0.005,
+       "testspec.md §8.9.4(1.8): ELASTIC_FRICTION_CORRECTED 임계 beta (>= 0)", types=_NUM, ge=0.0),
+    _k("engine.elastic_direct.friction_update_tol", 0.003,
+       "testspec.md §8.9.9(1.8, K1): 순위 2 mu-hat 재보정 E 상대 변화 허용 (>= 0, 넘으면 plastic 2회차)", types=_NUM, ge=0.0),
     _k("budget.default_max_evaluations", 120, f"api.md §4.6. {_PLACEHOLDER}"),
     _k("budget.max_evaluations_limit", 300, f"api.md §4.6 BUDGET_EXCEEDS_LIMIT. {_PLACEHOLDER}"),
     _k("budget.default_max_wall_time_s", 172800, f"api.md §4.6. {_PLACEHOLDER}", types=_NUM),
@@ -331,6 +441,8 @@ KEY_SPECS: Final[tuple[KeySpec, ...]] = (
     _k("testspec.bending.rate_from_time_channel", True, "testspec.md §10.6"),
     _k("testspec.bending.dimension_source", "specimen", "api.md §4.5.1(1.4): 치수 출처 (1.3 동작)",
        choices=("specimen", "run_effective")),
+    _k("testspec.bending.elastic_window", "prop_limit", "testspec.md §8.9.6(1.8): 굽힘 직접 산정 기본 창 규칙 (user 는 요청 전용)",
+       choices=_ELASTIC_WINDOWS),
     # ---- testspec.compression (testspec.md §13, api.md §4.5.1; 1.4) ----
     _k("testspec.compression.prefer_strain", False, "testspec.md §13: 변형률 채널 우선"),
     _k("testspec.compression.min_aspect_ratio", 0.2, "testspec.md §13 h0/D0 하한", types=_NUM),
@@ -353,6 +465,14 @@ KEY_SPECS: Final[tuple[KeySpec, ...]] = (
        choices=("specimen", "run_effective")),
     _k("testspec.compression.valid_range_volume_percentile", 90, "testspec.md §13 유효범위 부피 백분위", types=_NUM),
     _k("testspec.compression.compliance_bounds_m_per_n", [1e-9, 1e-5], "testspec.md §13 C 식별 범위 [lo, hi] (m/N)"),
+    _k("testspec.compression.elastic_window", "max_slope_band",
+       "testspec.md §8.9.6(1.8): 압축 직접 산정 기본 창 규칙 (user 는 요청 전용)", choices=_ELASTIC_WINDOWS),
+    _k("testspec.compression.friction_default", "fixed",
+       "testspec.md §13.5(1.8): 압축 friction 생략의 뜻 (fixed = mu 입력 고정·권장값·FRICTION_VALUE_REQUIRED, "
+       "identify = 1.4-1.7 동작, 1.7 재현 키 10번)", choices=("fixed", "identify")),
+    _k("testspec.compression.mu_recommended", {"polymer": 0.05, "metal": 0.3, "elastomer": 0.4},
+       "testspec.md §13.5(1.8): 요청에 mu 가 없을 때 재료 종류별 권장값 (키 polymer|metal|elastomer, 값 유한 >= 0)",
+       types=(dict,), check=_check_mu_recommended),
     # ---- material (plugins.md §4.3, api.md §4.3) ----
     _k("material.default_density_kg_m3", 1000.0, "api.md §4.3 DENSITY_DEFAULTED (기본 1000)", types=_NUM),
     _k("material.default_E_range_pa", [1e6, 1e12], "plugins.md §4.3: [lower, upper], log"),
@@ -460,6 +580,10 @@ def _validate(key: str, value: Any) -> Any:
                 re.compile(item)
             except re.error as e:
                 raise ConfigError(f"config key {key!r}: item {i} is not a valid regex ({item!r}): {e}") from e
+    if spec.check is not None:
+        problem = spec.check(value)
+        if problem:
+            raise ConfigError(f"config key {key!r}: {problem}")
     return value
 
 
@@ -483,16 +607,40 @@ def _flatten_into(flat: dict[str, Any], node: Any, prefix: str, origin: str, unk
 
 def _coerce(key: str, value: Any) -> Any:
     """YAML 1.1(PyYAML)은 `off`·`no`·`false`를 bool False로 읽는다. 허용값에 `off`가 있는 문자열 키((1.7) `matnexus.source_fetch`,
-    deploy.md §3.5 「`matnexus.source_fetch: off`」)는 False를 `off`로 되돌린다(파일·환경변수 모두). 그 밖의 키는 그대로."""
+    deploy.md §3.5 「`matnexus.source_fetch: off`」)는 False를 `off`로 되돌린다(파일·환경변수 모두). (1.8) 같은 이유로 허용값에
+    `on`이 있는 키(`engine.elastic_direct.joint`)는 True(`on`·`yes`·`true`)를 `on`으로 되돌린다. 그 밖의 키는 그대로."""
     spec = SPECS_BY_KEY[key]
     if value is False and spec.choices is not None and "off" in spec.choices:
         return "off"
+    if value is True and spec.choices is not None and "on" in spec.choices:
+        return "on"
     return value
+
+
+def _normalize_labels(key: str, value: Mapping[Any, Any], origin: str) -> dict[str, Any]:
+    """(1.8) 라벨 키 사전(`KeySpec.label_keys`)을 정규화한다. 한 출처(파일·환경변수·덮어쓰기 하나) 안에서 정규화 뒤 같은
+    라벨이 둘 이상이면 설정 로드 오류(module-boundaries.md B-43 — 예 `Metal`·` metal`)."""
+    out: dict[str, Any] = {}
+    seen: dict[str, Any] = {}
+    for label, cls in value.items():
+        if not isinstance(label, str):
+            raise ConfigError(f"{origin}: config key {key!r}: label must be a string, got {label!r}")
+        norm = normalize_material_label(label)
+        if norm in out:
+            raise ConfigError(f"{origin}: config key {key!r}: labels {seen[norm]!r} and {label!r} are the same after "
+                              "normalization (case and surrounding spaces are ignored)")
+        out[norm] = copy.deepcopy(cls)
+        seen[norm] = label
+    return out
 
 
 def _assign(flat: dict[str, Any], key: str, value: Any, origin: str) -> None:
     value = _coerce(key, value)
-    if key in _DICT_KEYS and isinstance(value, Mapping):
+    if SPECS_BY_KEY[key].label_keys and isinstance(value, Mapping):
+        merged = dict(flat[key])
+        merged.update(_normalize_labels(key, value, origin))  # 기본 표 위에 라벨 단위로 얹는다(같은 라벨이면 이 값 우선)
+        flat[key] = merged
+    elif key in _DICT_KEYS and isinstance(value, Mapping):
         merged = dict(flat[key])
         merged.update(value)  # 사전 값 키는 기본값 위에 얹어 병합
         flat[key] = merged

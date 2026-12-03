@@ -80,7 +80,7 @@ def test_warning_codes_match_result_4_10():
 def test_warning_codes_1_7_table():
     """result.md §4.10 「(1.7) 추가 경고 코드」 표 = WARNING_CODES_1_7 (8종, SOURCE_FETCH_FALLBACK 포함)."""
     text = (CONTRACTS / "result.md").read_text(encoding="utf-8")
-    sec = _section(text, "(1.7) 추가 경고 코드:", "### 4.11")
+    sec = _section(text, "(1.7) 추가 경고 코드:", "(1.8) 추가 경고 코드")  # (1.8) 표가 뒤에 붙었다 — 1.7 표만
     assert _table_codes(sec, 0) == set(E.WARNING_CODES_1_7)
     assert len(E.WARNING_CODES_1_7) == 8 and E.SOURCE_FETCH_FALLBACK in E.WARNING_CODES_1_7
     assert E.WARNING_CODES_1_7 <= E.WARNING_CODES
@@ -96,6 +96,39 @@ def test_codes_1_7():
     # SOURCE_FETCH_FALLBACK 의 reason 값 = 원본 내용 코드 4종 + 전송 실패 UPSTREAM_UNAVAILABLE (result.md §4.10)
     assert (E.SOURCE_CONTENT_CODES | {E.UPSTREAM_UNAVAILABLE}) <= E.ALL_ERROR_CODES
     assert not (E.WARNING_CODES & E.ALL_ERROR_CODES)
+
+
+def test_warning_codes_1_8():
+    """result.md §4.10 「(1.8) 추가 경고 코드 5종」 표 = ELASTIC_WARNING_CODES, (1.4) 표의 (1.8) 행 FRICTION_RECOMMENDED_USED,
+    1.8 새 경고 6종 = WARNING_CODES_1_8(deploy.md §3.6·module-boundaries.md §11)."""
+    text = (CONTRACTS / "result.md").read_text(encoding="utf-8")
+    sec = _section(text, "(1.8) 추가 경고 코드", "### 4.11")
+    assert _table_codes(sec, 0) == set(E.ELASTIC_WARNING_CODES)
+    assert len(E.ELASTIC_WARNING_CODES) == 5
+    t14 = _section(text, "(1.4) 추가 경고 코드:", "(1.6) 추가 경고 코드:")
+    row = next(line for line in t14.splitlines() if line.startswith("| `FRICTION_RECOMMENDED_USED`"))
+    assert "(1.8)" in row
+    assert E.WARNING_CODES_1_8 == E.ELASTIC_WARNING_CODES | {"FRICTION_RECOMMENDED_USED"} and len(E.WARNING_CODES_1_8) == 6
+    assert E.WARNING_CODES_1_8 <= E.WARNING_CODES
+    assert not (E.WARNING_CODES_1_8 & (E.WARNING_CODES_1_7 | E.ALL_ERROR_CODES))
+    # 초안의 ELASTIC_MATNEXUS_MISMATCH 는 삭제됐다(사용자 결정 F2)
+    assert not hasattr(E, "ELASTIC_MATNEXUS_MISMATCH") and "ELASTIC_MATNEXUS_MISMATCH" not in E.WARNING_CODES
+
+
+def test_codes_1_8(api_text):
+    """(1.8) 오류 코드: 잡 실행 ELASTIC_DIRECT_FAILED(api.md §7.3), 400 4종(§7.4 — μ 입력 기본 FRICTION_VALUE_REQUIRED 포함)."""
+    assert E.ELASTIC_DIRECT_FAILED in E.JOB_ERROR_CODES
+    assert E.EngineFailure(E.ELASTIC_DIRECT_FAILED, "x").code == "ELASTIC_DIRECT_FAILED"
+    assert E.VALIDATION_CODES_1_8 == {"FRICTION_VALUE_REQUIRED", "ELASTIC_METHOD_UNSUPPORTED", "ELASTIC_WINDOW_INVALID",
+                                      "ELASTIC_SOURCE_UNAVAILABLE"}
+    assert E.VALIDATION_CODES_1_8 <= E.VALIDATION_CODES
+    sec = _section(api_text, "### 7.4 400 검증 사유 코드", "## 8. 레시피 API")
+    elastic = _section(sec, "| (1.8) 탄성 직접 산정 |", "| 예산 |")  # 「(1.8) 탄성 직접 산정」 분류 행들
+    assert _table_codes(elastic, 1) == E.VALIDATION_CODES_1_8 - {E.FRICTION_VALUE_REQUIRED}
+    row = next(line for line in sec.splitlines() if line.startswith("| | `FRICTION_VALUE_REQUIRED`"))
+    assert "(1.8" in row
+    row = next(line for line in api_text.splitlines() if line.startswith("| `ELASTIC_DIRECT_FAILED`"))
+    assert "(1.8)" in row
 
 
 # ---- recipe.md §7.1 / §7.2 ----

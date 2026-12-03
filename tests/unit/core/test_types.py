@@ -51,7 +51,11 @@ FIELDS = {
     "CurveData": ["x", "y", "x_quantity", "y_quantity"],
     "Extracted": ["curves", "scalars", "field_max", "energy", "field_percentile"],
     "SolverCapabilities": ["analysis_modes", "extractors", "material_keywords", "extension_keys",
-                           "unit_system", "supports_overrides", "card_format", "model_dimensions", "material_families"],
+                           "unit_system", "supports_overrides", "card_format", "model_dimensions", "material_families",
+                           "elastic_kinematics"],
+    "ElasticKinematics": ["lateral", "end_friction", "beam_shear"],
+    "ElasticInput": ["x", "y", "dims", "x_quantity", "displacement_source", "nu", "mu", "kinematics", "friction_beta_coeff"],
+    "ElasticConversion": ["quantity", "strain", "stress", "kind", "factor", "corrections", "default_window", "in_range"],
     "RunOverrides": ["section_by_slot", "forbid_mass_scaling", "engine_params_si"],
     "MaterialCapabilities": ["solvers", "solver_keyword", "stages", "produces_table", "rate_dependent", "family",
                              "plastic_phase1_fixed"],
@@ -78,7 +82,8 @@ FIELDS = {
                      "compliance"],
     "ResolvedMaterials": ["mode", "slots"],
     "CalibrationSpec": ["job_id", "schema_version", "tests", "materials", "optimizer", "elastic_optimizer",
-                        "solver", "friction", "budget", "seed", "request_hash", "plasticity_mode", "explicit_check"],
+                        "solver", "friction", "budget", "seed", "request_hash", "plasticity_mode", "explicit_check",
+                        "elastic"],
 }
 
 PROTOCOL_MEMBERS = {
@@ -130,6 +135,32 @@ def test_core_17_defaults_keep_16_semantics():
     # diagnostics() 는 선택 메서드: Optimizer Protocol 멤버가 아니다(1.6 플러그인이 isinstance 를 통과해야 한다)
     from matobserver.core.registry import required_members
     assert "diagnostics" not in set(required_members(T.Optimizer)[1])
+
+
+def test_core_18_defaults_keep_17_semantics():
+    """(1.8) plugins.md §4.2·§4.5.1, module-boundaries.md §4.1: 새 필드의 기본값이 1.7 동작 — 선언 없는 솔버는 direct 불가(None),
+    해석된 요청 elastic 없음 = 설정 기본. 직접 산정 메서드는 선택이라 TestSpec Protocol 멤버가 아니다."""
+    caps = T.SolverCapabilities(frozenset({"implicit"}), frozenset(), frozenset({"MAT_024"}), frozenset(), "mm-N-s-tonne", False)
+    assert caps.elastic_kinematics is None
+    k = T.ElasticKinematics("poisson", True, True)
+    caps2 = dataclasses.replace(caps, elastic_kinematics=k)
+    assert caps2.elastic_kinematics == T.ElasticKinematics(lateral="poisson", end_friction=True, beam_shear=True)
+    assert T.ElasticKinematics("incompressible", False, False) != k
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        k.lateral = "incompressible"  # type: ignore[misc]
+    x = np.array([1e-5, 2e-5]); y = np.array([10.0, 20.0])
+    ei = T.ElasticInput(x, y, {"height": 0.01}, "displacement", "crosshead", 0.35, None, k)
+    assert ei.friction_beta_coeff == 0.7 and ei.mu is None  # 기본 = engine.elastic_direct.friction_beta_coeff 기본값
+    conv = T.ElasticConversion("youngs_modulus", x, y, "flexural_engineering", 1.0, {"shear_factor": None}, "prop_limit")
+    assert conv.in_range is True
+    assert ei != T.ElasticInput(x, y, {"height": 0.01}, "displacement", "crosshead", 0.35, None, k)  # 배열 → eq=False(동일성)
+    spec_fields = {f.name: f for f in dataclasses.fields(T.CalibrationSpec)}
+    assert spec_fields["elastic"].default is None
+    from matobserver.core.registry import required_members
+    names = set(required_members(T.TestSpec)[0]) | set(required_members(T.TestSpec)[1])
+    assert not ({"modulus_kind", "elastic_support", "elastic_conversion"} & names)
+    sig = typing.get_type_hints(T.EngineServices.add_artifact, localns={"Path": Path})
+    assert "modulus_kind" in sig  # (1.8) mb §4.1 add_artifact(..., modulus_kind=None)
 
 
 def test_defaults_match_contract():

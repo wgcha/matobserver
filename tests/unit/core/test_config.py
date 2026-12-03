@@ -33,7 +33,8 @@ EXPECTED_KEYS = {
     "files": ["max_bytes"],
     "artifacts": ["retention_days"],
     "matnexus": ["base_url", "token", "timeout_s", "curve_max_points", "probe_path", "source_fetch", "source_max_bytes",
-                 "source_max_points", "source_timeout_s", "source_match_rel_tol"],
+                 "source_max_points", "source_timeout_s", "source_match_rel_tol",
+                 "elastic_reference_fetch", "material_class_aliases"],
     "worker": ["cancel_poll_s", "heartbeat_s"],
     "runtime": ["pid_dir"],
     "logging": ["dir", "max_bytes", "backups"],
@@ -58,7 +59,13 @@ EXPECTED_KEYS = {
                "multi_test.zero_uncalibrated_compression_elastic",
                "selection_objective", "stages.joint.min_iterations", "stages.plastic.two_phase.enabled",
                "stages.plastic.two_phase.min_plastic_slots", "stages.plastic.two_phase.first_fraction",
-               "abort_consecutive_failures"],
+               "abort_consecutive_failures",
+               "elastic_method", "elastic_direct.joint", "elastic_direct.joint_e_bound_rel", "elastic_direct.on_failure",
+               "elastic_direct.min_points", "elastic_direct.se_rel_warn", "elastic_direct.halves_tol",
+               "elastic_direct.band_stress_floor", "elastic_direct.prop_limit_dev", "elastic_direct.prop_limit_window",
+               "elastic_direct.prop_limit_iterations", "elastic_direct.iso_strain_window", "elastic_direct.stress_band",
+               "elastic_direct.friction_beta_coeff", "elastic_direct.friction_warn_beta",
+               "elastic_direct.friction_update_tol"],
     "budget": ["default_max_evaluations", "max_evaluations_limit", "default_max_wall_time_s"],
     "alignment": ["unload_tol_rel", "dedup_tol_rel", "min_raw_points", "min_loading_fraction",
                   "contact_force_ratio", "toe_correction", "toe_fit_lo", "toe_fit_hi", "toe_fit_min_points",
@@ -75,12 +82,13 @@ EXPECTED_KEYS = {
                         "corr_threshold", "min_sensitivity", "max_condition", "friction_corr_threshold",
                         "friction_vif_r2_threshold"],
     "testspec.bending": ["prefer_deflection", "min_span_ratio", "beam_theory_span_ratio", "overtravel_ratio",
-                         "min_eps_p0", "rate_from_time_channel", "dimension_source"],
+                         "min_eps_p0", "rate_from_time_channel", "dimension_source", "elastic_window"],
     "testspec.compression": ["prefer_strain", "min_aspect_ratio", "buckling_aspect_ratio", "frustum_max_half_angle_deg",
                              "area_check_rel_tol", "overtravel_ratio", "max_nominal_strain", "toe_method", "mu_bounds",
                              "mu_initial", "mu_check_values", "mu_sensitivity_tol_floor", "mu_sensitivity_noise_factor",
                              "barrel_weight", "min_eps_p0", "flow_hint_points", "rate_from_time_channel",
-                             "dimension_source", "valid_range_volume_percentile", "compliance_bounds_m_per_n"],
+                             "dimension_source", "valid_range_volume_percentile", "compliance_bounds_m_per_n",
+                             "elastic_window", "friction_default", "mu_recommended"],
     "material": ["default_density_kg_m3", "default_E_range_pa", "default_sigma_y_range_pa", "mat024.max_strain",
                  "mat024_coeff.default_law", "mat024_table.nodes", "mat024_table.first_node_strain", "mat024_table.smoothing_weight",
                  "mode_b.max_plastic_slots"],
@@ -211,6 +219,8 @@ def _doc_keys() -> set[str]:
         key_cell = re.sub(r"\\\|", "/", line.strip().strip("|")).split("|")[1]
         # `key`(`값`)·`key`(기본 … `값` …, (1.7) …) 의 괄호 안 토큰은 키가 아니다. 1.7 행은 괄호 안에 백틱 값·중첩 괄호가 있어
         # 균형 괄호를 안쪽부터 모두 지운다(키는 괄호 밖에만 있다 — `(1.7) \`key\``처럼 괄호 표식이 키 앞에 와도 키는 남는다).
+        # (1.8) 반열린 구간 표기(`(0, 0.5]`·`[0, 1)`)는 괄호 짝이 맞지 않아 아래 제거가 뒤 키를 삼키므로 먼저 지운다
+        key_cell = re.sub(r"[\[(]\s*-?[\d.eE+-]+\s*,\s*-?[\d.eE+-]+\s*[\])]", "0", key_cell)
         prev = None
         while prev != key_cell:
             prev, key_cell = key_cell, re.sub(r"\([^()]*\)", "", key_cell)

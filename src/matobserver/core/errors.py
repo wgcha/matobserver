@@ -59,12 +59,16 @@ ALL_INITIAL_RUNS_FAILED: Final = "ALL_INITIAL_RUNS_FAILED"
 BUDGET_EXHAUSTED_NO_VALID: Final = "BUDGET_EXHAUSTED_NO_VALID"
 WALL_TIME_EXCEEDED_NO_VALID: Final = "WALL_TIME_EXCEEDED_NO_VALID"
 CONSECUTIVE_RUNS_FAILED: Final = "CONSECUTIVE_RUNS_FAILED"  # (1.7) 곡선 없는 평가 연속 engine.abort_consecutive_failures 회
+# (1.8) 탄성 직접 산정이 잡 단위로 실패(결합 대상 시험 없음·E 범위 밖, testspec.md §8.9.8)하고
+# engine.elastic_direct.on_failure = error. 기본 femu 면 실패하지 않고 경고 ELASTIC_DIRECT_FALLBACK
+ELASTIC_DIRECT_FAILED: Final = "ELASTIC_DIRECT_FAILED"
 WORKER_LOST: Final = "WORKER_LOST"
 # INTERNAL_ERROR 는 위에 정의
 
 JOB_ERROR_CODES: Final[frozenset[str]] = frozenset({
     MESH_FAILED, SOLVER_UNAVAILABLE, LICENSE_TIMEOUT, ALL_INITIAL_RUNS_FAILED,
-    BUDGET_EXHAUSTED_NO_VALID, WALL_TIME_EXCEEDED_NO_VALID, CONSECUTIVE_RUNS_FAILED, WORKER_LOST, INTERNAL_ERROR,
+    BUDGET_EXHAUSTED_NO_VALID, WALL_TIME_EXCEEDED_NO_VALID, CONSECUTIVE_RUNS_FAILED, ELASTIC_DIRECT_FAILED,
+    WORKER_LOST, INTERNAL_ERROR,
 })
 
 # --------------------------------------------------------------------------------------
@@ -153,6 +157,20 @@ MATERIAL_FAMILY_UNSUPPORTED: Final = "MATERIAL_FAMILY_UNSUPPORTED"
 FRICTION_SHARE_INVALID: Final = "FRICTION_SHARE_INVALID"
 MODE_B_PLASTIC_SLOTS_EXCEEDED: Final = "MODE_B_PLASTIC_SLOTS_EXCEEDED"
 COMPLIANCE_IDENTIFY_UNSUPPORTED: Final = "COMPLIANCE_IDENTIFY_UNSUPPORTED"
+# (1.8) 압축 μ 입력 기본(api.md §4.6 「압축 μ 해석」 4번, A-16). details[].test_key, context {reason}:
+# reason ∈ no_material_class | class_conflict | unmapped_family(context 에 family 추가) | inline_runs
+FRICTION_VALUE_REQUIRED: Final = "FRICTION_VALUE_REQUIRED"
+# (1.8) 탄성 직접 산정(api.md §7.4 「(1.8) 탄성 직접 산정」 분류)
+# context {reason, test_key}: reason ∈ mode_b | geometry | channel | test_type | dynamic | kinematics_undeclared
+ELASTIC_METHOD_UNSUPPORTED: Final = "ELASTIC_METHOD_UNSUPPORTED"
+# context {reason}: reason ∈ missing_user_window | unexpected_user_window | axis | range
+ELASTIC_WINDOW_INVALID: Final = "ELASTIC_WINDOW_INVALID"
+# context {reason, result_id, method, points, strain_source}(해당 없는 키는 null). ①–⑦ run 마다(details[].run_id), ⑧ 잡 단위
+ELASTIC_SOURCE_UNAVAILABLE: Final = "ELASTIC_SOURCE_UNAVAILABLE"
+#: (1.8) api.md §7.4 신규 400 사유 코드 4종
+VALIDATION_CODES_1_8: Final[frozenset[str]] = frozenset({
+    FRICTION_VALUE_REQUIRED, ELASTIC_METHOD_UNSUPPORTED, ELASTIC_WINDOW_INVALID, ELASTIC_SOURCE_UNAVAILABLE,
+})
 
 VALIDATION_CODES: Final[frozenset[str]] = frozenset({
     SCHEMA_INVALID, SCHEMA_VERSION_UNSUPPORTED,
@@ -176,7 +194,7 @@ VALIDATION_CODES: Final[frozenset[str]] = frozenset({
     SCALAR_INPUT_INVALID, SCALAR_RESPONSE_UNSUPPORTED, EXTENSOMETER_INVALID, GEOMETRY_KIND_AMBIGUOUS,
     GEOMETRY_SYMMETRY_INCOMPATIBLE, SOLVER_MODEL_UNSUPPORTED, MATERIAL_FAMILY_UNSUPPORTED,
     FRICTION_SHARE_INVALID, MODE_B_PLASTIC_SLOTS_EXCEEDED, COMPLIANCE_IDENTIFY_UNSUPPORTED,
-})
+}) | VALIDATION_CODES_1_8
 
 # --------------------------------------------------------------------------------------
 # result.md §4.10 경고 코드(Warning.code). 새 코드는 MINOR에서 추가.
@@ -239,6 +257,25 @@ WARNING_CODES_1_7: Final[frozenset[str]] = frozenset({
     SOURCE_FETCH_FALLBACK, OUTPUT_INTERVAL_CAPPED, BUDGET_BELOW_RECOMMENDED, OPTIMIZER_STOP_DEGRADED,
 })
 
+# (1.8) — context 키는 result.md §4.10 표의 그 코드 행
+# μ 입력 기본((1.4) 표의 (1.8) 행): test_key, context {mu, material_class, class_source, family}. 탄성 방식과 무관
+FRICTION_RECOMMENDED_USED: Final = "FRICTION_RECOMMENDED_USED"
+# 탄성 직접 산정((1.8) 표 5종 — direct 모드에서만, femu 결과에는 없음)
+ELASTIC_DIRECT_IMPRECISE: Final = "ELASTIC_DIRECT_IMPRECISE"  # test_key·run_id, context {se_rel, points, window_rule}
+ELASTIC_WINDOW_NONLINEAR: Final = "ELASTIC_WINDOW_NONLINEAR"  # test_key·run_id, context {halves_ratio, se_rel, window_rule}
+ELASTIC_DIRECT_FALLBACK: Final = "ELASTIC_DIRECT_FALLBACK"  # context {scope, reason, ...} (scope run | test | job)
+ELASTIC_FRICTION_CORRECTED: Final = "ELASTIC_FRICTION_CORRECTED"  # test_key, context {beta, mu, mu_source, nu, aspect_ratio, in_range}
+# test_key, context {mu_identified, mu_initial, mu_in_range, path, update_status}
+ELASTIC_FRICTION_IDENTIFIED_APPROXIMATE: Final = "ELASTIC_FRICTION_IDENTIFIED_APPROXIMATE"
+
+#: (1.8) result.md §4.10 「(1.8) 추가 경고 코드 5종」 표 — 탄성 직접 산정(direct 모드에서만)
+ELASTIC_WARNING_CODES: Final[frozenset[str]] = frozenset({
+    ELASTIC_DIRECT_IMPRECISE, ELASTIC_WINDOW_NONLINEAR, ELASTIC_DIRECT_FALLBACK, ELASTIC_FRICTION_CORRECTED,
+    ELASTIC_FRICTION_IDENTIFIED_APPROXIMATE,
+})
+#: (1.8) 1.8 새 경고 6종 = 탄성 5종 + FRICTION_RECOMMENDED_USED (deploy.md §3.6 — 1.7 재현 키 9·10번이면 결과에 없음)
+WARNING_CODES_1_8: Final[frozenset[str]] = ELASTIC_WARNING_CODES | {FRICTION_RECOMMENDED_USED}
+
 WARNING_CODES: Final[frozenset[str]] = frozenset({
     COMPLIANCE_MISSING, COMPLIANCE_INSTRUMENT_MISMATCH, COMPLIANCE_NONMONOTONIC, DENSITY_DEFAULTED,
     PARAM_AT_BOUND, IDENTIFIABILITY_LOW_DATA, HIGH_CORRELATION, INSENSITIVE_PARAM, ILL_CONDITIONED,
@@ -251,7 +288,7 @@ WARNING_CODES: Final[frozenset[str]] = frozenset({
     BARREL_RESPONSE_DISABLED, COMPRESSION_BUCKLING_RISK, COMPRESSION_ELASTIC_WEIGHT_ZEROED, COMPRESSION_E_UNRELIABLE, COMPRESSION_STRAIN_LIMITED,
     DIMENSION_AREA_MISMATCH, FRICTION_CHECK_FIXED, FRICTION_CHECK_SKIPPED, FRICTION_HARDENING_CORRELATION, REFERENCE_RATE_SPREAD, RUN_CURVE_NOT_MEASURED, TEST_CONDITION_MISMATCH,
     ALIGN_TOE_WINDOW_CAPPED,
-}) | WARNING_CODES_1_7
+}) | WARNING_CODES_1_7 | WARNING_CODES_1_8
 
 # --------------------------------------------------------------------------------------
 # recipe.md §7.1 정적 검사 사유 코드 (400 VALIDATION_FAILED details[].code, CLI 종료 코드 2)
