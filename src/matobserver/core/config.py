@@ -18,6 +18,8 @@
 `label_keys`(`matnexus.material_class_aliases` — 사전 키 = 재료군 라벨, `normalize_material_label`로 정규화한 뒤 기본 표와
 라벨 단위 병합·한 출처 안 정규화 중복은 오류). 선택값에 `on`·`off`가 있는 키는 YAML 1.1 bool(`on`/`off`)을 문자열로 되돌린다.
 새 `engine.*`·`testspec.*` 키는 `config_hash` 접두 규칙으로 들어가고 `matnexus.*` 두 키는 밖이다. 엔진·검증은 아직 읽지 않는다.
+B-43 공통(12-03 정정): `config_hash` 하위집합 키(`CONFIG_HASH_PREFIXES`·`CONFIG_HASH_KEYS`)의 수는 유한값만(1.7 키 포함),
+설정 파일·환경변수 값의 YAML 매핑 키 중복은 로드 오류(`safe_load_yaml(..., unique_keys=True)`), 별칭 빈 라벨도 로드 오류.
 """
 
 from __future__ import annotations
@@ -59,9 +61,35 @@ _YamlLoader.add_implicit_resolver(
 )
 
 
-def safe_load_yaml(text: str) -> Any:
-    """설정·레지스트리 공통 YAML 로더 (safe_load + 과학 표기 실수 인식)."""
-    return yaml.load(text, Loader=_YamlLoader)  # noqa: S506 - SafeLoader 하위 클래스
+class _UniqueKeyLoader(_YamlLoader):
+    """(1.8) 같은 매핑 안의 키 중복을 거절한다. PyYAML 기본은 뒤 값만 남겨 `Foam: polymer`·`Foam: metal`이 조용히 하나가 되므로
+    설정 파일·환경변수 값에서는 오류로 만든다(module-boundaries.md B-43 — `matnexus.material_class_aliases` 파일 안 중복 라벨).
+    병합 키(`<<`)는 검사하지 않는다(YAML 병합 규칙 그대로)."""
+
+    def construct_mapping(self, node: yaml.Node, deep: bool = False) -> dict[Any, Any]:
+        if isinstance(node, yaml.MappingNode):
+            seen: set[Any] = set()
+            for key_node, _ in node.value:
+                if key_node.tag == "tag:yaml.org,2002:merge":
+                    continue
+                key = self.construct_object(key_node, deep=deep)
+                try:
+                    dup = key in seen
+                except TypeError:  # 해시 불가 키는 기본 생성자가 오류를 낸다
+                    continue
+                if dup:
+                    raise yaml.constructor.ConstructorError(
+                        "while constructing a mapping", node.start_mark, f"found duplicate key {key!r}",
+                        key_node.start_mark)
+                seen.add(key)
+        return super().construct_mapping(node, deep=deep)
+
+
+def safe_load_yaml(text: str, *, unique_keys: bool = False) -> Any:
+    """설정·레지스트리 공통 YAML 로더 (safe_load + 과학 표기 실수 인식). (1.8) `unique_keys=True`면 매핑 키 중복을 오류로
+    (`yaml.YAMLError`) — 설정 파일·환경변수 값(`load_config`)에 쓴다. 레지스트리·레시피·토큰 도구는 기본값(1.7 동작)."""
+    loader = _UniqueKeyLoader if unique_keys else _YamlLoader
+    return yaml.load(text, Loader=loader)  # noqa: S506 - SafeLoader 하위 클래스
 
 
 _NUM: Final = (int, float)
@@ -174,6 +202,28 @@ MATERIAL_CLASS_ALIASES_DEFAULT: Final[dict[str, str]] = {
     **{lbl: "polymer" for lbl in ("polymer", "polymers", "plastic", "plastics", "고분자", "플라스틱")},
     **{lbl: "elastomer" for lbl in ("rubber", "elastomer", "고무", "엘라스토머")},
 }
+
+#: (1.8) `config_hash` 하위집합(engine/finalize.py `CONFIG_HASH_PREFIXES`·`CONFIG_HASH_KEYS`의 사본 — B-43 시험이 대조).
+#: 이 키들의 수는 유한값만 받는다(inf·nan 은 해시 JSON 에 쓸 수 없어 finalize 에서 실패하던 것을 로드 오류로 앞당김, 1.7 키 포함)
+CONFIG_HASH_PREFIXES: Final[tuple[str, ...]] = ("alignment.", "objective.", "engine.", "identifiability.", "material.",
+                                                "result.", "cases.", "testspec.", "solver.implicit.", "solver.explicit.")
+CONFIG_HASH_KEYS: Final[tuple[str, ...]] = ("solver.d3plot_frames",)
+
+
+def in_config_hash(key: str) -> bool:
+    return key.startswith(CONFIG_HASH_PREFIXES) or key in CONFIG_HASH_KEYS
+
+
+def _has_nonfinite(value: Any) -> bool:
+    """값(목록·사전 안 포함)에 inf·nan 실수가 있는가."""
+    if isinstance(value, float):
+        return not math.isfinite(value)
+    if isinstance(value, (list, tuple)):
+        return any(_has_nonfinite(v) for v in value)
+    if isinstance(value, Mapping):
+        return any(_has_nonfinite(v) for v in value.values())
+    return False
+
 
 #: (1.8) 설정 기본 창 규칙(testspec.md §8.9.6). `user`는 요청 전용이라 설정 값이 될 수 없다(B-43)
 _ELASTIC_WINDOWS: Final[tuple[str, ...]] = ("max_slope_band", "prop_limit", "iso_chord", "stress_band")
@@ -562,6 +612,8 @@ def _validate(key: str, value: Any) -> Any:
             raise ConfigError(f"config key {key!r}: expected {_type_name(types)}, got {type(value).__name__} ({value!r})")
     if spec.choices is not None and value not in spec.choices:
         raise ConfigError(f"config key {key!r}: must be one of {list(spec.choices)}, got {value!r}")
+    if in_config_hash(key) and _has_nonfinite(value):
+        raise ConfigError(f"config key {key!r}: numbers must be finite (no inf/nan — key is part of config_hash), got {value!r}")
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         # `not (value op bound)` 꼴이라 NaN 은 어느 경계에서든 거절된다.
         if spec.gt is not None and not value > spec.gt:
@@ -626,6 +678,8 @@ def _normalize_labels(key: str, value: Mapping[Any, Any], origin: str) -> dict[s
         if not isinstance(label, str):
             raise ConfigError(f"{origin}: config key {key!r}: label must be a string, got {label!r}")
         norm = normalize_material_label(label)
+        if not norm:
+            raise ConfigError(f"{origin}: config key {key!r}: label {label!r} is empty after normalization")
         if norm in out:
             raise ConfigError(f"{origin}: config key {key!r}: labels {seen[norm]!r} and {label!r} are the same after "
                               "normalization (case and surrounding spaces are ignored)")
@@ -658,7 +712,7 @@ def _env_overrides(env: Mapping[str, str]) -> list[tuple[str, Any, str]]:
         if not rest:
             raise ConfigError(f"environment variable {name!r}: missing key path")
         try:
-            parsed = safe_load_yaml(env[name])
+            parsed = safe_load_yaml(env[name], unique_keys=True)
         except yaml.YAMLError as e:
             raise ConfigError(f"environment variable {name!r}: cannot parse value {env[name]!r}: {e}") from e
         origin = f"env {name}"
@@ -845,7 +899,7 @@ def load_config(path: str | os.PathLike[str] | None = None, env: Mapping[str, st
 
     if source is not None:
         try:
-            data = safe_load_yaml(source.read_text(encoding="utf-8"))
+            data = safe_load_yaml(source.read_text(encoding="utf-8"), unique_keys=True)
         except yaml.YAMLError as e:
             raise ConfigError(f"{source}: invalid YAML: {e}") from e
         if data is not None:

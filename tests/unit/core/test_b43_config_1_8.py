@@ -243,6 +243,7 @@ OUT_OF_RANGE: list[tuple[str, str]] = [
     ("engine.elastic_direct.iso_strain_window", "[-0.0005, 0.0025]"),
     ("engine.elastic_direct.iso_strain_window", "[0.0005]"),
     ("engine.elastic_direct.iso_strain_window", "[0.0005, .nan]"),
+    ("engine.elastic_direct.iso_strain_window", "[0.0005, .inf]"),  # config_hash 키는 유한값만(B-43 공통)
     ("engine.elastic_direct.prop_limit_iterations", "0"),
     ("engine.elastic_direct.prop_limit_iterations", "-1"),
     ("engine.elastic_direct.prop_limit_iterations", "1.5"),
@@ -273,6 +274,8 @@ OUT_OF_RANGE: list[tuple[str, str]] = [
     ("matnexus.material_class_aliases", "{Metal: polymer, ' metal': metal}"),  # 정규화 뒤 같은 라벨
     ("matnexus.material_class_aliases", "{PC: polymer, pc: polymer}"),  # 같은 종류여도 중복은 오류
     ("matnexus.material_class_aliases", "{1: metal}"),
+    ("matnexus.material_class_aliases", "{'': metal}"),  # 빈 라벨
+    ("matnexus.material_class_aliases", "{'   ': metal}"),  # 정규화 뒤 빈 라벨
     ("matnexus.material_class_aliases", "[metal]"),
     ("matnexus.elastic_reference_fetch", "'yes please'"),
     ("matnexus.elastic_reference_fetch", "1"),
@@ -382,6 +385,67 @@ def test_normalize_material_label():
     assert normalize_material_label("PLASTICS") == "plastics"
     assert normalize_material_label(" 플라스틱\t") == "플라스틱"
     assert normalize_material_label("Rubber") == "rubber"
+
+
+def test_material_class_aliases_duplicate_label_in_one_yaml_file(tmp_path: Path):
+    """B-43 공통: 한 YAML 파일 안 같은 라벨 두 번(PyYAML 기본은 뒤 값만 남김)은 로드 오류 — 설정 파일 전체·환경변수 값에 적용."""
+    p = tmp_path / "c.yaml"
+    p.write_text("matnexus:\n  material_class_aliases:\n    Foam: polymer\n    Foam: metal\n", encoding="utf-8")
+    with pytest.raises(ConfigError, match="duplicate key 'Foam'"):
+        load_config(p, env={})
+    with pytest.raises(ConfigError, match="MATERIAL_CLASS_ALIASES"):
+        load_config(env={"MATOBSERVER__MATNEXUS__MATERIAL_CLASS_ALIASES": "{Foam: polymer, Foam: metal}"})
+    # 설정 파일의 다른 키·섹션도 같다(섹션이 두 번이면 앞 섹션 값이 조용히 사라지던 것)
+    p.write_text("api:\n  port: 9001\nsolver:\n  lsdyna:\n    ncpu: 2\napi:\n  host: 0.0.0.0\n", encoding="utf-8")
+    with pytest.raises(ConfigError, match="duplicate key 'api'"):
+        load_config(p, env={})
+    # 중복이 없으면 그대로, YAML 병합 키(<<)도 그대로. 레지스트리·레시피용 기본 로더는 1.7 동작(뒤 값)
+    p.write_text("base: &b {port: 9001}\napi:\n  <<: *b\n  host: 0.0.0.0\n", encoding="utf-8")
+    assert safe_load_yaml(p.read_text(encoding="utf-8"), unique_keys=True)["api"] == {"port": 9001, "host": "0.0.0.0"}
+    assert safe_load_yaml("a: 1\na: 2\n") == {"a": 2}
+
+
+def test_material_class_aliases_empty_label_is_load_error(tmp_path: Path):
+    """B-43 공통: 정규화 뒤 빈 라벨("" — 공백만 있는 라벨 포함)은 로드 오류(빈 재료군은 api.md §4.5.1 「null」)."""
+    for raw in ('"": metal', '"  ": polymer', '"\t": elastomer'):
+        p = tmp_path / "c.yaml"
+        p.write_text(f"matnexus:\n  material_class_aliases:\n    {raw}\n", encoding="utf-8")
+        with pytest.raises(ConfigError, match="empty after normalization"):
+            load_config(p, env={})
+    with pytest.raises(ConfigError, match="empty after normalization"):
+        Config().with_overrides({"matnexus.material_class_aliases": {" ": "metal"}})
+
+
+@pytest.mark.parametrize("key,raw", [
+    ("alignment.noise_ratio_max", ".inf"),  # 1.7 키 — 하한(>= 1)만 있어 범위 검사를 통과하던 값
+    ("engine.elastic_direct.se_rel_warn", ".inf"),  # 1.8 키
+    ("objective.shortfall_penalty", ".nan"),  # 범위 없는 1.0 키
+    ("testspec.compression.mu_bounds", "[0.0, .inf]"),  # 목록 안의 수
+    ("objective.region_weights", "{plastic: .nan}"),  # 사전 안의 수
+])
+def test_config_hash_numbers_must_be_finite(tmp_path: Path, key: str, raw: str):
+    """B-43 공통(12-03 정정): `config_hash`에 들어가는 수치 키는 유한값만 — inf·nan 은 1.7 키 포함 로드 오류
+    (전에는 로드를 통과하고 finalize 의 해시 JSON 에서 ValueError)."""
+    p = tmp_path / "c.yaml"
+    p.write_text(_nested_yaml(key, raw), encoding="utf-8")
+    leaf = key.rsplit(".", 1)[1]
+    with pytest.raises(ConfigError, match=leaf):
+        load_config(p, env={})
+    with pytest.raises(ConfigError, match=leaf):
+        load_config(env={_env_name(key): raw})
+    with pytest.raises(ConfigError, match="finite"):
+        Config().with_overrides({key: safe_load_yaml(raw)})
+
+
+def test_non_hashed_numbers_keep_1_7_behaviour():
+    """`config_hash` 밖 수치 키는 그대로(유한성 검사 없음 — 1.7 동작). 하위집합 사본 = engine/finalize.py 상수."""
+    from matobserver.core import config as C
+    from matobserver.engine import finalize as F
+
+    assert Config().with_overrides({"solver.license_retry.max_wait_s": math.inf}).get("solver.license_retry.max_wait_s") == math.inf
+    assert (C.CONFIG_HASH_PREFIXES, C.CONFIG_HASH_KEYS) == (F.CONFIG_HASH_PREFIXES, F.CONFIG_HASH_KEYS)
+    cfg = load_config(EXAMPLE, env={})
+    assert _hash(cfg).startswith("sha256:")  # 기본값은 모두 유한 — 해시 계산 가능
 
 
 # ---------------------------------------------------------------- 1.7 재현 설정 (deploy.md §3.6)
