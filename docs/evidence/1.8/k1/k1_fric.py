@@ -9,6 +9,10 @@ elastic 단계 없음, §8.5 자동 0 끔, joint 끔). 마찰 보정 E(μ) = E_a
         카드 E만 E(μ̂)로 바꿈 — 재실행 없음) → ② |E(μ̂)/E(μ₀) − 1| > 0.003이면 E(μ̂) 고정으로 다시(처음부터, 웜스타트 없음 —
         b1.py direct_fc2 절차, 평가 수 합) → 기록 「fc2」
   fcT : 참 μ로 보정한 E 고정(참고 상한)
+  d4  : (2026-12-03 추가, 공정 비교) D4 경로 — 압축 E = E(μ₀) 시작(θ에 E, elastic 단계 건너뜀 — f1.py 변형 f1과 같음) → plastic
+        (E = E(μ₀) 고정) → joint ±2%(engine.stages.joint.e_bound_rel 0.02, E(μ₀) 중심)
+  d4w : 같은 D4 경로, joint E 범위 = testspec §8.9.11 (i) [E(μ_hi)·0.98, E(μ_lo)·1.02](μ 범위 testspec.compression.mu_bounds
+        [0, 0.5]) — params.E lower·upper로 주고 e_bound_rel 0.5(교집합이 그 범위)
 사용: PYTHONPATH=<저장소>/src MO_REPO=<저장소> MO_SCRATCH=<docs/evidence/1.8> k1_fric.py <model> <fc|fcT> <mu_true> [seeds]"""
 import sys, json, math, time, tempfile, os
 from pathlib import Path
@@ -49,7 +53,14 @@ SC.compress_uniform = cu
 CD.compress_uniform = cu
 
 # ---- f1.py와 같은 몽키패치
-STATE = {"E0": None, "E_flex": None, "bend_key": "t1"}
+STATE = {"E0": None, "E_flex": None, "bend_key": "t1", "skip_elastic": False}
+_so = RUN.stages_of
+def stages_of(space):
+    st = _so(space)
+    if STATE["skip_elastic"] and "elastic" in st and "plastic" in st:
+        st = [s for s in st if s != "elastic"]
+    return st
+RUN.stages_of = stages_of
 _agg = CTX.aggregate_hints
 def agg(tests, cfg):
     h = _agg(tests, cfg)
@@ -107,20 +118,32 @@ def one(seed):
         K, e0, nn = G.MAT["swift"]
         jt = G.j_true(truth, svc2, {"body.E": E_true, "body.K": K, "body.eps0": e0, "body.n": nn, "_test.t2.mu": c["mu_true"]})
 
-        def run(E_c):
-            STATE.update(E_flex=Et["t1"], E0=E_c)
+        def run(E_c, eparam=None, svc_=None):
+            STATE.update(E_flex=Et["t1"], E0=E_c, skip_elastic=eparam is not None)
             try:
-                res = run_calibration(with_E(spec, {"fixed_value": E_c}), svc2)
+                res = run_calibration(with_E(spec, eparam or {"fixed_value": E_c}), svc_ or svc2)
             finally:
-                STATE.update(E_flex=None, E0=None)
+                STATE.update(E_flex=None, E0=None, skip_elastic=False)
+            E_card = float(res["slots"][0]["card_blocks"]["elastic"]["youngs_modulus"])
             s = res["slots"][0]
             mu_hat = float({t["test_key"]: t for t in res["metadata"]["tests"]}["t2"]["friction"]["value"])
-            return {"E": E_c / E_true - 1, "tab": G.table_err(s, G.MAT["swift"]), "Jr": res["metadata"]["residuals"]["J"] / jt,
+            return {"E": E_card / E_true - 1, "joint": res["metadata"]["termination"]["final_stage"] == "joint", "tab": G.table_err(s, G.MAT["swift"]), "Jr": res["metadata"]["residuals"]["J"] / jt,
                     "dmu": abs(mu_hat - c["mu_true"]), "mu_hat": mu_hat, "evals": res["metadata"]["termination"]["evaluations"]}
 
         out = {"seed": seed, "Eapp": Et["t2"] / E_true - 1, "Eflex": Et["t1"] / E_true - 1}
         if variant == "fcT":
             out["fcT"] = run(Ec(c["mu_true"]))
+        elif variant in ("d4", "d4w"):
+            E0_ = Ec(MU0)
+            if variant == "d4":
+                sv = replace(svc, config=svc.config.with_overrides({"engine.stages.joint.e_bound_rel": 0.02,
+                                                                   "engine.multi_test.zero_uncalibrated_compression_elastic": False}))
+                out[variant] = run(E0_, {"initial": E0_}, sv)
+            else:
+                mlo, mhi = 0.0, 0.5
+                sv = replace(svc, config=svc.config.with_overrides({"engine.stages.joint.e_bound_rel": 0.5,
+                                                                   "engine.multi_test.zero_uncalibrated_compression_elastic": False}))
+                out[variant] = run(E0_, {"initial": E0_, "lower": Ec(mhi) * 0.98, "upper": Ec(mlo) * 1.02}, sv)
         else:
             r0 = run(Ec(MU0))
             out["fc0"] = r0
@@ -139,14 +162,14 @@ rows = [one(s) for s in SEEDS]
 mm = lambda a: [round(float(np.median(np.abs(a)) * 100), 2), round(float(np.max(np.abs(a)) * 100), 2)]
 summ = {"model": model, "variant": variant, "mu_true": MU_TRUE, "mu0": MU0, "tol": TOL,
         "Eapp": mm([r["Eapp"] for r in rows]), "Eflex": mm([r["Eflex"] for r in rows])}
-for k in (["fcT"] if variant == "fcT" else ["fc0", "fc0u", "fc2"]):
+for k in ([variant] if variant in ("fcT", "d4", "d4w") else ["fc0", "fc0u", "fc2"]):
     rr = [r[k] for r in rows]
     summ[k] = {"Ecomp": mm([x["E"] for x in rr]), "Ecomp_signed_med": round(float(np.median([x["E"] for x in rr])) * 100, 2),
                "tab": mm([x["tab"] for x in rr]),
                "Jr_max": (round(max(x["Jr"] for x in rr), 3) if rr[0]["Jr"] is not None else None),
                "dmu": [round(float(np.median([x["dmu"] for x in rr])), 4), round(max(x["dmu"] for x in rr), 4)],
-               "evals_med": float(np.median([x["evals"] for x in rr]))}
-if variant != "fcT":
+               "evals_med": float(np.median([x["evals"] for x in rr])), "joint_final": sum(bool(x.get("joint")) for x in rr)}
+if variant not in ("fcT", "d4", "d4w"):
     summ["rel_med_max"] = [round(float(np.median(np.abs([r["rel"] for r in rows]))) * 100, 2), round(float(np.max(np.abs([r["rel"] for r in rows]))) * 100, 2)]
     summ["reruns"] = sum(r["fc2"]["rerun"] for r in rows)
 print(json.dumps(summ), flush=True)

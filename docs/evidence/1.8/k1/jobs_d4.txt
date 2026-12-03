@@ -1,0 +1,9 @@
+# (2026-12-03 추가) 공정 비교: 같은 탄성 마찰 대리모델에서 D4 경로(joint ±2% / testspec §8.9.11 (i) 범위) → results_d4.jsonl
+mat024_table d4 0.15
+mat024_coeff d4 0.15
+mat024_table d4 0.3
+mat024_coeff d4 0.3
+mat024_table d4w 0.15
+mat024_coeff d4w 0.15
+mat024_table d4w 0.3
+mat024_coeff d4w 0.3
