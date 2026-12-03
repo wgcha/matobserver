@@ -702,8 +702,9 @@ class CalibrationSpec:  # 검증·정규화 완료된 요청 (api.md §4.2 + 해
     request_hash: str
     plasticity_mode: str | None = None  # (1.1) 요청 plasticity_mode (None이면 엔진이 job_options → 설정 순으로 읽음)
     explicit_check: Mapping[str, Any] | None = None  # (1.1) 요청 explicit_check 해석값
-    elastic: Mapping[str, Any] | None = None  # (1.8) 해석된 요청 elastic(api.md §4.6.2): {method, window, user_window,
-    # source, adopted}. None = 설정 기본
+    elastic: Mapping[str, Any] | None = None  # (1.8) 해석된 요청 elastic(api.md §4.6.2, module-boundaries.md §4.1): {method,
+    # method_requested(요청 원래 값, 생략 null), window(null = 시험 종류별 설정 기본), user_window, source, adopted(또는 null)}.
+    # None = 설정 기본(엔진 직접 호출)
 
 
 class EngineServices(Protocol):
