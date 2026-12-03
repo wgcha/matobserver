@@ -1834,6 +1834,29 @@ def test_cli_without_lsdyna_exits_zero_with_verifier5_environment(tmp_path, caps
         assert name not in out, name
 
 
+def test_unreachable_unc_script_is_missing_not_unexpected_error(tmp_path, capsys, monkeypatch):
+    """닿지 않는 UNC 공유의 `stat`은 Windows에서 pathlib 무시 목록 밖 OSError(네트워크 이름 조회 실패·시간 초과)를 낸다 —
+    CI Windows 러너에서 `\\\\r770\\share\\run_mpp.bat`가 간헐적으로 그랬다. 「파일 없음」(LS-DYNA 없음, 종료 코드 0)으로 본다."""
+    import errno
+
+    real_stat = Path.stat
+
+    def stat(self, *a, **kw):
+        if "r770" in str(self):
+            raise OSError(errno.ETIMEDOUT, "network path unreachable")
+        return real_stat(self, *a, **kw)
+
+    monkeypatch.setattr(Path, "stat", stat)
+    cfg = g.load_support().fake_config(**{"solver.lsdyna.script": r"\\r770\share\run_mpp.bat",
+                                          "solver.lsdyna.batch_command": BATCH_ARGS})
+    with pytest.raises(OSError):
+        Path(r"\\r770\share\run_mpp.bat").is_file()  # 대역이 실제로 무시 목록 밖 오류를 낸다
+    assert g._is_file(r"\\r770\share\run_mpp.bat") is False
+    assert g.config_summary(cfg)["script"]["exists"] is False
+    assert g.lsdyna_availability(cfg) == (False, "solver.lsdyna.script points to a file that does not exist")
+    test_cli_without_lsdyna_exits_zero_with_verifier5_environment(tmp_path, capsys, monkeypatch)
+
+
 #: 권고 6: 대소문자 섞인 긴 시험 이름·매개변수(pytest 노드 ID)는 긴 토큰으로 보지 않는다
 NODE_ID_LINES = [
     (f"{THIS}::TestVerifier5CollectSensitiveHostVariables::test_Mixed_Case_Name_With_Digits_42"

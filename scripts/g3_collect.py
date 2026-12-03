@@ -2896,6 +2896,16 @@ _PATTERN_KEYS = ("solver.lsdyna.termination_patterns", "solver.lsdyna.license_er
                  "solver.lsdyna.license_wait_patterns", "solver.lsdyna.license_acquired_patterns")
 
 
+def _is_file(path: str) -> bool:
+    """설정에 적힌 경로가 파일인가. 닿지 않는 UNC 공유(`\\\\server\\share\\…`)는 Windows가 `pathlib`의 무시 목록 밖
+    OSError(네트워크 이름 조회 실패·시간 초과 등 — 그때그때 다르다)를 내므로, 조회 실패는 「파일 없음」으로 본다
+    (수집이 `unexpected OSError during stage 'collect'`로 멈추지 않게)."""
+    try:
+        return Path(path).is_file()
+    except OSError:
+        return False
+
+
 def config_summary(cfg: Any) -> dict[str, Any]:
     """설정 요약(허용 목록): 숫자·열거 값, 배치 명령의 실행 파일 기본 이름·치환 키, 배치 환경변수 이름과 설정 여부,
     문구 정규식이 기본값인지. 경로·명령 인자·환경변수 값·정규식 본문은 싣지 않는다."""
@@ -2922,7 +2932,7 @@ def config_summary(cfg: Any) -> dict[str, Any]:
 
     used = {m for a in cmd for m in re.findall(r"\{([^{}]*)\}", a)}
     out: dict[str, Any] = {
-        "script": {"configured": bool(script), "exists": bool(script) and Path(str(script)).is_file(),
+        "script": {"configured": bool(script), "exists": bool(script) and _is_file(str(script)),
                    "extension": _ext_of(str(script)) or None if script else None},
         "executable_configured": bool(get("solver.lsdyna.executable")),
         "version_command_configured": bool(get("solver.lsdyna.version_command")),
@@ -2956,10 +2966,10 @@ def lsdyna_availability(cfg: Any) -> tuple[bool, str]:
     uses_script = any("{script}" in a for a in cmd)
     if uses_script and not script:
         return False, "solver.lsdyna.script is not configured"
-    if script and not Path(str(script)).is_file():
+    if script and not _is_file(str(script)):
         return False, "solver.lsdyna.script points to a file that does not exist"
     first = cmd[0] if cmd else ""
-    if first and "{" not in first and shutil.which(first) is None and not Path(first).is_file():
+    if first and "{" not in first and shutil.which(first) is None and not _is_file(first):
         return False, "first item of solver.lsdyna.batch_command is not an executable on this PC"
     return True, ""
 
