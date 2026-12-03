@@ -83,9 +83,9 @@ def _plain(obj: Any) -> Any:
 
 class SurrogateBeamAdapter:
     name: ClassVar[str] = "surrogate_beam"
-    # (1.8) elastic_kinematics 선언은 MINOR 대상(plugins.md §4.2)이지만 1.0.0 유지 — 이 클래스를 상속해 version 을 물려받는
-    # Backend 시험 대역 솔버가 1.0.0 으로 등록돼 있어(레지스트리 version 일치 검사) 대역이 version 을 명시하면 올린다
-    version: ClassVar[str] = "1.0.0"
+    # (1.8) MINOR: capabilities().elastic_kinematics 선언(plugins.md §4.2 「선언은 MINOR 증가」). 이 클래스를 상속하는 Backend 시험
+    # 대역 솔버(be_support.ImplicitOnlySolver·AxisymSolver)는 자기 version 을 명시해 고정한다
+    version: ClassVar[str] = "1.1.0"
 
     def __init__(self, options: Mapping[str, Any] | None = None) -> None:
         self.options: dict[str, Any] = dict(options or {})

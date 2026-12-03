@@ -76,6 +76,16 @@ def test_o58a_order2_request_value(fr):
         res({"mode": "fixed", "value": -0.1})
 
 
+def test_friction_mode_null_mode_is_default():
+    """`mode` 가 null 인 friction(엔진 직접 호출·해석된 기록 등)은 생략과 같다 — TestSpec 기본 friction_default (ValueError 아님)."""
+    assert C.friction_mode({"mode": None, "value": 0.1}) == "fixed"
+    assert C.friction_mode({"mode": None}, "identify") == "identify"
+    assert C.friction_mode({"mode": None, "share_with": "t1"}) == "shared"
+    r = res({"mode": None, "value": 0.12})
+    assert r.status == "resolved" and r.friction == fixed(0.12)
+    assert res({"mode": None}, friction_default="identify").status == "passthrough"
+
+
 @pytest.mark.parametrize("c", ["polymer", "metal", "elastomer"])
 @pytest.mark.parametrize("fr", [None, {"mode": "fixed"}, {}])
 def test_o58a_order3_recommended_from_slot(c, fr):

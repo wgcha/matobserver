@@ -135,9 +135,9 @@ def _toe_fit(x: np.ndarray, y: np.ndarray, lo: float, hi: float) -> tuple[float,
 
 class BendingTestSpec:
     name: ClassVar[str] = "bending"
-    # (1.8) 선택 속성·메서드 추가는 MINOR 대상이지만 1.0.0 유지 — 이 클래스를 상속해 version 을 물려받는 Backend 시험 대역이
-    # 1.0.0 으로 등록돼 있어(레지스트리 version 일치 검사) 대역이 version 을 명시하면 올린다
-    version: ClassVar[str] = "1.0.0"
+    # (1.8) MINOR: modulus_kind·elastic_support·elastic_conversion(plugins.md §4.5.1 — 선언 추가는 MINOR, §4.2). 이 클래스를 상속하는
+    # Backend 시험 대역(be_support.FakeCompressionSpec)은 자기 version 을 명시해 고정한다
+    version: ClassVar[str] = "1.1.0"
     matnexus_test_type_keys: ClassVar[tuple[str, ...]] = ("flexural",)
     load_mode: ClassVar[str] = "three_point_bending"  # result.md §4.7 equivalence.load_mode (엔진은 getattr로 읽는다)
     modulus_kind: ClassVar[str] = "flexural"  # (1.8) plugins.md §4.5.1 — 같은 종류끼리만 E 결합(testspec.md §8.9.9)

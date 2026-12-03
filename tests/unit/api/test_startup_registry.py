@@ -13,7 +13,7 @@ from matobserver.core.errors import RegistryError
 
 from be_support import PLUGINS_DIR, make_config
 
-GOOD = {"type": "test_spec", "name": "bending", "class": "matobserver.testspecs.bending:BendingTestSpec", "version": "1.0.0", "enabled": True}
+GOOD = {"type": "test_spec", "name": "bending", "class": "matobserver.testspecs.bending:BendingTestSpec", "version": "1.1.0", "enabled": True}
 
 
 def write_plugins(d, *files):

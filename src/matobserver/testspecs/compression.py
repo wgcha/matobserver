@@ -231,7 +231,7 @@ def friction_mode(friction: Mapping[str, Any] | None, friction_default: str = "f
     fr = dict(friction or {})
     if fr.get("share_with") is not None:
         return "shared"
-    return str(fr.get("mode", friction_default))
+    return str(fr.get("mode") or friction_default)  # mode 가 없거나 null 이면 TestSpec 기본
 
 
 def _alias_table(aliases: Mapping[str, str] | None) -> dict[str, str]:

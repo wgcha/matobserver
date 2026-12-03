@@ -284,6 +284,7 @@ class ImplicitOnlySolver(SurrogateBeamAdapter):
     """implicit 만, 덮어쓰기 미지원인 솔버 대역 (SOLVER_ANALYSIS_UNSUPPORTED·EXPLICIT_CHECK_UNAVAILABLE 시험용)."""
 
     name = "implicit_only"
+    version = "1.0.0"  # 대역 등록 version 고정(기준 클래스 version 을 물려받지 않는다)
 
     def capabilities(self):
         return dataclasses.replace(super().capabilities(), analysis_modes=frozenset({"implicit"}), supports_overrides=False)
@@ -320,6 +321,7 @@ class AxisymSolver(SurrogateBeamAdapter):
     """축대칭(`axisym`)까지 지원하는 솔버 대역. 기본 `surrogate_beam` 은 3D 만 지원한다."""
 
     name = "axisym_solver"
+    version = "1.0.0"  # 대역 등록 version 고정
 
     def capabilities(self):
         return dataclasses.replace(super().capabilities(), model_dimensions=frozenset({"3d", "axisym"}))
@@ -332,6 +334,7 @@ class FakeCompressionSpec(BendingTestSpec):
     TestSpec 의 함수(cylinder·box + 크로스헤드·압축계 — 신율계 `channel`), `elastic_conversion` 은 Backend 가 부르지 않으므로 없음."""
 
     name = "compression"
+    version = "1.0.0"  # 대역 등록 version 고정(BendingTestSpec version 을 물려받지 않는다)
     matnexus_test_type_keys = ("compression",)
     load_mode = "uniaxial_compression"
     modulus_kind = _RealCompressionSpec.modulus_kind
