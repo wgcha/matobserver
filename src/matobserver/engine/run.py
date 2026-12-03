@@ -726,10 +726,16 @@ def direct_joint_kinds(es: Any, cfg: Any) -> dict[str, str]:
 
 def _direct_after_check(prep: Prepared, space: ParamSpace) -> None:
     """friction_check 뒤 순위 다시 판정(testspec.md §8.9.2 「체크가 모든 μ를 고정하면 첫 행과 같다」): μ가 식별 변수로 남은
-    μ 식별 압축이 없으면 순위 None(기본 경로 — μ₀ = 고정값이라 E_d는 다시 계산하지 않는다)."""
+    μ 식별 압축이 없으면 순위 None(기본 경로 — μ₀ = 고정값이라 E_d는 다시 계산하지 않는다).
+
+    순위 1(결합에 남은 사용자 입력 μ 압축 — 잡 시작 시 결합 기준, testspec.md §8.9.9 ②·§8.9.2 첫 행)은 체크 뒤에도 그대로 둔다:
+    압축 E는 체크와 무관하게 사용자 입력 μ 압축의 직접 E이고 joint 변수가 아니다(`mu_input_compression`, result.md §4.14 사유
+    우선순위). 다시 판정하는 것은 순위 2·3뿐이다."""
     from . import elastic_direct as ED
 
     es = prep.elastic
+    if es.rank == 1:
+        return
     names = set(space.names())
     left = any(t.kind == "compressive" and t.mu_class == "identified" and t.mu_param in names for t in es.tests.values())
     comp = es.combined.get("compressive")
