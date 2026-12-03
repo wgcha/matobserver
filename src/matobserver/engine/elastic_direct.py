@@ -14,7 +14,8 @@ I/O·레지스트리 의존이 없다(`engine.alignment`처럼 Impl-Solver가 im
 * `quality(fit, cfg)` → (imprecise, nonlinear) — §8.9.8 경고 판정(`ELASTIC_DIRECT_IMPRECISE`·`ELASTIC_WINDOW_NONLINEAR`)
 * `estimate_run(rule, eps, sig, pts, cfg, *, factor=1.0, user=None)` → `RunEstimate` — §8.9.3 ③④와 run 실패 사유
 * `estimate_test(runs)` → `TestEstimate | None` — §8.9.9 run 평균·se_t
-* `combine(tests, *, exclude_recommended=True)` → `{kind: KindCombined}` — §8.9.9 종류별 역분산 결합·제외 ①②③
+* `combine(tests, *, exclude_recommended)` → `{kind: KindCombined}` — §8.9.9 종류별 역분산 결합·제외 ①②③
+  (`exclude_recommended`는 필수 — direct 모드 1.8 기본 True, `femu` 기록용·1.7 재현 설정 False)
 * `compression_rank(...)` — §8.9.9 μ 식별 압축의 압축 E 순위, `joint_bounds(...)` — §8.9.11 종류별 joint E 범위 (i)·(ii)
 
 수치는 SI. `cfg`는 `Config`(점 표기 `get`) 또는 점 표기 키 매핑. 없는 키는 `DEFAULTS`(계약 module-boundaries.md §6
@@ -380,7 +381,8 @@ def _first_reach(v: np.ndarray, thr: float, run: int = REACH_RUN) -> int | None:
 
 def stress_band_points(sig: np.ndarray, cfg: Any = None) -> np.ndarray:
     """§8.9.6 `stress_band`: σ_max = 원본 점(피크 이전) σ 최대값, 오르는 가지(인덱스 ≤ argmax σ)에서 a·σ_max·b·σ_max의
-    「5점 연속 도달」 첫 점 사이 전부(양 끝 포함). 아래 문턱을 못 찾으면 첫 점, 위 문턱을 못 찾으면 σ 최대점."""
+    「5점 연속 도달」 첫 점 사이 전부(양 끝 포함). 위 문턱은 아래 경계 점부터 찾는다(아래 경계 앞의 튄 점이 위 경계가 되어
+    창이 비지 않게). 아래 문턱을 못 찾으면 첫 점, 위 문턱을 못 찾으면 σ 최대점."""
     s = np.asarray(sig, dtype=float)
     n = len(s)
     out = np.zeros(n, dtype=bool)
@@ -393,9 +395,8 @@ def stress_band_points(sig: np.ndarray, cfg: Any = None) -> np.ndarray:
         return out
     rising = s[:end]
     lo = _first_reach(rising, a * peak) or 0
-    hi = _first_reach(rising, b * peak)
-    if hi is None:
-        hi = end - 1
+    hi_rel = _first_reach(rising[lo:], b * peak)
+    hi = lo + hi_rel if hi_rel is not None else end - 1
     out[lo: hi + 1] = True
     return out
 
@@ -626,13 +627,14 @@ class KindCombined:
 
 
 def _inverse_variance(ests: Sequence[TestEstimate]) -> tuple[float, float]:
-    """역분산 가중 평균. se_t = 0인 시험이 있으면(무잡음 극한) 그 시험들의 산술평균·se 0."""
-    zero = [t for t in ests if t.se == 0.0]
-    if zero:
-        return float(np.mean([t.E for t in zero])), 0.0
+    """역분산 가중 평균. se_t가 하나라도 비유한이면 ValueError(se 0과 섞여도). se_t = 0인 시험이 있으면(무잡음 극한)
+    그 시험들의 산술평균·se 0."""
     se = np.asarray([t.se for t in ests], dtype=float)
     if not np.all(np.isfinite(se)):
         raise ValueError("결합: se_t가 비유한(창 점 < 3?)")
+    zero = [t for t in ests if t.se == 0.0]
+    if zero:
+        return float(np.mean([t.E for t in zero])), 0.0
     w = 1.0 / (se * se)
     E = np.asarray([t.E for t in ests], dtype=float)
     return float(np.sum(w * E) / np.sum(w)), float(1.0 / math.sqrt(float(np.sum(w))))
@@ -674,7 +676,7 @@ def _combine_kind(kind: str, tests: Sequence[TestInput], exclude_recommended: bo
                         identified_present=identified_present)
 
 
-def combine(tests: Sequence[TestInput], *, exclude_recommended: bool = True) -> dict[str, KindCombined]:
+def combine(tests: Sequence[TestInput], *, exclude_recommended: bool) -> dict[str, KindCombined]:
     """§8.9.9 종류별 결합. 같은 모듈러스 종류의 시험끼리만 결합하고(종류가 다른 E는 결합·대체하지 않음), 종류마다
     시험 실패 → ① 미교정 압축(같은 종류에 교정 시험이 남을 때) → ② μ 식별 압축(결합에 남은 사용자 입력 μ 압축이 있을 때)
     → ③ 권장값 압축(같은 조건, `exclude_recommended`일 때 — direct 모드 1.8 기본만. `femu` 기록용 결합·1.7 재현 설정은

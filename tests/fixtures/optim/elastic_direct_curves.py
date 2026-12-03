@@ -150,14 +150,19 @@ def ref_noise_sigma(y: Sequence[float]) -> float:
 
 
 def ref_prop_limit(e: Sequence[float], s: Sequence[float], start: Sequence[bool], *, d: float = 0.01,
-                   a: float = 0.1, b: float = 0.8, iterations: int = 2, divisor: float | None = None) -> dict:
-    """§8.9.6 `prop_limit` ①–⑤를 루프로 다시 쓴 것. 반환 {mask, eps_pl, sig_pl, m, sigma_noise, iterations}."""
+                   a: float = 0.1, b: float = 0.8, iterations: int = 2, divisor: float | None = None,
+                   sigma_ref: str = "current") -> dict:
+    """§8.9.6 `prop_limit` ①–⑤를 루프로 다시 쓴 것. 반환 {mask, eps_pl, sig_pl, m, sigma_noise, iterations}.
+
+    `sigma_ref`: ③ σ_ref를 그 반복의 현재 직선으로(`current` — 구현 해석) 또는 ① 시작 직선 E⁽⁰⁾·c⁽⁰⁾로(`initial` — 대조용
+    다른 해석) 계산한다."""
     e = [float(v) for v in e]
     s = [float(v) for v in s]
     n = len(e)
     se_ = [e[i] for i in range(n) if start[i]]
     ss_ = [s[i] for i in range(n) if start[i]]
     E, c, _ = _ref_line(se_, ss_)
+    E0, c0 = E, c
     eps_s = max(se_)
     res: dict = {"mask": list(start), "iterations": 0}
     for it in range(iterations):
@@ -167,7 +172,7 @@ def ref_prop_limit(e: Sequence[float], s: Sequence[float], start: Sequence[bool]
         if divisor is not None:
             sn /= divisor
         upper = max(5, (n - i_s) // 4)
-        ref = E * e[i_s] + c
+        ref = (E if sigma_ref == "current" else E0) * e[i_s] + (c if sigma_ref == "current" else c0)
         m = 5 if sn == 0 else min(max(5, math.ceil((3.0 * sn / (d * ref)) ** 2)), upper)
         j = n - 1
         for i in range(max(i_s, m - 1), n):
@@ -204,9 +209,9 @@ def ref_stress_band(s: Sequence[float], a: float = 0.1, b: float = 0.4) -> list[
     peak = s[ip]
     rising = s[: ip + 1]
     lo = ref_first_reach(rising, a * peak)
-    hi = ref_first_reach(rising, b * peak)
     lo = 0 if lo is None else lo
-    hi = ip if hi is None else hi
+    hi = ref_first_reach(rising[lo:], b * peak)  # 위 경계는 아래 경계 점부터
+    hi = ip if hi is None else lo + hi
     return [lo <= i <= hi for i in range(len(s))]
 
 

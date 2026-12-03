@@ -217,13 +217,33 @@ def test_o52b_noise_ratio_correction():
     assert replace(pts, noise_ratio=1.2, noise_corrected=False).noise_divisor is None
 
 
+def test_o52b_sigma_ref_is_current_line():
+    """③ σ_ref = 그 반복의 현재 직선(Eε_{i_s} + c — 1회차는 ① 시작 직선, 2회차는 ⑤에서 갱신한 직선). 2회차에도 ① 시작
+    직선 E⁽⁰⁾·c⁽⁰⁾를 쓰는 해석과 m·창이 다른 곡선에서 구현이 현재 직선 쪽과 같다."""
+    e, s = C.toe(400, k=3.0, noise=0.01, seed=12)
+    pts = _bend_points(e, s)
+    start = ED.band_points(e, s, pts)
+    pl = ED.prop_limit(e, s, start)
+    cur = C.ref_prop_limit(e, s, start, sigma_ref="current")
+    ini = C.ref_prop_limit(e, s, start, sigma_ref="initial")
+    assert cur["mask"] != ini["mask"] and cur["m"] != ini["m"]  # 두 해석이 갈리는 곡선
+    assert np.array_equal(pl.mask, np.asarray(cur["mask"])) and pl.m == cur["m"] and pl.sig_pl == cur["sig_pl"]
+    assert not np.array_equal(pl.mask, np.asarray(ini["mask"]))
+    E_cur = ED.fit_line(e[pl.mask], s[pl.mask]).E
+    E_ini = C.ref_fit(e[np.asarray(ini["mask"])], s[np.asarray(ini["mask"])])[0]
+    assert _rel(E_cur, C.ref_fit(e[pl.mask], s[pl.mask])[0]) <= TOL and _rel(E_cur, E_ini) > 1e-3
+
+
 def test_o52b_m_formula_bounds():
     """③ m = min(max(5, ⌈(3σ̂_σ/(d·σ_ref))²⌉), max(5, ⌊(n − i_s)/4⌋))."""
     assert ED._smooth_points(0.0, 0.01, 1.0e7, 50) == 5
     assert ED._smooth_points(1.0e5, 0.01, 1.0e7, 50) == 9  # (3·1e5/1e5)² = 9
     assert ED._smooth_points(1.0e6, 0.01, 1.0e7, 50) == 50  # 900 → 상한
     assert ED._smooth_points(1.0e4, 0.01, 1.0e7, 50) == 5  # 0.09 → 하한 5
-    assert ED._smooth_points(1.0e5, 0.01, -1.0, 50) == 50  # σ_ref ≤ 0 → 상한
+    # σ_ref ≤ 0 → 상한. |σ_ref|로 식을 쓰면 (3·1e5/(0.01·1e9))² = 9e-4 → 5가 되는 값으로 두 분기를 가른다
+    assert ED._smooth_points(1.0e5, 0.01, -1.0e9, 50) == 50
+    assert ED._smooth_points(1.0e5, 0.01, 1.0e9, 50) == 5
+    assert ED._smooth_points(1.0e5, 0.01, 0.0, 50) == 50
 
 
 # ======================================================================================
@@ -263,6 +283,17 @@ def test_o52c_stress_band_five_consecutive():
         ee, ss = CURVES[name](400, 0.005, 2)
         assert np.array_equal(ED.window_points("stress_band", ee, ss, _bend_points(ee, ss)),
                               np.asarray(C.ref_stress_band(ss)))
+
+
+def test_o52c_stress_band_upper_searched_from_lower():
+    """위 문턱에 5점 연속이 없고(한 점 첫 도달로 물러섬) 아래 경계 앞에 b·σ_max를 넘는 튄 점이 있어도 창이 비지 않는다 —
+    위 경계는 아래 경계 점부터 찾는다."""
+    s = np.linspace(0.0, 1.0, 30)
+    s[1] = 0.97  # 아래 경계(5점 연속 ≥ 0.1 → 3번 점) 앞의 튄 점
+    cfg = {"engine.elastic_direct.stress_band": [0.1, 0.95]}  # ≥ 0.95는 1·28·29번 점뿐 — 5점 연속 없음
+    m = ED.stress_band_points(s, cfg)
+    assert np.array_equal(np.flatnonzero(m), np.arange(3, 29))
+    assert np.array_equal(m, np.asarray(C.ref_stress_band(s, 0.1, 0.95)))
 
 
 def test_o52c_user_window_axes():
@@ -308,9 +339,18 @@ def test_o52d_halves_ratio_none_cases():
     assert ED.fit_line(e, 2e9 * e).rho == pytest.approx(1.0, rel=1e-12)
     s = np.where(e <= e.mean(), 1.0e6 - 1e9 * e, 2e9 * e)  # 앞쪽 기울기 ≤ 0
     assert ED.fit_line(e, s).rho is None and C.ref_rho(list(e), list(s)) is None
-    e = np.array([1.0, 1.1, 1.2, 1.3, 4.0, 4.1, 4.2, 5.0])  # 중점 3.0: 앞 4점·뒤 4점, 중점 경계는 앞쪽
-    s = np.array([1.0, 1.2, 1.4, 1.6, 4.0, 4.1, 4.2, 5.0])
-    assert ED.fit_line(e, s).rho == pytest.approx(C.ref_rho(list(e), list(s)), rel=1e-12)
+    # 중점 (1 + 5)/2 = 3.0에 점이 있는 경우: 그 점은 앞쪽(ε ≤ 중점) — 앞 1·1.5·2·3, 뒤 4·4.5·5
+    e = np.array([1.0, 1.5, 2.0, 3.0, 4.0, 4.5, 5.0])
+    s = np.array([1.0, 1.6, 2.1, 3.5, 4.0, 4.3, 4.9])
+    front, back = e <= 3.0, e > 3.0
+    k_front = float(np.polyfit(e[front], s[front], 1)[0])
+    k_back = float(np.polyfit(e[back], s[back], 1)[0])
+    rho = ED.fit_line(e, s).rho
+    assert rho == pytest.approx(k_back / k_front, rel=1e-12)
+    assert rho == pytest.approx(C.ref_rho(list(e), list(s)), rel=1e-12)
+    # 중점 점을 뒤쪽에 넣으면(앞 1·1.5·2, 뒤 3·4·4.5·5) 다른 값 — 위 단언이 경계 배정을 가른다
+    alt = float(np.polyfit(e[e >= 3.0], s[e >= 3.0], 1)[0]) / float(np.polyfit(e[e < 3.0], s[e < 3.0], 1)[0])
+    assert abs(alt / rho - 1.0) > 0.05
     f2 = ED.fit_line(np.array([1.0, 2.0]), np.array([1.0, 2.0]))
     assert f2.E == pytest.approx(1.0) and math.isnan(f2.se) and math.isnan(f2.se_rel)
     assert math.isnan(ED.fit_line(np.ones(5), np.arange(5.0)).E)  # ε 퍼짐 없음
@@ -410,6 +450,11 @@ def _t(key, kind, E, SE=2.0e6, *, n=1, **kw) -> ED.TestInput:
     return ED.TestInput(key, kind, [_run(E * (1 + 0.001 * i), SE) for i in range(n)], **kw)
 
 
+def _direct(tests):
+    """direct 모드 1.8 기본 결합(③ 적용)."""
+    return ED.combine(tests, exclude_recommended=True)
+
+
 def test_o52f_run_mean_and_se():
     for Es, SEs in (([2.30e9, 2.35e9, 2.28e9], [1.0e6, 1.2e6, 0.9e6]),  # 시편 간 산포가 큼
                     ([2.30e9, 2.301e9], [4.0e7, 5.0e7]),  # 곡선 안 잡음이 큼
@@ -432,7 +477,7 @@ def test_o52f_run_mean_and_se():
 def test_o52f_kinds_are_combined_separately():
     tests = [_t("b1", "flexural", 2.40e9, 3e6, n=2), _t("c1", "compressive", 2.20e9, 5e6, n=3),
              _t("b2", "flexural", 2.45e9, 6e6), _t("c2", "compressive", 2.26e9, 4e6, n=2)]
-    out = ED.combine(tests)
+    out = _direct(tests)
     assert list(out) == ["flexural", "compressive"]
     for kind, keys in (("flexural", ("b1", "b2")), ("compressive", ("c1", "c2"))):
         k = out[kind]
@@ -442,43 +487,43 @@ def test_o52f_kinds_are_combined_separately():
         assert _rel(k.se, 1.0 / math.sqrt(math.fsum(1.0 / (se * se) for _E, se in pairs))) <= TOL
     # 압축 값이 바뀌어도 굽힘 E는 그대로(서로 결합·대체하지 않음)
     tests2 = [t if t.kind == "flexural" else _t(t.test_key, "compressive", 3.0e9) for t in tests]
-    assert ED.combine(tests2)["flexural"].value == out["flexural"].value
-    assert ED.combine(tests2)["compressive"].value != out["compressive"].value
+    assert _direct(tests2)["flexural"].value == out["flexural"].value
+    assert _direct(tests2)["compressive"].value != out["compressive"].value
 
 
 def test_o52f_exclusion_uncalibrated():
     cal, unc = _t("c1", "compressive", 2.30e9), _t("c2", "compressive", 2.10e9, uncalibrated=True)
-    k = ED.combine([cal, unc])["compressive"]
+    k = _direct([cal, unc])["compressive"]
     assert k.used == ("c1",) and k.value == ED.estimate_test(cal.runs).E and not k.uncalibrated_only
     assert k.excluded == (ED.Excluded("c2", "uncalibrated_compression", ED.estimate_test(unc.runs).E),)
     # 교정 압축이 없으면 빼지 않는다(비면 적용 안 함) — 미교정만 남으면 COMPRESSION_E_UNRELIABLE
-    k = ED.combine([unc, _t("c3", "compressive", 2.12e9, uncalibrated=True)])["compressive"]
+    k = _direct([unc, _t("c3", "compressive", 2.12e9, uncalibrated=True)])["compressive"]
     assert k.used == ("c2", "c3") and k.excluded == () and k.uncalibrated_only
     # 교정 압축이 시험 실패로 빠지면 ① 적용 안 함
     dead = ED.TestInput("c1", "compressive", [_fail()])
-    k = ED.combine([dead, unc])["compressive"]
+    k = _direct([dead, unc])["compressive"]
     assert k.used == ("c2",) and k.uncalibrated_only
     assert k.excluded == (ED.Excluded("c1", "all_runs_failed", None),)
     # 굽힘 종류에는 영향 없음
-    assert not ED.combine([_t("b1", "flexural", 2.4e9), unc])["flexural"].uncalibrated_only
+    assert not _direct([_t("b1", "flexural", 2.4e9), unc])["flexural"].uncalibrated_only
 
 
 def test_o52f_exclusion_friction_identified():
     inp = _t("c1", "compressive", 2.30e9, mu_class="input")
     ide = _t("c2", "compressive", 2.40e9, mu_class="identified")
     rec = _t("c3", "compressive", 2.35e9, mu_class="recommended")
-    k = ED.combine([inp, ide])["compressive"]
+    k = _direct([inp, ide])["compressive"]
     assert k.used == ("c1",) and k.user_input_remaining and k.identified_present
     assert k.excluded == (ED.Excluded("c2", "friction_identified", ED.estimate_test(ide.runs).E),)
     # 권장값 압축만으로는 μ 식별 압축을 빼지 않는다(순위 2·3)
-    k = ED.combine([rec, ide])["compressive"]
+    k = _direct([rec, ide])["compressive"]
     assert k.used == ("c3", "c2") and k.excluded == () and not k.user_input_remaining
     # (N1) 사용자 입력 μ 압축이 시험 실패·①로 빠지면 「없음」 — ②·③ 미적용
-    k = ED.combine([ED.TestInput("c1", "compressive", [_fail()], mu_class="input"), ide, rec])["compressive"]
+    k = _direct([ED.TestInput("c1", "compressive", [_fail()], mu_class="input"), ide, rec])["compressive"]
     assert k.used == ("c2", "c3") and not k.user_input_remaining
     assert k.excluded == (ED.Excluded("c1", "all_runs_failed", None),)
     unc_inp = replace(inp, uncalibrated=True)
-    k = ED.combine([unc_inp, ide, rec])["compressive"]
+    k = _direct([unc_inp, ide, rec])["compressive"]
     assert k.used == ("c2", "c3") and not k.user_input_remaining
     assert [x.reason for x in k.excluded] == ["uncalibrated_compression"]
 
@@ -489,7 +534,7 @@ def test_o52f_exclusion_friction_recommended():
     rec = _t("c2", "compressive", 2.36e9, mu_class="recommended")
     ide = _t("c3", "compressive", 2.40e9, mu_class="identified")
     rcp = _t("c5", "compressive", 2.33e9, mu_class="recipe")
-    k = ED.combine([inp, rec, inp2])["compressive"]
+    k = _direct([inp, rec, inp2])["compressive"]
     assert k.used == ("c1", "c4")
     assert k.excluded == (ED.Excluded("c2", "friction_recommended", ED.estimate_test(rec.runs).E),)
     pairs = [C.ref_test_mean([r.E for r in t.runs], [r.SE for r in t.runs]) for t in (inp, inp2)]
@@ -498,30 +543,42 @@ def test_o52f_exclusion_friction_recommended():
     k = ED.combine([inp, rec], exclude_recommended=False)["compressive"]
     assert k.used == ("c1", "c2") and k.excluded == ()
     # 순위 1: 사용자 입력 μ + 권장값 + μ 식별 → 압축 E = 사용자 입력 μ 압축들만, 판정 순서 ② → ③
-    k = ED.combine([ide, rec, inp])["compressive"]
+    k = _direct([ide, rec, inp])["compressive"]
     assert k.used == ("c1",) and [x.reason for x in k.excluded] == ["friction_identified", "friction_recommended"]
     assert k.value == ED.estimate_test(inp.runs).E
     # 레시피 fric 압축(1.7 재현 설정)은 ③ 대상이 아니다
-    k = ED.combine([inp, rcp])["compressive"]
+    k = _direct([inp, rcp])["compressive"]
     assert k.used == ("c1", "c5") and k.excluded == ()
     # 권장값끼리는 그대로 결합
-    assert ED.combine([rec, replace(rec, test_key="c6")])["compressive"].excluded == ()
+    assert _direct([rec, replace(rec, test_key="c6")])["compressive"].excluded == ()
 
 
 def test_o52f_no_test_and_edge_cases():
-    out = ED.combine([_t("b1", "flexural", 2.4e9), ED.TestInput("c1", "compressive", [_fail(), _fail()])])
+    out = _direct([_t("b1", "flexural", 2.4e9), ED.TestInput("c1", "compressive", [_fail(), _fail()])])
     assert out["flexural"].failure is None
     k = out["compressive"]
     assert (k.value, k.se, k.used, k.failure) == (None, None, (), "no_test")
     assert k.excluded == (ED.Excluded("c1", "all_runs_failed", None),)
     # se_t = 0(무잡음 극한)이면 그 시험들의 산술평균
-    z = ED.combine([ED.TestInput("b1", "flexural", [_run(2.0e9, 0.0)]),
-                    ED.TestInput("b2", "flexural", [_run(2.2e9, 0.0)]), _t("b3", "flexural", 9.9e9)])["flexural"]
+    z = _direct([ED.TestInput("b1", "flexural", [_run(2.0e9, 0.0)]),
+                 ED.TestInput("b2", "flexural", [_run(2.2e9, 0.0)]), _t("b3", "flexural", 9.9e9)])["flexural"]
     assert z.value == pytest.approx(2.1e9, rel=1e-15) and z.se == 0.0
     with pytest.raises(ValueError):
-        ED.combine([_t("a", "flexural", 1e9), _t("a", "compressive", 1e9)])
+        _direct([_t("a", "flexural", 1e9), _t("a", "compressive", 1e9)])
     with pytest.raises(ValueError):
         _t("a", "compressive", 1e9, mu_class="fixed")
+    # ③ 적용 여부는 호출자가 반드시 정한다(femu에서 실수로 적용하지 않게)
+    with pytest.raises(TypeError):
+        ED.combine([_t("b1", "flexural", 2.4e9)])  # type: ignore[call-arg]
+
+
+def test_o52f_nonfinite_se_rejected_before_zero_branch():
+    """se_t 비유한은 se 0인 시험이 함께 있어도 ValueError(무잡음 극한 분기보다 먼저 검사)."""
+    nan_t = ED.TestInput("b2", "flexural", [_run(2.2e9, math.nan)])
+    zero_t = ED.TestInput("b1", "flexural", [_run(2.0e9, 0.0)])
+    for tests in ([zero_t, nan_t], [nan_t, zero_t], [nan_t, _t("b3", "flexural", 2.1e9)]):
+        with pytest.raises(ValueError):
+            _direct(tests)
 
 
 def test_compression_rank():
@@ -533,8 +590,8 @@ def test_compression_rank():
     assert ED.compression_rank(identified=True, user_input_remaining=False, other_kinds=True) == 2
     assert ED.compression_rank(identified=True, user_input_remaining=False, other_kinds=False) == 3
     # combine 결과에서 바로
-    out = ED.combine([_t("b1", "flexural", 2.4e9), _t("c1", "compressive", 2.3e9, mu_class="recommended"),
-                      _t("c2", "compressive", 2.4e9, mu_class="identified")])
+    out = _direct([_t("b1", "flexural", 2.4e9), _t("c1", "compressive", 2.3e9, mu_class="recommended"),
+                   _t("c2", "compressive", 2.4e9, mu_class="identified")])
     kc = out["compressive"]
     assert ED.compression_rank(identified=kc.identified_present, user_input_remaining=kc.user_input_remaining,
                                other_kinds=len(out) > 1) == 2
