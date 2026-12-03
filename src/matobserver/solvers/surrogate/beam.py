@@ -51,6 +51,14 @@ class Uniaxial:
         eps = np.abs(np.asarray(eps, dtype=float))
         return np.maximum(eps - self.stress(eps) / self.E, 0.0)
 
+    def elastic_mask(self, eps: np.ndarray) -> np.ndarray:
+        """(1.8) 탄성 구간(|ε| ≤ 항복 변형률 — `stress`의 E·ε 분기, 테이블 없으면 전부) 여부. `plastic_strain`은 이 구간에서
+        ε − (E·ε)/E 의 반올림 잔차(≈1e-18)를 남길 수 있어, 「εp = 0」이 정확히 필요한 곳(압축 마찰 항 φ)은 이 표지를 쓴다."""
+        eps = np.abs(np.asarray(eps, dtype=float))
+        if self.e_nodes is None:
+            return np.ones(eps.shape, dtype=bool)
+        return eps <= self.e_nodes[0]
+
     def stress_at_plastic_strain(self, ep: np.ndarray) -> np.ndarray:
         """단축 1요소 응답: σ(εp) (테이블 보간 + 마지막 기울기 외삽)."""
         ep = np.asarray(ep, dtype=float)

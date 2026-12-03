@@ -13,6 +13,10 @@ TestSpec은 응답 정의와 데이터 매핑만 맡는다. 정렬·재샘플링
 
 (1.7) 변위 채널 선택 규칙(testspec.md §6)은 모듈 함수 `select_displacement_channel`로 공개한다 — `map_run`과 Backend의
 MatNexus `/source` 필수 채널 판정(api.md §4.5.2 6단계)이 같은 함수를 부른다(규칙 복제 금지). 규칙은 1.6 그대로.
+
+(1.8) 탄성 직접 산정(plugins.md §4.5.1, testspec.md §8.9.5): 클래스 속성 `modulus_kind = "flexural"`, 선택 메서드
+`elastic_support`(box + 크로스헤드·처짐계만)·`elastic_conversion`(공학 변환 ε_f = 6hs/L², σ_f = 3FL/(2bh²), Timoshenko 보정
+K_shear = 1 + 2.4(1 + ν)(h/L)² — 운동학 선언 `beam_shear`일 때만). 옵션 `elastic_window`(설정 `testspec.bending.elastic_window`).
 """
 
 from __future__ import annotations
@@ -24,6 +28,8 @@ import numpy as np
 
 from matobserver.core import errors as E
 from matobserver.core.types import (
+    ElasticConversion,
+    ElasticInput,
     ExtractorRef,
     GeometrySpec,
     Issue,
@@ -38,6 +44,14 @@ from matobserver.core.types import (
 )
 
 _ALLOWED = ("box", "layered_box", "stp")
+#: (1.8) 직접 산정 지원 형상·변위 원천(testspec.md §8.9.1 (b))
+ELASTIC_GEOMETRIES: tuple[str, ...] = ("box",)
+ELASTIC_SOURCES: tuple[str, ...] = ("crosshead", "deflectometer")
+
+
+def timoshenko_shear_factor(nu: float, h: float, L: float) -> float:
+    """(1.8) K_shear = 1 + 2.4·(1 + ν)·(h/L)² (Timoshenko, κ = 5/6 — testspec.md §8.9.5)."""
+    return 1.0 + 2.4 * (1.0 + float(nu)) * (float(h) / float(L)) ** 2
 
 #: (1.7) 변위 채널 후보(testspec.md §6) — `select_displacement_channel`이 고를 수 있는 x 채널
 X_CHANNELS: tuple[str, ...] = ("displacement", "deflection")
@@ -121,9 +135,12 @@ def _toe_fit(x: np.ndarray, y: np.ndarray, lo: float, hi: float) -> tuple[float,
 
 class BendingTestSpec:
     name: ClassVar[str] = "bending"
+    # (1.8) 선택 속성·메서드 추가는 MINOR 대상이지만 1.0.0 유지 — 이 클래스를 상속해 version 을 물려받는 Backend 시험 대역이
+    # 1.0.0 으로 등록돼 있어(레지스트리 version 일치 검사) 대역이 version 을 명시하면 올린다
     version: ClassVar[str] = "1.0.0"
     matnexus_test_type_keys: ClassVar[tuple[str, ...]] = ("flexural",)
     load_mode: ClassVar[str] = "three_point_bending"  # result.md §4.7 equivalence.load_mode (엔진은 getattr로 읽는다)
+    modulus_kind: ClassVar[str] = "flexural"  # (1.8) plugins.md §4.5.1 — 같은 종류끼리만 E 결합(testspec.md §8.9.9)
 
     def __init__(self, options: Mapping[str, Any] | None = None) -> None:
         o = dict(options or {})
@@ -139,6 +156,7 @@ class BendingTestSpec:
         self.toe_lo = float(o.get("toe_fit_lo", 0.10))
         self.toe_hi = float(o.get("toe_fit_hi", 0.40))
         self.dev_tol = float(o.get("elastic_dev_tol", 0.05))
+        self.elastic_window = str(o.get("elastic_window") or "prop_limit")  # (1.8) testspec.md §8.9.6 기본 창
 
     # ---- 선언 ----
     def allowed_geometries(self) -> tuple[str, ...]:
@@ -422,3 +440,43 @@ class BendingTestSpec:
         else:
             tend = dend / self.v_explicit
         return {"mo_dend": dend, "mo_tend": tend, "mo_htop": float(mesh.top_z_at_load_m), "mo_hbot": float(mesh.bottom_z_m)}
+
+    # ---- (1.8) 탄성 직접 산정 (testspec.md §8.9.5, plugins.md §4.5.1) ----
+    def elastic_support(self, test_input: Mapping[str, Any], geometry_kind: str,
+                        displacement_source: str) -> str | None:
+        """None = 지원(box + 크로스헤드·처짐계). 미지원 사유(testspec.md §8.9.1 `not_applicable.reason`): `geometry`
+        (layered_box·stp 등), `channel`(그 밖의 변위 원천). 형상을 먼저 본다."""
+        if geometry_kind not in ELASTIC_GEOMETRIES:
+            return "geometry"
+        if displacement_source not in ELASTIC_SOURCES:
+            return "channel"
+        return None
+
+    def elastic_conversion(self, data: ElasticInput) -> ElasticConversion:
+        """testspec.md §8.9.5 — 순수 함수(I/O 없음, 결정적, 입력 배열을 바꾸지 않음). 창을 고르거나 회귀하지 않는다.
+
+        ε_f = 6·h·s/L², σ_f = 3·F·L/(2·b·h²)(s = x' — C 보정·원점 이동 뒤 처짐, b = `width`, h = `thickness`, L = `span`).
+        K = K_shear = 1 + 2.4(1 + ν)(h/L)² — 운동학 `beam_shear`일 때만, 아니면 1(기록 None). `in_range` = L/h ≥
+        `beam_theory_span_ratio`(10). 치수·ν가 없거나 잘못되면 `ValueError`(엔진 run 실패 `conversion_failed`)."""
+        dims = dict(data.dims)
+        b, h, L = (_fnum(dims.get(k)) for k in ("width", "thickness", "span"))
+        if b is None or h is None or L is None or b <= 0 or h <= 0 or L <= 0:
+            raise ValueError(f"elastic_conversion: bending needs width, thickness, span > 0, got {dims}")
+        s = np.array(data.x, dtype=float)  # 복사 — 입력 배열은 건드리지 않는다
+        F = np.array(data.y, dtype=float)
+        if s.shape != F.shape:
+            raise ValueError(f"elastic_conversion: x and y lengths differ ({s.shape} vs {F.shape})")
+        eps = 6.0 * h * s / L**2
+        sig = 3.0 * F * L / (2.0 * b * h**2)
+        shear: float | None = None
+        K = 1.0
+        if data.kinematics.beam_shear:
+            nu = _fnum(data.nu)
+            if nu is None:
+                raise ValueError(f"elastic_conversion: nu must be finite, got {data.nu!r}")
+            shear = timoshenko_shear_factor(nu, h, L)
+            K = shear
+        return ElasticConversion(
+            quantity="youngs_modulus", strain=eps, stress=sig, kind="flexural_engineering", factor=float(K),
+            corrections={"nu_k": None, "friction_beta": None, "mu_used": None, "shear_factor": shear},
+            default_window=self.elastic_window, in_range=bool(L / h >= self.beam_ratio))

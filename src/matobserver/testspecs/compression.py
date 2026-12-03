@@ -13,17 +13,35 @@ geometry·friction·extensometer·compliance·displacement_channel·job_tests·a
 
 (1.7) 변위 채널 선택 규칙(testspec.md §13.3)은 모듈 함수 `select_displacement_channel`로 공개한다 — `map_run`과 Backend의
 MatNexus `/source` 필수 채널 판정(api.md §4.5.2 6단계)이 같은 함수를 부른다(규칙 복제 금지). 규칙은 1.6 그대로.
+
+(1.8) 탄성 직접 산정(plugins.md §4.5.1, testspec.md §8.9.4): 클래스 속성 `modulus_kind = "compressive"`, 선택 메서드
+`elastic_support`(cylinder·box + 크로스헤드·압축계만)·`elastic_conversion`(진응력·로그변형률 σ = F/(A₀λ^(2ν_k)), ε = ln λ,
+마찰 보정 K_fric = 1/(1 + c_β·ν·μ·D₀/h₀) — 운동학 선언 `end_friction`일 때만). 창·회귀·결합은 엔진 몫이다.
+
+(1.8) 압축 μ 입력 기본(testspec.md §13.5, api.md §4.6 「압축 μ 해석」): 모듈 함수 `resolve_compression_friction`(순서 1–4)·
+`resolve_material_class`(슬롯 값 → MatNexus 재료군 별칭)는 I/O 없는 순수 함수다 — Backend 검증(⑤ 직후)과 엔진 직접 호출이
+같은 함수를 부른다(MatNexus 재료군 조회는 호출자가 하고 결과 라벨만 넘긴다). TestSpec 기본(시험별 > 최상위 > TestSpec 기본)은
+옵션 `friction_default`(설정 `testspec.compression.friction_default`, 기본 `fixed`) — `identify`면 1.4–1.7처럼 생략 = 식별.
 """
 
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass, field
 from typing import Any, ClassVar, Iterable, Literal, Mapping, Sequence
 
 import numpy as np
 
 from matobserver.core import errors as E
+from matobserver.core.config import (
+    MATERIAL_CLASS_ALIASES_DEFAULT,
+    MATERIAL_CLASSES,
+    SPECS_BY_KEY,
+    normalize_material_label,
+)
 from matobserver.core.types import (
+    ElasticConversion,
+    ElasticInput,
     ExtractorRef,
     GeometrySpec,
     Issue,
@@ -148,11 +166,244 @@ def aspect_ratio(kind: str, dims: Mapping[str, float]) -> float | None:
     return None
 
 
+# ======================================================================================
+# (1.8) 압축 μ 입력 기본 — μ 해석 순수 함수 (testspec.md §13.5, api.md §4.6 「압축 μ 해석」·§4.5.1·§7.4)
+# ======================================================================================
+#: 설정 `testspec.compression.friction_default` 선택값(1.8 기본 `fixed`, 1.7 재현 키 10번 `identify`) — 설정 표가 단일 출처
+FRICTION_DEFAULTS: tuple[str, ...] = tuple(SPECS_BY_KEY["testspec.compression.friction_default"].choices or ())
+#: 권장 μ 기본 표(사용자 결정 2026-12-03 — polymer 0.05·metal 0.3·elastomer 0.4) — 설정 `testspec.compression.mu_recommended` 기본값
+MU_RECOMMENDED_DEFAULT: Mapping[str, float] = dict(SPECS_BY_KEY["testspec.compression.mu_recommended"].default)
+#: 400 `FRICTION_VALUE_REQUIRED` context `reason`(api.md §7.4)
+FRICTION_VALUE_REASONS: tuple[str, ...] = ("no_material_class", "class_conflict", "unmapped_family", "inline_runs")
+_CLASS_LABEL_KO = {"polymer": "플라스틱", "metal": "금속", "elastomer": "고무"}
+
+
+@dataclass(frozen=True)
+class MaterialClassResolution:
+    """`resolve_material_class` 결과. `material_class`가 있으면 정해진 것, `reason`이 있으면 정할 수 없음(400 사유),
+    `needs_family`면 슬롯 값이 없고 MatNexus 재료군 라벨을 아직 받지 않음(Backend는 조회 뒤 다시 부르고, 엔진 직접 호출은
+    정할 수 없음으로 본다). 셋 중 정확히 하나."""
+
+    material_class: str | None = None
+    class_source: Literal["request", "matnexus_family"] | None = None
+    family: str | None = None  # MatNexus 재료군 라벨(받은 그대로) — 유도했을 때만, 또는 `unmapped_family` 사유의 라벨
+    reason: str | None = None  # FRICTION_VALUE_REASONS 중 하나
+    needs_family: bool = False
+
+
+@dataclass(frozen=True)
+class FrictionResolution:
+    """`resolve_compression_friction` 결과(압축 시험 1개).
+
+    `status`:
+      * `passthrough` — 해석하지 않는다(순서 1: `identify`·`share_with`, 또는 1.7 재현 설정의 생략·값 없는 `fixed`).
+        `friction`은 입력의 유효 friction(시험별 > 최상위, 생략이면 None) 그대로 — TestSpec 기본·레시피 `fric` 규칙이 이어 받는다.
+      * `resolved` — 순서 2(요청 값)·3(재료 종류별 권장값). `friction` = `{mode: "fixed", value, source, material_class,
+        class_source}`(해석된 요청·`request_hash`에 들어가는 모양, api.md §4.6). 3번이면 `issues`에 경고 `FRICTION_RECOMMENDED_USED`.
+      * `needs_family` — 슬롯 `material_class`가 없어 MatNexus 재료군 라벨이 필요한데 `run_families`가 없음(issues 없음).
+      * `error` — 순서 4. `issues`에 400 `FRICTION_VALUE_REQUIRED`(context `{reason}`, `unmapped_family`면 `family` 추가).
+    엔진 직접 호출(MatNexus 조회 없음)은 `needs_family`·`error`를 `EngineFailure(INTERNAL_ERROR)`로 처리한다(testspec.md §13.5).
+    """
+
+    status: Literal["passthrough", "resolved", "needs_family", "error"]
+    friction: dict[str, Any] | None
+    source: str | None = None  # resolved: "fixed_request" | "recommended_<c>"
+    material_class: str | None = None
+    class_source: str | None = None
+    family: str | None = None
+    reason: str | None = None
+    issues: tuple[Issue, ...] = field(default_factory=tuple)
+
+
+def effective_friction(test_friction: Mapping[str, Any] | None,
+                       top_friction: Mapping[str, Any] | None = None) -> dict[str, Any] | None:
+    """시험별 `tests[].friction` > 최상위 `friction`(api.md §4.2). 최상위의 `share_with`는 쓰지 않는다(시험별 전용, §4.6).
+    둘 다 없으면 None(TestSpec 기본)."""
+    if test_friction is not None:
+        return dict(test_friction)
+    if top_friction is not None:
+        return {k: v for k, v in dict(top_friction).items() if k != "share_with"}
+    return None
+
+
+def friction_mode(friction: Mapping[str, Any] | None, friction_default: str = "fixed") -> str:
+    """유효 friction의 방식: `shared`(share_with) | `fixed` | `identify`. `mode`가 없으면 TestSpec 기본 `friction_default`."""
+    fr = dict(friction or {})
+    if fr.get("share_with") is not None:
+        return "shared"
+    return str(fr.get("mode", friction_default))
+
+
+def _alias_table(aliases: Mapping[str, str] | None) -> dict[str, str]:
+    table = MATERIAL_CLASS_ALIASES_DEFAULT if aliases is None else aliases
+    return {normalize_material_label(str(k)): str(v) for k, v in table.items()}
+
+
+def resolve_material_class(slot_classes: Iterable[str | None], *, run_families: Sequence[str | None] | None = None,
+                           inline_runs: bool = False,
+                           aliases: Mapping[str, str] | None = None) -> MaterialClassResolution:
+    """(1.8) 압축 시험의 재료 종류 c(api.md §4.6 「재료 종류 c」, testspec.md §13.5 3번) — 순수 함수.
+
+    1. 슬롯 값: 그 시험이 쓰는 슬롯의 `SlotInput.material_class` 중 **값이 있는 것끼리만** 비교 — 하나 이상이고 모두 같으면 그 값
+       (`class_source = request`, 값 없는 슬롯은 무시), 서로 다르면 `class_conflict`(모드 B 다층에서 층마다 다른 종류 포함).
+    2. 슬롯 값이 없고 `inline_runs`(그 시험이 inline run) → `inline_runs`.
+    3. MatNexus 재료군: `run_families` = 그 시험 MatNexus run마다 `GET /api/materials/{material_id}`의 `family` 라벨(같은 재료는
+       호출자가 한 번 받아 나눠 씀). None이면 아직 받지 않음 → `needs_family`. 라벨을 `normalize_material_label`로 정규화해
+       `aliases`(설정 `matnexus.material_class_aliases` — 기본 표와 라벨 단위 병합된 값, None이면 기본 표)에서 찾는다.
+       모든 run이 같은 종류면 그 값(`class_source = matnexus_family`, `family` = 첫 run 라벨). run 순서대로 처음 만난 빈 라벨 →
+       `no_material_class`, 그다음 별칭 밖 라벨 → `unmapped_family`(`family` = 그 라벨), 모두 유도됐지만 종류가 다르면
+       `class_conflict`. run이 하나도 없으면 `no_material_class`.
+    """
+    given = [str(c) for c in slot_classes if c is not None]
+    if given:
+        kinds = set(given)
+        if len(kinds) == 1:
+            return MaterialClassResolution(material_class=given[0], class_source="request")
+        return MaterialClassResolution(reason="class_conflict")
+    if inline_runs:
+        return MaterialClassResolution(reason="inline_runs")
+    if run_families is None:
+        return MaterialClassResolution(needs_family=True)
+    labels = list(run_families)
+    if not labels:
+        return MaterialClassResolution(reason="no_material_class")
+    table = _alias_table(aliases)
+    for lbl in labels:
+        if lbl is None or not str(lbl).strip():
+            return MaterialClassResolution(reason="no_material_class")
+    derived: list[str] = []
+    for lbl in labels:
+        c = table.get(normalize_material_label(str(lbl)))
+        if c is None:
+            return MaterialClassResolution(reason="unmapped_family", family=str(lbl))
+        derived.append(c)
+    if len(set(derived)) > 1:
+        return MaterialClassResolution(reason="class_conflict")
+    return MaterialClassResolution(material_class=derived[0], class_source="matnexus_family", family=str(labels[0]))
+
+
+def _recommended_table(mu_recommended: Mapping[str, float] | None) -> dict[str, float]:
+    out = dict(MU_RECOMMENDED_DEFAULT)
+    out.update({str(k): float(v) for k, v in dict(mu_recommended or {}).items()})
+    return out
+
+
+def friction_value_required_message(test_key: str | None, mu_recommended: Mapping[str, float] | None = None) -> str:
+    """api.md §7.4 `FRICTION_VALUE_REQUIRED` 안내 메시지(예시 μ는 설정 권장값 — 기본이면 계약 문구 그대로)."""
+    rec = _recommended_table(mu_recommended)
+    ex = ", ".join(f"{_CLASS_LABEL_KO[c]} {rec[c]:g}" for c in MATERIAL_CLASSES if c in rec)
+    tk = test_key if test_key is not None else "?"
+    return (f"압축 시험 {tk}의 마찰계수 μ를 정할 수 없습니다 — `tests[].friction.value`(예: {ex}) 또는 "
+            "`materials.slots[].material_class`(`polymer` | `metal` | `elastomer`)를 입력하세요")
+
+
+def resolve_compression_friction(test_friction: Mapping[str, Any] | None, top_friction: Mapping[str, Any] | None = None,
+                                 *, friction_default: str = "fixed", mu_recommended: Mapping[str, float] | None = None,
+                                 slot_classes: Iterable[str | None] = (),
+                                 run_families: Sequence[str | None] | None = None, inline_runs: bool = False,
+                                 aliases: Mapping[str, str] | None = None, test_key: str | None = None,
+                                 field_path: str | None = None) -> FrictionResolution:
+    """(1.8) 압축 시험 하나의 μ 해석(testspec.md §13.5 순서 1–4) — I/O 없는 순수 함수(입력이 같으면 결과가 같다).
+
+    인자: `test_friction`·`top_friction` = 요청 `tests[].friction`·최상위 `friction`(시험별 > 최상위). `friction_default` = 설정
+    `testspec.compression.friction_default`, `mu_recommended` = 설정 `testspec.compression.mu_recommended`(빠진 종류는 기본 표),
+    `slot_classes`·`run_families`·`inline_runs`·`aliases` = `resolve_material_class` 입력(엔진 직접 호출은 `run_families=None`),
+    `test_key`·`field_path` = Issue context·field.
+
+    1.8 기본(`fixed`): 1 `share_with`·`identify` → passthrough, 2 `fixed`(또는 `mode` 생략) + `value` → `fixed_request`,
+    3 값 없음 + 종류 c → `mu_recommended[c]`·`recommended_<c>`·경고 `FRICTION_RECOMMENDED_USED`(context `{mu, material_class,
+    class_source, family}`), 4 종류 미정 → 400 `FRICTION_VALUE_REQUIRED`(context `{reason}`(+ `family`)) 또는 `needs_family`.
+    1.7 재현 설정(`identify`): 생략 = 식별(passthrough, friction None), 값 있는 `fixed` = 2번, 값 없는 `fixed` = 해석하지 않음
+    (passthrough — 엔진이 1.7처럼 레시피 파라미터 `fric`), 3·4번·재료군 조회 없음.
+    """
+    if friction_default not in FRICTION_DEFAULTS:
+        raise ValueError(f"friction_default must be one of {FRICTION_DEFAULTS}, got {friction_default!r}")
+    eff = effective_friction(test_friction, top_friction)
+    mode = friction_mode(eff, friction_default)
+    if mode in ("shared", "identify"):  # 1번(1.4 규칙 — 선택 기능)
+        return FrictionResolution(status="passthrough", friction=eff)
+    if mode != "fixed":
+        raise ValueError(f"friction.mode must be fixed|identify, got {mode!r}")
+    value = (eff or {}).get("value")
+    if value is not None:  # 2번(사용자 입력 μ)
+        v = float(value)
+        if not (math.isfinite(v) and v >= 0):
+            raise ValueError(f"friction.value must be a finite number >= 0, got {value!r}")
+        return FrictionResolution(status="resolved", source="fixed_request",
+                                  friction={"mode": "fixed", "value": v, "source": "fixed_request",
+                                            "material_class": None, "class_source": None})
+    if friction_default == "identify":  # 1.7 재현 설정: 값 없는 fixed는 1.7 규칙(레시피 fric) 그대로
+        return FrictionResolution(status="passthrough", friction=eff)
+    mc = resolve_material_class(slot_classes, run_families=run_families, inline_runs=inline_runs, aliases=aliases)
+    if mc.needs_family:
+        return FrictionResolution(status="needs_family", friction=eff)
+    ctx_tk = {"test_key": test_key} if test_key is not None else {}
+    if mc.material_class is None:  # 4번
+        ctx: dict[str, Any] = {**ctx_tk, "reason": mc.reason}
+        if mc.reason == "unmapped_family":
+            ctx["family"] = mc.family
+        iss = Issue(code=E.FRICTION_VALUE_REQUIRED, message=friction_value_required_message(test_key, mu_recommended),
+                    severity="error", field=field_path, context=ctx)
+        return FrictionResolution(status="error", friction=eff, reason=mc.reason, family=mc.family, issues=(iss,))
+    rec = _recommended_table(mu_recommended)
+    c = mc.material_class
+    if c not in rec:
+        raise ValueError(f"no recommended mu for material_class {c!r} (testspec.compression.mu_recommended)")
+    mu = float(rec[c])
+    src = f"recommended_{c}"
+    warn = Issue(code=E.FRICTION_RECOMMENDED_USED,
+                 message=(f"압축 시험 {test_key if test_key is not None else '?'}의 μ가 요청에 없어 재료 종류 {c}의 권장값 "
+                          f"{mu:g}을 씁니다 — 실제 μ와 다르면 테이블·압축 E가 편향되니 아는 μ는 `tests[].friction.value`로 "
+                          "입력하세요"),
+                 severity="warning", field=field_path,
+                 context={**ctx_tk, "mu": mu, "material_class": c, "class_source": mc.class_source,
+                          "family": mc.family})
+    return FrictionResolution(status="resolved", source=src, material_class=c, class_source=mc.class_source,
+                              family=mc.family, issues=(warn,),
+                              friction={"mode": "fixed", "value": mu, "source": src, "material_class": c,
+                                        "class_source": mc.class_source})
+
+
+# ======================================================================================
+# (1.8) 탄성 직접 산정 — 압축 변환·마찰 보정 (testspec.md §8.9.4, plugins.md §4.5.1)
+# ======================================================================================
+#: 마찰 보정식 검증 범위(testspec.md §8.9.4 `in_range`): h₀/D₀ ∈ [0.5, 2], μ ≤ 0.2, ν ∈ [0.30, 0.45] (양 끝 포함)
+FRICTION_CORRECTION_ASPECT: tuple[float, float] = (0.5, 2.0)
+FRICTION_CORRECTION_MU_MAX: float = 0.2
+FRICTION_CORRECTION_NU: tuple[float, float] = (0.30, 0.45)
+#: 직접 산정 지원 형상·변위 원천(testspec.md §8.9.1 (b))
+ELASTIC_GEOMETRIES: tuple[str, ...] = ("cylinder", "box")
+ELASTIC_SOURCES: tuple[str, ...] = ("crosshead", "compressometer")
+
+
+def equivalent_diameter(kind: str, dims: Mapping[str, float]) -> float:
+    """마찰 보정의 D₀: cylinder = `diameter`, box = 등가 지름 √(4WT/π)(testspec.md §8.9.4 [추정])."""
+    if kind == "cylinder":
+        return float(dims["diameter"])
+    if kind == "box":
+        return math.sqrt(4.0 * float(dims["width"]) * float(dims["thickness"]) / math.pi)
+    raise ValueError(f"equivalent_diameter: unsupported geometry kind {kind!r}")
+
+
+def friction_beta(nu: float, mu: float, D0: float, h0: float, c_beta: float = 0.7) -> float:
+    """β = c_β·ν·μ·D₀/h₀ (K_fric = 1/(1 + β), testspec.md §8.9.4). μ = 0이면 0."""
+    return float(c_beta) * float(nu) * float(mu) * float(D0) / float(h0)
+
+
+def friction_correction_in_range(aspect_ratio_hd: float, mu: float | None, nu: float) -> bool:
+    """보정식 검증 범위 안인가(testspec.md §8.9.4 — h₀/D₀ ∈ [0.5, 2]·μ ≤ 0.2·ν ∈ [0.30, 0.45], 양 끝 포함). μ None은 마찰 없음."""
+    lo, hi = FRICTION_CORRECTION_ASPECT
+    nlo, nhi = FRICTION_CORRECTION_NU
+    ok_mu = mu is None or float(mu) <= FRICTION_CORRECTION_MU_MAX
+    return bool(lo <= aspect_ratio_hd <= hi and ok_mu and nlo <= float(nu) <= nhi)
+
+
 class CompressionTestSpec:
     name: ClassVar[str] = "compression"
-    version: ClassVar[str] = "1.0.0"
+    version: ClassVar[str] = "1.1.0"  # (1.8) MINOR: modulus_kind·elastic_support·elastic_conversion, friction 기본 = friction_default
     matnexus_test_type_keys: ClassVar[tuple[str, ...]] = ("compression",)
     load_mode: ClassVar[str] = "uniaxial_compression"
+    modulus_kind: ClassVar[str] = "compressive"  # (1.8) plugins.md §4.5.1 — 같은 종류끼리만 E 결합(testspec.md §8.9.9)
 
     def __init__(self, options: Mapping[str, Any] | None = None) -> None:
         o = dict(options or {})
@@ -176,6 +427,12 @@ class CompressionTestSpec:
         self.c_bounds = (float(cb[0]), float(cb[1]))
         self.t_end_s = float(o.get("t_end_s", 1.0))
         self.v_explicit = float(o.get("loading_velocity_m_s", 0.5))
+        # (1.8) testspec.md §13.5: friction 생략의 뜻(TestSpec 기본) — fixed(μ 입력 고정, 1.8 기본) | identify(1.7 재현 키 10번)
+        self.friction_default = str(o.get("friction_default") or "fixed")
+        if self.friction_default not in FRICTION_DEFAULTS:
+            raise ValueError(f"friction_default must be one of {FRICTION_DEFAULTS}, got {self.friction_default!r}")
+        self.mu_recommended = _recommended_table(o.get("mu_recommended"))
+        self.elastic_window = str(o.get("elastic_window") or "max_slope_band")  # (1.8) testspec.md §8.9.6 기본 창
         self.test_input: dict[str, Any] = dict(o.get("test_input") or {})
         self._scalar_runs: dict[str, dict[str, float]] = {}
         self._diam0: dict[str, float] = {}
@@ -397,7 +654,7 @@ class CompressionTestSpec:
                     tf = dict(t.get("friction") or {})
                     if tf.get("share_with") is not None:
                         bad = "사슬 공유 금지"
-                    elif tf.get("mode", "identify") == "fixed":
+                    elif friction_mode(tf, self.friction_default) == "fixed":
                         bad = "대상 μ가 fixed"
             if bad:
                 issues.append(_err(E.FRICTION_SHARE_INVALID, f"friction.share_with: {bad}", "friction.share_with"))
@@ -486,7 +743,7 @@ class CompressionTestSpec:
         params: list[ParamSpec] = []
         targets: dict[str, str] = {}
         fr = dict(ti.get("friction") or {})
-        mode = fr.get("mode", "identify") if fr.get("share_with") is None else "shared"
+        mode = friction_mode(fr, self.friction_default)
         if mode == "identify":
             lo = _fnum(fr.get("lower"))
             hi = _fnum(fr.get("upper"))
@@ -703,7 +960,7 @@ class CompressionTestSpec:
                 out[f"flow_eps_{k:02d}"] = e
                 out[f"flow_sig_{k:02d}"] = s
         fr = dict(self.test_input.get("friction") or {})
-        if fr.get("share_with") is None and fr.get("mode", "identify") == "identify":
+        if friction_mode(fr, self.friction_default) == "identify":
             init = _fnum(fr.get("initial"))
             out["mu0"] = self.mu_initial if init is None else init
         return out
@@ -755,3 +1012,72 @@ class CompressionTestSpec:
         tend = self.t_end_s if mode == "implicit" else dend / self.v_explicit
         return {"mo_dend": dend, "mo_tend": tend, "mo_htop": float(mesh.top_z_at_load_m),
                 "mo_hbot": float(mesh.bottom_z_m)}
+
+    # ------------------------------------------------------------------ (1.8) 탄성 직접 산정 (§8.9.4, plugins.md §4.5.1)
+    def elastic_support(self, test_input: Mapping[str, Any], geometry_kind: str,
+                        displacement_source: str) -> str | None:
+        """None = 지원(cylinder·box + 크로스헤드·압축계). 미지원 사유(testspec.md §8.9.1 `not_applicable.reason`):
+        `geometry`(frustum·layered_box·stp·미확정 auto), `channel`(신율계 — 게이지 보정 미측정). 형상을 먼저 본다."""
+        if geometry_kind not in ELASTIC_GEOMETRIES:
+            return "geometry"
+        if displacement_source not in ELASTIC_SOURCES:
+            return "channel"
+        return None
+
+    def _elastic_kind(self, dims: Mapping[str, Any]) -> str:
+        """변환 형상: 시험 입력의 확정 kind(cylinder·box)가 우선, 없으면 치수 키로(diameter → cylinder, width·thickness → box)."""
+        kind = self._kind(self.test_input) if self.test_input else "auto"
+        if kind in ELASTIC_GEOMETRIES:
+            return kind
+        has_d = _fnum(dims.get("diameter")) is not None
+        has_wt = _fnum(dims.get("width")) is not None and _fnum(dims.get("thickness")) is not None
+        if has_d and not has_wt:
+            return "cylinder"
+        if has_wt and not has_d:
+            return "box"
+        raise ValueError(f"elastic_conversion: cannot tell cylinder/box from dims {sorted(dims)} (geometry kind {kind!r})")
+
+    def elastic_conversion(self, data: ElasticInput) -> ElasticConversion:
+        """testspec.md §8.9.4 — 순수 함수(I/O 없음, 결정적, 입력 배열을 바꾸지 않음). 창을 고르거나 회귀하지 않는다.
+
+        λ = h₀/(h₀ − x'), ε = ln λ(= −log1p(−x'/h₀)), σ = F/(A₀·λ^(2ν_k)) — ν_k = ν(운동학 `lateral = poisson`) / 0.5
+        (`incompressible`). A₀ = πD₀²/4(cylinder)·W·T(box). x' ≥ h₀(또는 비유한) 점은 ε·σ = NaN(엔진이 뺀다).
+        K = K_fric = 1/(1 + β), β = c_β·ν·μ·D₀/h₀(box D₀ = √(4WT/π)) — 운동학 `end_friction`이고 μ가 있을 때만(μ = 0이면 β = 0),
+        아니면 K = 1·β·μ 기록 None. `in_range` = h₀/D₀ ∈ [0.5, 2]·μ ≤ 0.2·ν ∈ [0.30, 0.45](μ None은 마찰 없음).
+        치수·ν가 없거나 잘못되면 `ValueError`(엔진 run 실패 `conversion_failed`)."""
+        dims = dict(data.dims)
+        kind = self._elastic_kind(dims)
+        h0 = _fnum(dims.get("height"))
+        A0 = area0(kind, dims)
+        if h0 is None or h0 <= 0 or A0 is None or not A0 > 0:
+            raise ValueError(f"elastic_conversion: compression {kind} needs height and cross-section dims > 0, got {dims}")
+        D0 = equivalent_diameter(kind, dims)
+        nu = _fnum(data.nu)
+        if nu is None:
+            raise ValueError(f"elastic_conversion: nu must be finite, got {data.nu!r}")
+        kin = data.kinematics
+        if kin.lateral == "poisson":
+            nu_k = nu
+        elif kin.lateral == "incompressible":
+            nu_k = 0.5
+        else:
+            raise ValueError(f"elastic_conversion: unknown kinematics.lateral {kin.lateral!r}")
+        x = np.array(data.x, dtype=float)  # 복사 — 입력 배열은 건드리지 않는다
+        F = np.array(data.y, dtype=float)
+        if x.shape != F.shape:
+            raise ValueError(f"elastic_conversion: x and y lengths differ ({x.shape} vs {F.shape})")
+        r = np.where(np.isfinite(x) & (x < h0), x / h0, np.nan)  # x' ≥ h₀·비유한 → NaN
+        eps = -np.log1p(-r)  # ln λ
+        sig = F * np.exp(-2.0 * nu_k * eps) / A0  # F/(A₀·λ^(2ν_k))
+        mu = None if data.mu is None else float(data.mu)
+        beta: float | None = None
+        mu_used: float | None = None
+        K = 1.0
+        if kin.end_friction and mu is not None:
+            beta = friction_beta(nu, mu, D0, h0, data.friction_beta_coeff)
+            K = 1.0 / (1.0 + beta)
+            mu_used = mu
+        return ElasticConversion(
+            quantity="youngs_modulus", strain=eps, stress=sig, kind="true_log_poisson", factor=float(K),
+            corrections={"nu_k": float(nu_k), "friction_beta": beta, "mu_used": mu_used, "shear_factor": None},
+            default_window=self.elastic_window, in_range=friction_correction_in_range(h0 / D0, mu, nu))
