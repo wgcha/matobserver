@@ -11,7 +11,7 @@ MatNexus용 재료 역공학(FEMU) 엔진. 시험 하중–변위 곡선에 LS-D
 | 1차 3점굽힘 | 구현, G2(대리모델 가상 역식별) | 통과 |
 | 2차 압축 | 구현(원기둥·육면체, 마찰 μ 식별), G2-압축(기본 설정) | 통과 |
 | 계약 1.7 | 실솔버·실데이터 대비: 출력 간격 `region`, `max_slope` 직선성 가드, 잡음 비 R 보정, `lsq` 1.1.0, 선택 목적 Φ, joint 예산 하한, 모드 B plastic 2구간, 연속 실패 차단, 라이선스 대기 분류, MatNexus `/source` 원본 직접 조회. G2 전 항목을 1.7 기본 설정으로 재판정 | 통과(O-48, 원인 분리 미발동) |
-| 계약 1.8 | 탄성 직접 산정(`direct` 기본)·모듈러스 종류별 E·카드, 압축 μ 입력 기본(재료 종류별 권장값), MatNexus 채택 탄성률 기록, DB 마이그레이션 1단계(아래 「1.8 변경 요약」) | 구현 완료. G2 재판정(O-49)·femu 비트 재현(O-54)은 독립 판정 진행 중 |
+| 계약 1.8 | 탄성 직접 산정(`direct` 기본)·모듈러스 종류별 E·카드, 압축 μ 입력 기본(재료 종류별 권장값), MatNexus 채택 탄성률 기록, DB 마이그레이션 1단계(아래 「1.8 변경 요약」) | 통과(O-49 13시드 독립 재측정, O-54 femu 비트 재현) |
 | G3 | 실제 LS-DYNA 실행 확인(사내 Windows PC). (1.8) G3-17 direct joint 게이트·G3-18 압축 마찰 보정식 대조 추가 | 다음 단계 — [docs/lsdyna-checklist.md](docs/lsdyna-checklist.md) |
 | G4 | 실시험 곡선 식별, MatNexus 연동(직접 제출 + 수동 반입, G4-1·G4-2·(1.8) G4-3 기본 창) | G3 이후 — [docs/matnexus-integration.md](docs/matnexus-integration.md) |
 
