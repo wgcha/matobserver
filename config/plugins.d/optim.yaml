@@ -57,28 +57,33 @@ plugins:
     defaults:
       node_spacing: geometric
   # ---- test_spec (testspec.md §10) ----
+  # (1.8) 탄성 직접 산정 선택 속성·메서드(modulus_kind·elastic_support·elastic_conversion, plugins.md §4.5.1).
+  # 기본 창(elastic_window)·압축 μ 기본(friction_default·mu_recommended)은 설정 testspec.<name>.* 를 엔진이 옵션으로 주입한다 —
+  # 여기 defaults 에 두면 설정을 덮으므로 두지 않는다. bending 은 MINOR 대상이지만 1.0.0 유지(상속 대역 등록 — 클래스 주석).
   - type: test_spec
     name: bending
     class: "matobserver.testspecs.bending:BendingTestSpec"
     version: "1.0.0"
     enabled: true
-  # (1.4) 2차 압축 (testspec.md §13)
+  # (1.4) 2차 압축 (testspec.md §13). (1.8) 1.1.0: 위와 같음 + friction 생략 = friction_default(1.8 기본 fixed, testspec.md §13.5)
   - type: test_spec
     name: compression
     class: "matobserver.testspecs.compression:CompressionTestSpec"
-    version: "1.0.0"
+    version: "1.1.0"
     enabled: true
   # ---- solver: 대리모델 (계약 테스트 기준 구현, G2) ----
+  # (1.8) 탄성 운동학 선언 elastic_kinematics = (incompressible, false, false) (plugins.md §4.2.1, 계약 S20).
+  # surrogate_beam 은 MINOR 대상이지만 1.0.0 유지(상속 대역 등록 — 클래스 주석)
   - type: solver
     name: surrogate_beam
     class: "matobserver.solvers.surrogate.adapter:SurrogateBeamAdapter"
     version: "1.0.0"
     enabled: true
-  # (1.4) 압축 대리모델 (plugins.md §4.2.1, G2-압축). 굽힘 케이스는 surrogate_beam 해석 모듈 재사용
+  # (1.4) 압축 대리모델 (plugins.md §4.2.1, G2-압축). 굽힘 케이스는 surrogate_beam 해석 모듈 재사용. (1.8) 1.1.0: 위와 같은 선언
   - type: solver
     name: surrogate_compression
     class: "matobserver.solvers.surrogate.compression:SurrogateCompressionAdapter"
-    version: "1.0.0"
+    version: "1.1.0"
     enabled: true
     defaults:
       sticking_mu: 0.5

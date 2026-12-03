@@ -302,6 +302,12 @@ def test_t12_geometry_dimensions_and_kind(plugin_name, make_plugin, registry, fl
 
 def test_t13_param_space_friction(plugin_name, make_plugin):
     ts = _cmp(plugin_name, make_plugin)
+    # (1.8) friction 생략 = TestSpec 기본 `friction_default`(1.8 기본 fixed — testspec.md §13.5): μ 변수 없음
+    assert ts.param_space({"friction": None}, CMP_MANIFEST).params == ()
+    assert ts.param_targets() == {}
+    # 1.4–1.7 동작(생략 = 식별)은 1.7 재현 설정 friction_default: identify
+    ts = make_plugin({"test_input": {"test_key": "t1", "test_type": "compression", "geometry": {"kind": "cylinder"}},
+                      "friction_default": "identify"})
     sp = ts.param_space({"friction": None}, CMP_MANIFEST)
     (p,) = sp.params
     assert (p.name, p.stage, p.lower, p.upper, p.initial, p.scale) == ("mu", "plastic", 0.0, 0.5, 0.1, "linear")

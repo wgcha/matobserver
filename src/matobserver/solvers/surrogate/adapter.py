@@ -11,6 +11,9 @@ LS-DYNA 없이 3점굽힘 F-δ를 보 이론 + 섬유 단면 탄소성 모델(`b
   `time`. 강체 압자·지그 컴플라이언스 없음 → 압자 변위 = 중앙 처짐.
 * 실패 모사(계약 테스트 S4·S7·S9용): 옵션 또는 매니페스트 `surrogate: {force_state: error|diverged, fail_implicit: true,
   simulated_runtime_s: <s>, mass_scaling: true}`. `simulated_runtime_s > timeout_s`면 `TIMEOUT`(부분 곡선).
+* (1.8) 탄성 운동학 선언 `ELASTIC_KINEMATICS` = (`incompressible`, false, false)(plugins.md §4.2·§4.2.1, testspec.md §8.9.7):
+  굽힘은 Euler 보(전단 변형·지지 압입 없음 → `beam_shear = false`), 압판 마찰·횡변형은 굽힘에 없다. 대리모델 G2가 설정 변경
+  없이 무보정 해석식 E로 판정되게 한다. `surrogate_compression`도 같은 선언.
 """
 
 from __future__ import annotations
@@ -29,6 +32,7 @@ from matobserver.core.types import (
     CancelToken,
     CurveData,
     ElasticBlock,
+    ElasticKinematics,
     Extracted,
     NeutralMaterial,
     PreparedRun,
@@ -46,6 +50,10 @@ from .beam import Section, Uniaxial, three_point_bending
 from .kfile import part_bboxes
 
 IncompatibleCase = getattr(_errors, "IncompatibleCase", IncompatibleMaterial)  # plugins.md §4.2 (1.4)
+
+#: (1.8) 대리모델 탄성 운동학 선언(plugins.md §4.2.1): 체적 보존 횡변형·압판 마찰 항 없음(탄성 구간 φ = 0)·Euler 보
+ELASTIC_KINEMATICS = ElasticKinematics(lateral="incompressible", end_friction=False, beam_shear=False)
+
 CASE_FILE = "surrogate_case.json"
 RESULT_FILE = "surrogate_result.json"
 UNIAXIAL_FILE = "surrogate_uniaxial.json"
@@ -75,6 +83,8 @@ def _plain(obj: Any) -> Any:
 
 class SurrogateBeamAdapter:
     name: ClassVar[str] = "surrogate_beam"
+    # (1.8) elastic_kinematics 선언은 MINOR 대상(plugins.md §4.2)이지만 1.0.0 유지 — 이 클래스를 상속해 version 을 물려받는
+    # Backend 시험 대역 솔버가 1.0.0 으로 등록돼 있어(레지스트리 version 일치 검사) 대역이 version 을 명시하면 올린다
     version: ClassVar[str] = "1.0.0"
 
     def __init__(self, options: Mapping[str, Any] | None = None) -> None:
@@ -91,6 +101,7 @@ class SurrogateBeamAdapter:
             extension_keys=frozenset(),
             unit_system=UNIT_SYSTEM,
             supports_overrides=True,
+            elastic_kinematics=ELASTIC_KINEMATICS,
         )
 
     def solver_version(self) -> str | None:

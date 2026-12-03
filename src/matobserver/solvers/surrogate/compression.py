@@ -13,6 +13,10 @@ LS-DYNA 없이 G2-압축(module-boundaries.md §5.3 O-22–O-28·O-37)을 통과
     F = σ·A·(1 + μ_eff·φ·d_u/(3h))
     D_max = d_u·(1 + c_b·μ_eff·(d_u/h)·εp)            (cylinder만)
 
+(1.8) 탄성 운동학 선언(`ELASTIC_KINEMATICS`, plugins.md §4.2.1) = (`incompressible`, false, false): 탄성 구간도 체적 보존
+단면(A = A₀·h₀/h)이고 εp = 0이면 φ = 0이라 마찰 항이 없다 — 탄성 구간 하중은 μ와 무관(계약 S20: μ 0·0.1·0.3 무잡음 곡선이
+탄성 구간에서 비트 동일). 엔진은 이 선언대로 직접 산정 보정(ν_k = 0.5, K_fric = 1)을 고른다(testspec.md §8.9.7).
+
 층상(계약 해석, 반환 보고): stack z(직렬)는 층들이 같은 「무마찰 하중」 P = σ_i·A_i 를 받고 δ = Σ δ_i, 마찰 보정 계수는
 전체 h = Σh_i, A = A₀·H₀/h, 두께 가중 평균 εp로 F = P·(1 + μ_eff·φ·d_u/(3h)). stack y(병렬)는 같은 ε에서
 P = Σ σ_i·A₀_i·e^ε, φ는 면적 가중 평균 εp.
@@ -47,7 +51,7 @@ from matobserver.core.types import (
 )
 from matobserver.core.units import UNIT_SYSTEM
 
-from .adapter import CASE_FILE, MAX_POINTS, RESULT_FILE, SurrogateBeamAdapter, _dump, _plain
+from .adapter import CASE_FILE, ELASTIC_KINEMATICS, MAX_POINTS, RESULT_FILE, SurrogateBeamAdapter, _dump, _plain
 from .beam import Uniaxial
 from .kfile import part_bboxes
 
@@ -171,7 +175,7 @@ def compress_layers(layers: list[tuple[str, float, float]], unis: Mapping[str, U
 # ======================================================================================
 class SurrogateCompressionAdapter(SurrogateBeamAdapter):
     name: ClassVar[str] = "surrogate_compression"
-    version: ClassVar[str] = "1.0.0"
+    version: ClassVar[str] = "1.1.0"  # (1.8) MINOR: capabilities().elastic_kinematics 선언
 
     def __init__(self, options: Mapping[str, Any] | None = None) -> None:
         super().__init__(options)
@@ -182,7 +186,8 @@ class SurrogateCompressionAdapter(SurrogateBeamAdapter):
         return _caps(analysis_modes=frozenset({"implicit", "explicit"}), extractors=EXTRACTORS,
                      material_keywords=frozenset({"MAT_001", "MAT_024"}), extension_keys=frozenset(),
                      unit_system=UNIT_SYSTEM, supports_overrides=False, card_format=None,
-                     model_dimensions=frozenset({"3d", "axisym"}), material_families=frozenset({"j2_plasticity"}))
+                     model_dimensions=frozenset({"3d", "axisym"}), material_families=frozenset({"j2_plasticity"}),
+                     elastic_kinematics=ELASTIC_KINEMATICS)
 
     def solver_version(self) -> str | None:
         return f"surrogate_compression {self.version}"
