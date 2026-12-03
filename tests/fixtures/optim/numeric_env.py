@@ -9,8 +9,11 @@
 * numpy·scipy 판(번들 OpenBLAS 판 포함)과 numpy SIMD 디스패치 대상.
 * OS·libc(libm 초월함수), Python 부 판(3.12부터 내장 `sum()`이 보정 합산).
 
-그래서 기준값과 함께 만든 환경의 서명(`numeric_env()`)을 저장하고, 시험은 **같은 환경이면 비트 비교**, 다르면 이산 값
-(평가 수·종료 사유·best 순번·채택 여부)은 그대로, 실수 값은 `REL_TOL`로 비교한다(`same_env`, `assert_matches_reference`).
+그래서 기준값과 함께 만든 환경의 서명(`numeric_env()`)을 저장하고, 시험은 **같은 환경이면 비트 비교**, 다르면 이산 값은
+그대로, 실수 값은 `REL_TOL`로 비교한다(`same_env`, `assert_matches_reference`). 다른 환경에서 비교하는 값은 시험마다 다르다:
+O-44 (f)(`HEAD_16`)는 단계별 종료 사유·평가 수·best 순번·채택 여부와 history 길이 그대로 + J 상대 `REL_TOL`, O-54·O-58 (f)
+(`o54_snapshot.assert_reference` — 결과·history 지문은 비교하지 않음)는 총 평가 수 그대로 + J 상대 `REL_TOL`뿐이다(종료
+사유·best 순번은 비교하지 않음). 기준 환경이면 `ReferenceEnvWarning`이 나지 않는다 — 경고가 나면 비트 비교를 하지 않은 것.
 GitHub Actions 러너는 CPU 종류가 실행마다 다를 수 있어 비트 비교는 기준 환경(개발 컨테이너)에서만 성립한다.
 """
 
