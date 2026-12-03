@@ -16,6 +16,17 @@
   (최상위 run_id, context = `specimen_meta.source_fallback`) + `CURVE_DOWNSAMPLED_INPUT`. 적용 모드는 해석된 요청(`request_hash`)에 넣는다.
 * (1.7) inline run 은 채널당 점 수 > `api.inline_max_points` 이면 400 `CURVE_TOO_MANY_POINTS`(context `{run_key, points, limit}`),
   `curve_source = downsampled` 면 경고 `CURVE_DOWNSAMPLED_INPUT`.
+* (1.8) 탄성 직접 산정 요청 `elastic`(api.md §4.6.2·§4.7): ① `window`·`user_window` 모양(`ELASTIC_WINDOW_INVALID`, context `{reason}`),
+  ⑤ 모드 A MatNexus run 의 채택 탄성률·선언 물성 조회(api.md §4.5.3 — `specimen_meta.matnexus_elastic`, 실패 무해),
+  `source = matnexus_adopted` 출처 조건: ⑧(`method_femu`·`not_applicable`(모드 B)·`conflicts_fixed_value`)은 조회 **전**에 잡 단위,
+  ①–⑦은 ⑤ 직후 run 마다 첫 위반(`ELASTIC_SOURCE_UNAVAILABLE`), 충족이면 해석된 요청에 `elastic.adopted = {run_id: {result_id, value}}`.
+  명시 `method = direct` 의 적용 조건(⑨ `ELASTIC_METHOD_UNSUPPORTED`)과 ⑧ `not_applicable` 의 (b)–(d) 사유(형상·채널·운동학·준정적)는
+  엔진 `preflight` 의 Issue 로 받는다(적용 조건 판정은 엔진 소유 — module-boundaries.md §11). 해석된 `elastic`
+  (`{method, method_requested, window, user_window, source[, adopted]}`)은 해석된 요청(`request_hash`)과 `CalibrationSpec.elastic` 에.
+* (1.8) 압축 μ 해석(api.md §4.6 「압축 μ 해석」, testspec.md §13.5): ⑤ 직후 압축 시험마다 `_resolve_test_friction` 한 곳에서 TestSpec 의
+  순수 함수(`EngineHooks.resolve_friction` = `testspecs.compression.resolve_friction`, Impl-Optim)를 부른다. Backend 는 입력(요청 friction,
+  설정, 슬롯 `material_class`, MatNexus 재료군 유도 함수 — 재료당 1회 조회·별칭)과 결과 반영(해석된 friction -> 해석된 요청·스냅샷,
+  400 `FRICTION_VALUE_REQUIRED`(⑤ 실패처럼 뒤 단계 건너뜀), E3 경고 `FRICTION_RECOMMENDED_USED`)만 맡는다.
 """
 
 from __future__ import annotations
@@ -40,7 +51,7 @@ from ..api.schemas import (
     CalibrationRequest,
 )
 from ..core import errors as E
-from ..core.config import Config
+from ..core.config import Config, normalize_material_label
 from ..core.errors import MatObserverError, UnknownPluginError
 from ..core.hashing import sha256_json
 from ..core.registry import Registry
@@ -53,6 +64,7 @@ from ..core.types import (
     neutral_material_violations,
 )
 from ..jobs.files import FileService
+from ..matnexus import elastic_reference as ER
 from ..matnexus.client import MatNexusClient, RunNotFound, RunUnreadable, UpstreamUnavailable
 from ..matnexus.normalize import SCALAR_KEYS, InlineRunError, normalize_inline_run
 from ..matnexus.source import CURVE_DOWNSAMPLED, SourceContentError
@@ -61,7 +73,7 @@ from ..testspecs import compression as _compression_spec
 from ..recipes.cards import CardBlocksError, neutral_from_card_blocks
 from ..recipes.repository import ACTIVE, RETIRED, RecipeRepository
 from ..recipes.static_check import ELFORMS
-from .errors import CONTEXT_CODES, ROUTING_KEYS, ValidationFailed, make_detail, sort_details
+from .errors import CONTEXT_CODES, ValidationFailed, context_of, make_detail, sort_details
 from .hooks import EngineHooks
 from .spec import build_spec, geometry_spec_from_dict, run_to_json
 
@@ -73,8 +85,14 @@ _KIND_DIRECT: dict[str, frozenset[str]] = {
 }
 #: (1.4) 압축 box·layered_box `dimensions` 에 허용하는 키 (굽힘 키 혼입 -> GEOMETRY_DIMENSION_INVALID)
 _COMPRESSION_BOX_KEYS = frozenset({"width", "thickness", "height"})
-#: μ 를 식별하는 것이 TestSpec 기본인 시험 (testspec.md §13.5). TestSpec 클래스 속성 `default_friction_mode` 가 있으면 그것이 우선.
+#: μ 를 식별하는 것이 TestSpec 기본인 시험 (1.4–1.7, testspec.md §13.5). TestSpec 클래스 속성 `default_friction_mode` 가 있으면 그것이
+#: 우선. (1.8) 압축은 설정 `testspec.compression.friction_default`(기본 `fixed` — μ 입력, 1.7 재현 `identify`)가 이 값을 대신한다.
 _DEFAULT_FRICTION_MODE = {"compression": "identify"}
+#: (1.8) 시험 종류 -> 모듈러스 종류 (TestSpec 클래스 속성 `modulus_kind` 가 없을 때, plugins.md §4.5.1)
+_MODULUS_KIND = {"bending": "flexural", "compression": "compressive"}
+#: (1.8) FRICTION_VALUE_REQUIRED 안내 (api.md §7.4)
+_FRICTION_VALUE_REQUIRED_MSG = ("압축 시험 {tk}의 마찰계수 μ를 정할 수 없습니다 — tests[].friction.value(예: 플라스틱 0.05, 금속 0.3, 고무 0.4) "
+                                "또는 materials.slots[].material_class(polymer | metal | elastomer)를 입력하세요")
 #: 같은 코드는 field 가 달라도 한 건만 남기는 코드 (Backend 와 TestSpec.validate 가 같은 사유를 각자 낼 수 있다)
 _LOOSE_DEDUPE_CODES = frozenset({E.EXTENSOMETER_INVALID, E.SCALAR_INPUT_INVALID, E.SCALAR_RESPONSE_UNSUPPORTED,
                                  E.FRICTION_SHARE_INVALID, E.COMPLIANCE_IDENTIFY_UNSUPPORTED, E.GEOMETRY_KIND_AMBIGUOUS})
@@ -129,7 +147,8 @@ class PreflightServices:
         p.mkdir(parents=True, exist_ok=True)
         return p
 
-    def add_artifact(self, path: Path, kind: str, *, slot: str | None = None, test_key: str | None = None) -> str:
+    def add_artifact(self, path: Path, kind: str, *, slot: str | None = None, test_key: str | None = None,
+                     modulus_kind: str | None = None) -> str:
         raise RuntimeError("preflight 중에는 artifact 를 만들 수 없습니다.")
 
     def record_eval(self, item: Mapping[str, Any]) -> None:
@@ -162,12 +181,12 @@ def _loc(loc: Sequence[Any]) -> str:
     return out
 
 
-#: (1.7) context 를 싣는 경고 코드 (result.md §4.10 — 1.6 이하 코드는 context 없음)
-_WARNING_CONTEXT_CODES = E.WARNING_CODES_1_7
+#: (1.7) context 를 싣는 경고 코드 (result.md §4.10 — 1.6 이하 코드는 context 없음). (1.8) 새 경고 6종도 context 가 있다
+_WARNING_CONTEXT_CODES = E.WARNING_CODES_1_7 | E.WARNING_CODES_1_8
 
 
-def _extra_context(ctx: Mapping[str, Any]) -> dict[str, Any]:
-    return {k: v for k, v in ctx.items() if k not in ROUTING_KEYS}
+def _extra_context(code: str, ctx: Mapping[str, Any]) -> dict[str, Any]:
+    return context_of(code, ctx)
 
 
 def _issue_detail(issue: Issue, default_test_key: str | None = None) -> dict[str, Any]:
@@ -175,7 +194,7 @@ def _issue_detail(issue: Issue, default_test_key: str | None = None) -> dict[str
     return make_detail(issue.code, issue.message, field=issue.field,
                        test_key=ctx.get("test_key", default_test_key), run_id=ctx.get("run_id"),
                        slot=ctx.get("slot"), param=ctx.get("param"),
-                       context=_extra_context(ctx) if issue.code in CONTEXT_CODES else None)
+                       context=_extra_context(issue.code, ctx) if issue.code in CONTEXT_CODES else None)
 
 
 def _issue_warning(issue: Issue, default_test_key: str | None = None) -> dict[str, Any]:
@@ -188,7 +207,7 @@ def _issue_warning(issue: Issue, default_test_key: str | None = None) -> dict[st
         if ctx.get(k) is not None:
             w[k] = ctx[k]
     if issue.code in _WARNING_CONTEXT_CODES:
-        w["context"] = _extra_context(ctx)
+        w["context"] = _extra_context(issue.code, ctx)
     return w
 
 
@@ -224,6 +243,15 @@ class _Validator:
         self.mn_cache: dict[tuple[Any, ...], RunRecord] = {}
         self.source_modes: dict[str, str] = {}  # test_key -> 적용 source_fetch (MatNexus run 시험만)
         self.explicit: dict[str, Any] = {"enabled": False}
+        # (1.8) 탄성 직접 산정 요청 해석·MatNexus 대조값 조회 (api.md §4.5.3·§4.6.2)
+        self.elastic_method: str = "femu"
+        self.elastic_source: str = "computed"
+        self.elastic_lookup: str | None = None  # fetch_run_record(elastic_reference=) — None·disabled·record·require
+        self.source_blocked = False  # 출처 조건 ⑧ 위반(조회 전 400)
+        self.elastic_adopted: dict[str, dict[str, Any]] | None = None
+        # (1.8) 압축 μ 해석: test_key -> (해석된 friction, 출처 "test"|"top"|"default")
+        self.resolved_friction: dict[str, tuple[dict[str, Any], str]] = {}
+        self.family_cache: dict[str, str | None] = {}  # material_id -> MatNexus 재료군 라벨 (요청 하나에서 재료당 1회)
 
     # ---------------------------------------------------------------- 도우미
     def err(self, code: str, message: str, field: str | None = None, **ctx: Any) -> None:
@@ -289,6 +317,7 @@ class _Validator:
             return False
         self.req = model.model_dump(mode="json", exclude_none=True)
         self.shorthand = prefix_strip
+        self._step1_elastic()
         # 개수 제약
         a = self.cfg
         if not 1 <= len(model.tests) <= a.get("api.max_tests_per_job"):
@@ -337,6 +366,29 @@ class _Validator:
                 if k not in seen_keys:
                     self.err(E.SCHEMA_INVALID, f"explicit_check.tests 의 {k!r} 는 tests 에 없습니다.", "explicit_check.tests")
         return not self.has_error_in([1])
+
+    def _step1_elastic(self) -> None:
+        """(1.8) `elastic.window`·`user_window` 모양 (api.md §4.6.2·§7.4 `ELASTIC_WINDOW_INVALID`, context `{reason}`)."""
+        el = self.req.get("elastic") or {}
+        win, uw = el.get("window"), el.get("user_window")
+        reason: str | None = None
+        msg = ""
+        if win == "user" and uw is None:
+            reason, msg = "missing_user_window", "elastic.window = user 이면 elastic.user_window 가 필요합니다."
+        elif win != "user" and uw is not None:
+            reason, msg = "unexpected_user_window", "elastic.user_window 는 elastic.window = user 일 때만 쓸 수 있습니다."
+        elif uw is not None:
+            keys = list(uw)
+            if len(keys) != 1:
+                reason, msg = "axis", f"elastic.user_window 는 strain·stress·displacement 중 키 하나여야 합니다 (지금 {len(keys)}개)."
+            else:
+                lo, hi = (uw[keys[0]] + [None, None])[:2]
+                finite = all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in (lo, hi))
+                if not (finite and 0 <= lo < hi):
+                    reason, msg = "range", f"elastic.user_window.{keys[0]} 는 0 <= lo < hi 인 유한한 두 수여야 합니다."
+        if reason is not None:
+            self.err(E.ELASTIC_WINDOW_INVALID, msg, "elastic.user_window" if reason != "missing_user_window" else "elastic.window",
+                     context={"reason": reason})
 
     def _step1_test_v14(self, t: Mapping[str, Any], base: str, key: str) -> None:
         """(1.4) 시험 단위 요청 필드의 구조 검사: 기하 필드 조합, run_scalars, extensometer, compliance."""
@@ -614,14 +666,15 @@ class _Validator:
             select_x, sig = self._x_selector(t)
             for j, rid in enumerate(t["test_run_ids"]):
                 f = f"{pre}test_run_ids[{j}]"
-                key = (rid, mode) if mode == "off" else (rid, mode, sig)
+                key = ((rid, mode) if mode == "off" else (rid, mode, sig)) + (self.elastic_lookup,)
                 if key in self.mn_cache:
                     runs.append(self.mn_cache[key])
                     continue
                 if client is None:
                     raise UpstreamUnavailable("MatNexus 클라이언트가 설정되지 않았습니다.")
                 try:
-                    rec = client.fetch_run_record(rid, source_fetch=mode, select_x=select_x)
+                    rec = client.fetch_run_record(rid, source_fetch=mode, select_x=select_x,
+                                                  **({"elastic_reference": self.elastic_lookup} if self.elastic_lookup else {}))
                 except RunNotFound:
                     self.err(E.RUN_NOT_FOUND, f"MatNexus 에서 시험 run 을 찾을 수 없습니다: {rid}", f, test_key=tk, run_id=rid)
                     ok = False
@@ -801,14 +854,21 @@ class _Validator:
 
     # ---------------------------------------------------------------- (1.4) 마찰 해석
     def _friction_for(self, t: Mapping[str, Any]) -> tuple[dict[str, Any], str]:
-        """(해석된 friction, 출처 "test"|"top"|"default"). 우선순위: 시험별 > 최상위 > TestSpec 기본 (api.md §4.2·A-9)."""
+        """(해석된 friction, 출처 "test"|"top"|"default"). 우선순위: 시험별 > 최상위 > TestSpec 기본 (api.md §4.2·A-9).
+        (1.8) ⑤ 직후 압축 μ 해석이 끝난 시험은 그 결과(출처는 해석 입력의 출처)."""
+        if t["test_key"] in self.resolved_friction:
+            fr, src = self.resolved_friction[t["test_key"]]
+            return dict(fr), src
         if t.get("friction") is not None:
             return dict(t["friction"]), "test"
         top = self.req.get("friction")
         if top is not None:
             return {k: v for k, v in top.items() if k != "share_with"}, "top"
         spec = self.specs.get(t["test_key"])
-        mode = getattr(spec, "default_friction_mode", None) or _DEFAULT_FRICTION_MODE.get(t["test_type"], "fixed")
+        default = _DEFAULT_FRICTION_MODE.get(t["test_type"], "fixed")
+        if t["test_type"] == "compression":  # (1.8) 압축 friction 생략의 뜻 = 설정 (testspec.md §13.5)
+            default = str(self.cfg.get("testspec.compression.friction_default"))
+        mode = getattr(spec, "default_friction_mode", None) or default
         return {"mode": mode}, "default"
 
     def _emits_mu(self, spec: Any, t: Mapping[str, Any], manifest: Mapping[str, Any]) -> bool:
@@ -818,6 +878,204 @@ class _Validator:
             return any(p.name == "mu" for p in spec.param_space(probe, manifest).params)
         except Exception:  # noqa: BLE001
             return t["test_type"] in _DEFAULT_FRICTION_MODE
+
+    # ================================================================ (1.8) 탄성 요청 해석·출처 조건 ⑧ (⑤ 조회 전)
+    def elastic_setup(self) -> None:
+        """방법·출처 해석(요청 > 설정)과 출처 조건 ⑧(조회 전, 잡 단위 — api.md §4.5.3), ⑤ 대조값 조회 모드.
+
+        ⑧ 중 Backend 가 조회 전에 아는 것만 여기서 본다: `method_femu`(요청 또는 설정 `femu`) → `not_applicable`(모드 B — testspec.md
+        §8.9.1 (a)) → `conflicts_fixed_value`(identify 슬롯 `params.E.fixed_value`). (b)–(d) 적용 밖(형상·채널·운동학·준정적)은 엔진
+        적용 조건 판정이라 엔진 preflight 가 낸다. 위반이면 대조값을 조회하지 않는다."""
+        el = self.req.get("elastic") or {}
+        self.elastic_method = str(el.get("method") or self.cfg.get("engine.elastic_method"))
+        self.elastic_source = str(el.get("source") or "computed")
+        mode_a = self.req["materials"]["mode"] == "A"
+        if self.elastic_source == "matnexus_adopted":
+            reason = None
+            if self.elastic_method == "femu":
+                reason = "method_femu"
+            elif not mode_a:
+                reason = "not_applicable"
+            elif any(s["role"] == "identify" and ((s.get("params") or {}).get("E") or {}).get("fixed_value") is not None
+                     for s in self.req["materials"]["slots"]):
+                reason = "conflicts_fixed_value"
+            if reason is not None:
+                why = {"method_femu": "탄성 방식이 femu 입니다 (MatNexus 채택 탄성률은 direct 에서만 출처로 쓸 수 있음)",
+                       "not_applicable": "직접 산정 적용 밖 잡입니다 (모드 B)",
+                       "conflicts_fixed_value": "params.E.fixed_value 와 함께 쓸 수 없습니다"}[reason]
+                self.err(E.ELASTIC_SOURCE_UNAVAILABLE, f"elastic.source = matnexus_adopted 를 쓸 수 없습니다: {why}.", "elastic.source",
+                         context=ER.source_context(None, reason))
+                self.source_blocked = True
+        if not mode_a or self.source_blocked:
+            self.elastic_lookup = None  # 모드 B 는 조회하지 않는다(B-42 (k))
+        elif self.elastic_source == "matnexus_adopted":
+            self.elastic_lookup = "require"
+        elif bool(self.cfg.get("matnexus.elastic_reference_fetch")):
+            self.elastic_lookup = "record"
+        else:
+            self.elastic_lookup = "disabled"
+
+    def elastic_resolved(self) -> dict[str, Any]:
+        """해석된 요청 `elastic`(api.md §4.6.2 — 기본값 채움) = `CalibrationSpec.elastic`. `method_requested` = 요청 값(생략 null —
+        명시 direct 의 적용 조건 400 과 설정 기본 direct 의 femu 전환을 엔진이 가른다, result.md §4.14)."""
+        el = self.req.get("elastic") or {}
+        out: dict[str, Any] = {"method": self.elastic_method, "method_requested": el.get("method"), "window": el.get("window"),
+                               "user_window": el.get("user_window"), "source": self.elastic_source}
+        if self.elastic_adopted is not None:
+            out["adopted"] = self.elastic_adopted
+        return out
+
+    def _modulus_kind(self, t: Mapping[str, Any]) -> str | None:
+        try:
+            cls = self.reg.plugin_class("test_spec", t["test_type"])
+        except Exception:  # noqa: BLE001
+            cls = None
+        return getattr(cls, "modulus_kind", None) or _MODULUS_KIND.get(t["test_type"])
+
+    def _combine_targets(self) -> dict[str, list[str]]:
+        """출처 조건의 결합 대상 U_k(testspec.md §8.9.9) — E3 에서 아는 규칙만: 종류 k 시험에서 ① 미교정 압축(크로스헤드·C 없음, 같은
+        종류에 교정 시험이 있을 때) → ② μ 식별 압축(사용자 입력 μ 압축이 남을 때) → ③ 권장값 압축(같은 조건). 빼면 비는 규칙은 적용하지
+        않는다. 시험 실패(§8.9.8)는 잡 실행 중에야 알므로 모든 시험을 남은 것으로 본다(보수적 — 더 많은 run 이 조건을 만족해야 함)."""
+        groups: dict[str, list[tuple[str, bool, str | None]]] = {}
+        for t in self.req["tests"]:
+            kind = self._modulus_kind(t)
+            tk = t["test_key"]
+            if kind is None or tk not in self.recipe_rows or tk not in self.tests_runs:
+                continue
+            uncal, mu = False, None
+            if t["test_type"] == "compression":
+                man = self.recipe_rows[tk]["manifest"]
+                comp = man.get("compliance") or {}
+                crosshead = self._resolved_channel(t, self.tests_runs.get(tk, [])) == "displacement"
+                uncal = crosshead and comp.get("value_m_per_n") is None and (t.get("compliance") or {}).get("mode") != "identify"
+                fr, _ = self._friction_for(t)
+                if fr.get("share_with") is not None or fr.get("mode") == "identify":
+                    mu = "identified"
+                elif str(fr.get("source", "")).startswith("recommended_"):
+                    mu = "recommended"
+                elif fr.get("value") is not None:
+                    mu = "input"
+                else:
+                    mu = "recipe"
+            groups.setdefault(kind, []).append((tk, uncal, mu))
+        out: dict[str, list[str]] = {}
+        for kind, U in groups.items():
+            if any(u for _, u, _ in U) and not all(u for _, u, _ in U):
+                U = [x for x in U if not x[1]]
+            if any(m == "input" for _, _, m in U):
+                U = [x for x in U if x[2] not in ("identified", "recommended")]
+            out[kind] = [tk for tk, _, _ in U]
+        return out
+
+    def step5_elastic_source(self) -> None:
+        """(1.8) ⑤ 직후 `elastic.source = matnexus_adopted` 출처 조건 ①–⑦(api.md §4.5.3): 종류 k 마다 U_k 의 모든 run, run 마다 번호 순
+        첫 위반을 사유로 400 `ELASTIC_SOURCE_UNAVAILABLE`(details[].run_id). 모두 충족이면 `elastic.adopted = {run_id: {result_id, value}}`."""
+        if self.elastic_source != "matnexus_adopted" or self.source_blocked:
+            return
+        by_key = {t["test_key"]: (i, t) for i, t in enumerate(self.req["tests"])}
+        adopted: dict[str, dict[str, Any]] = {}
+        bad = False
+        for kind, keys in self._combine_targets().items():
+            for tk in keys:
+                i, t = by_key[tk]
+                inline = t.get("inline_runs") is not None
+                for j, r in enumerate(self.tests_runs.get(tk, [])):
+                    rec = None if inline else (r.specimen_meta or {}).get("matnexus_elastic")
+                    ok, why = ER.eligibility(rec, inline=inline)
+                    if not ok:
+                        reason = why or "not_adopted"
+                        f = self.field_prefix(i) + (f"inline_runs[{j}]" if inline else f"test_run_ids[{j}]")
+                        self.err(E.ELASTIC_SOURCE_UNAVAILABLE,
+                                 f"run 의 MatNexus 채택 탄성률을 {kind} E 출처로 쓸 수 없습니다 (사유 {reason}).", f,
+                                 test_key=tk, run_id=r.run_id, context=ER.source_context(rec, reason))
+                        bad = True
+                    elif rec is not None:
+                        adopted[r.run_id] = {"result_id": rec["result_id"], "value": rec["value"]}
+        if not bad:
+            self.elastic_adopted = adopted
+
+    # ================================================================ (1.8) ⑤ 직후 압축 μ 해석
+    def step5_friction(self) -> None:
+        """압축 시험마다 μ 해석(api.md §4.6 「압축 μ 해석」). 굽힘 등 μ 를 쓰지 않는 시험은 1.7 그대로."""
+        for i, t in enumerate(self.req["tests"]):
+            tk = t["test_key"]
+            if t["test_type"] != "compression" or tk not in self.tests_runs or tk not in self.recipe_rows:
+                continue
+            self._resolve_test_friction(i, t)
+
+    def _resolve_test_friction(self, i: int, t: Mapping[str, Any]) -> None:
+        """N-B 순수 함수 호출 경계(validation/hooks.py `ResolveFriction` 규약). 함수가 없으면: 1.7 재현 설정(`friction_default:
+        identify`)은 해석하지 않는다(1.7 그대로 — 생략 = 식별, 값 없는 fixed = 레시피 fric), 1.8 기본은 서버 구성 오류(500)."""
+        tk = t["test_key"]
+        top = self.req.get("friction")
+        if t.get("friction") is not None:
+            fr, src = dict(t["friction"]), "test"
+        elif top is not None:
+            fr, src = {k: v for k, v in top.items() if k != "share_with"}, "top"
+        else:
+            fr, src = None, "default"
+        fd = str(self.cfg.get("testspec.compression.friction_default"))
+        fn = self.ctx.hooks.resolve_friction
+        if fn is None:
+            if fd == "identify":
+                return
+            raise MatObserverError("압축 μ 해석 함수(testspecs.compression.resolve_friction)가 없습니다.", code=E.INTERNAL_ERROR)
+        res = fn(fr, friction_default=fd, mu_recommended=dict(self.cfg.get("testspec.compression.mu_recommended")),
+                 slot_classes=self._slot_classes(tk), derive_class=lambda: self._derive_class(tk, t))
+        error = getattr(res, "error", None)
+        if error is not None:
+            self.err(E.FRICTION_VALUE_REQUIRED, _FRICTION_VALUE_REQUIRED_MSG.format(tk=tk), self.field_prefix(i) + "friction",
+                     test_key=tk, context={"reason": error, **dict(getattr(res, "error_context", None) or {})})
+            return
+        resolved = getattr(res, "friction", None)
+        if resolved is not None:
+            self.resolved_friction[tk] = (dict(resolved), src)
+        wctx = getattr(res, "warning_context", None)
+        if wctx is not None:
+            w = dict(wctx)
+            self.warn(E.FRICTION_RECOMMENDED_USED,
+                      f"압축 시험 {tk}의 μ 가 요청에 없어 재료 종류 {w.get('material_class')} 의 권장값 {w.get('mu')} 를 썼습니다 "
+                      "(실제 μ 를 알면 tests[].friction.value 로 입력하세요).", test_key=tk, context=w)
+
+    def _slot_classes(self, tk: str) -> list[str | None]:
+        """시험이 쓰는 슬롯(레시피 매니페스트 슬롯 중 요청에 있는 것)의 `material_class`(값 없는 슬롯 None), 요청 슬롯 순."""
+        man_slots = {s["slot"] for s in self.recipe_rows[tk]["manifest"]["material_slots"]}
+        return [s.get("material_class") for s in self.req["materials"]["slots"] if s["slot"] in man_slots]
+
+    def _family_of(self, material_id: str) -> str | None:
+        """MatNexus 재료군 라벨(요청 하나에서 서로 다른 재료마다 1회 조회, api.md §4.6). 실패는 502."""
+        if material_id not in self.family_cache:
+            client = self.ctx.matnexus
+            if client is None:
+                raise UpstreamUnavailable("MatNexus 클라이언트가 설정되지 않았습니다.")
+            self.family_cache[material_id] = client.material_family(material_id)
+        return self.family_cache[material_id]
+
+    def _derive_class(self, tk: str, t: Mapping[str, Any]) -> dict[str, Any]:
+        """MatNexus 재료군 -> 재료 종류(api.md §4.5.1 별칭 + 설정 `matnexus.material_class_aliases`). 그 시험의 모든 run 이 같은 종류로
+        유도될 때만 종류, 아니면 사유(`inline_runs`·`class_conflict`·`no_material_class`·`unmapped_family`). run 의
+        `specimen_meta.material_family_label`·`material_class` 를 채운다."""
+        if t.get("inline_runs") is not None:
+            return {"material_class": None, "reason": "inline_runs", "family": None}
+        aliases: Mapping[str, str] = self.cfg.get("matnexus.material_class_aliases") or {}
+        per: list[tuple[RunRecord, str | None, str | None]] = []
+        for r in self.tests_runs.get(tk, []):
+            label = self._family_of(r.material_id) if r.material_id else None
+            norm = normalize_material_label(label) if isinstance(label, str) else ""
+            per.append((r, label, aliases.get(norm) if norm else None))
+        self.tests_runs[tk] = [dataclasses.replace(r, specimen_meta={**dict(r.specimen_meta or {}), "material_family_label": label,
+                                                                     "material_class": cls}) for r, label, cls in per]
+        classes = {c for _, _, c in per if c is not None}
+        if not per:
+            return {"material_class": None, "reason": "no_material_class", "family": None}
+        if len(classes) >= 2:
+            return {"material_class": None, "reason": "class_conflict", "family": None}
+        if any(not (isinstance(lb, str) and lb.strip()) for _, lb, _ in per):
+            return {"material_class": None, "reason": "no_material_class", "family": None}
+        unmapped = next((lb for _, lb, c in per if c is None), None)
+        if unmapped is not None:
+            return {"material_class": None, "reason": "unmapped_family", "family": unmapped}
+        return {"material_class": next(iter(classes)), "reason": None, "family": per[0][1]}
 
     # ================================================================ ⑤-b (1.4) kind 확정
     def _resolve_kind(self, i: int, t: dict[str, Any], spec: Any, runs: Sequence[RunRecord]) -> bool:
@@ -1308,6 +1566,7 @@ class _Validator:
             "elastic_optimizer": {"name": self.names["elastic_optimizer"][0], "options": self.names["elastic_optimizer"][1]},
             "solver": {"name": self.names["solver"][0], "options": self.names["solver"][1]},
             "friction": friction, "budget": budget, "seed": seed, "explicit_check": self.explicit,
+            "elastic": self.elastic_resolved(),  # (1.8) api.md §4.6.2 해석값 = CalibrationSpec.elastic
             "request_hash": "",  # 호출자가 채운다
         }
 
@@ -1352,9 +1611,14 @@ def validate_request(body: Any, ctx: ValidationContext, job_id: str) -> Validate
     v.step2()
     v.step3()
     v.step4()
+    v.elastic_setup()  # (1.8) 출처 조건 ⑧ 은 ⑤ 조회 전
     v.step5()
     if not v.has_error_in([5]):
         v.step5b()
+    if not v.has_error_in([5]):
+        v.step5_friction()  # (1.8) ⑤ 직후 압축 μ 해석 — FRICTION_VALUE_REQUIRED 면 아래 단계를 건너뛴다
+    if not v.has_error_in([5]):
+        v.step5_elastic_source()  # (1.8) ⑤ 직후 탄성 출처 조건 ①–⑦
     if not v.has_error_in([5]):
         if not v.has_error_in([1, 2, 3, 4]):
             v.step6()
@@ -1367,9 +1631,12 @@ def validate_request(body: Any, ctx: ValidationContext, job_id: str) -> Validate
     request = dict(v.req)
     request["tests"] = [dict(t, source_fetch=v.source_modes[t["test_key"]]) if t["test_key"] in v.source_modes else t
                         for t in request["tests"]]  # (1.7) 적용 source_fetch 는 해석된 요청에 (api.md §4.2)
+    request["tests"] = [dict(t, friction=v.resolved_friction[t["test_key"]][0]) if t["test_key"] in v.resolved_friction else t
+                        for t in request["tests"]]  # (1.8) 해석된 압축 μ 는 해석된 요청의 그 시험 friction 에 (api.md §4.6)
     request.update({
         "plasticity_mode": v.plasticity_mode, "optimizer": snapshot["optimizer"], "elastic_optimizer": snapshot["elastic_optimizer"],
         "solver": snapshot["solver"], "budget": snapshot["budget"], "seed": snapshot["seed"], "friction": snapshot["friction"],
+        "elastic": snapshot["elastic"],  # (1.8) api.md §4.6.2 — 기본값을 채운 해석값(adopted 포함)
     })
     request_hash = sha256_json(request)
     snapshot["request_hash"] = request_hash

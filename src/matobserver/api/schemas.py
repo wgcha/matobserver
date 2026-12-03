@@ -186,6 +186,8 @@ class SlotInput(_Req):
     reference: CardBlocksIn | None = None
     params: dict[StrictStr, ParamOverride] | None = None
     member_position: StrictInt | None = Field(default=None, ge=0)
+    # (1.8) 재료 종류(확장 가능 enum, api.md §4.3) — 압축 μ 를 요청에 주지 않았을 때 권장값을 고르는 데만 쓴다(§4.6 「압축 μ 해석」)
+    material_class: Literal["polymer", "metal", "elastomer"] | None = None
 
 
 class MaterialsInput(_Req):
@@ -234,6 +236,30 @@ class MaterialRef(_Req):
     matnexus_material_id: StrictStr = Field(pattern=UUID_RE)
 
 
+#: (1.8) 탄성 직접 산정 창 규칙 (testspec.md §8.9.6, api.md §4.6.2). `user` 는 요청 전용
+ELASTIC_WINDOWS = ("max_slope_band", "prop_limit", "iso_chord", "stress_band", "user")
+#: (1.8) `elastic.user_window` 축 (키 하나만 — 0개·2개 이상은 검증 ① 의 400 ELASTIC_WINDOW_INVALID `axis`)
+ELASTIC_USER_AXES = ("strain", "stress", "displacement")
+
+
+class ElasticUserWindow(_Req):
+    """(1.8) `{strain|stress|displacement: [lo, hi]}` — 단위 1·Pa·m(원점 이동 뒤 x'). 키 개수·범위(0 ≤ lo < hi, 유한)는
+    스키마가 아니라 검증 ① 이 `ELASTIC_WINDOW_INVALID`(`axis`·`range`)로 본다(api.md §7.4). 정의 밖 키·두 수가 아닌 값은 SCHEMA_INVALID."""
+
+    strain: Annotated[list[Number], Field(min_length=2, max_length=2)] | None = None
+    stress: Annotated[list[Number], Field(min_length=2, max_length=2)] | None = None
+    displacement: Annotated[list[Number], Field(min_length=2, max_length=2)] | None = None
+
+
+class ElasticRequest(_Req):
+    """(1.8) api.md §4.6.2 — 탄성 E 를 정하는 방법·창·출처. 모든 필드 선택(생략 = 설정 기본)."""
+
+    method: Literal["direct", "femu"] | None = None
+    window: Literal["max_slope_band", "prop_limit", "iso_chord", "stress_band", "user"] | None = None
+    user_window: ElasticUserWindow | None = None
+    source: Literal["computed", "matnexus_adopted"] | None = None
+
+
 class CalibrationRequest(_Req):
     schema_version: StrictStr
     name: StrictStr | None = Field(default=None, max_length=200)
@@ -248,6 +274,7 @@ class CalibrationRequest(_Req):
     budget: BudgetInput | None = None
     seed: StrictInt | None = Field(default=None, ge=0)
     explicit_check: ExplicitCheckInput | None = None
+    elastic: ElasticRequest | None = None  # (1.8) api.md §4.6.2
 
 
 class RetireRequest(_Req):
@@ -260,6 +287,22 @@ class Warning_(BaseModel):
     code: str
     message: str
     test_key: str | None = None
+
+
+class ArtifactRef(BaseModel):
+    """result.md §6 (문서화·계약 시험용 형태). (1.8) `modulus_kind`: 종류별 카드가 여럿인 잡의 `card_lsdyna`·`card_blocks_json`
+    에 그 카드의 모듈러스 종류, 그 밖 null."""
+
+    artifact_id: str
+    kind: str
+    media_type: str
+    filename: str
+    bytes: int
+    sha256: str
+    slot: str | None = None
+    test_key: str | None = None
+    modulus_kind: str | None = None
+    created_at: str
 
 
 class JobCreated(BaseModel):

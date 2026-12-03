@@ -13,6 +13,8 @@
 * `ResolvedMaterials.slots[i]` = `{slot, role, material_model(별칭 해석 후 레지스트리 이름), options(defaults 병합), params, member_position,
   reference(NeutralMaterial | None)}`.
 * `CalibrationSpec.budget` = `{max_evaluations, max_wall_time_s, run_timeout_s}` 기본값 채움.
+* (1.8) `CalibrationSpec.elastic` = 해석된 요청 `elastic` `{method, method_requested, window, user_window, source[, adopted]}`
+  (1.7 이전 스냅샷에는 키가 없어 None = 설정 기본).
 """
 
 from __future__ import annotations
@@ -128,4 +130,5 @@ def build_spec(
         request_hash=snapshot["request_hash"],
         plasticity_mode=snapshot.get("plasticity_mode"),
         explicit_check=snapshot.get("explicit_check"),
+        elastic=None if snapshot.get("elastic") is None else dict(snapshot["elastic"]),  # (1.8) api.md §4.6.2 해석값
     )

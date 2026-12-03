@@ -176,9 +176,63 @@ def fake_run_calibration(spec: Any, services: Any) -> dict[str, Any]:
     return fake_result()
 
 
+# ---------------------------------------------------------------------- (1.8) 압축 μ 해석 대역
+@dataclass
+class FakeFrictionResolution:
+    """`testspecs.compression.resolve_friction` 결과 대역(validation/hooks.py `ResolveFriction` 규약의 읽는 속성만)."""
+
+    friction: dict[str, Any] | None = None
+    error: str | None = None
+    error_context: dict[str, Any] = field(default_factory=dict)
+    warning_context: dict[str, Any] | None = None
+
+
+def fake_resolve_friction(friction: Mapping[str, Any] | None, *, friction_default: str, mu_recommended: Mapping[str, float],
+                          slot_classes: Any, derive_class: Callable[[], Mapping[str, Any]] | None) -> FakeFrictionResolution:
+    """**시험 전용 대역** — N-B(Impl-Optim)의 압축 μ 해석 순수 함수(`testspecs.compression.resolve_friction`)가 병합되기 전까지 Backend
+    시험이 쓴다(운영 경로에는 없다). testspec.md §13.5 「μ 해석」 표·api.md §4.6 「압축 μ 해석」을 그대로 옮긴 것."""
+    fr = dict(friction or {})
+    if fr.get("share_with") is not None or fr.get("mode") == "identify":  # 1번: 식별(선택 기능)·공유 — 1.4 규칙 그대로
+        return FakeFrictionResolution()
+    if friction is None and friction_default == "identify":  # 1.7 재현 설정: 생략 = 식별
+        return FakeFrictionResolution()
+    if fr.get("value") is not None:  # 2번: 사용자 입력
+        return FakeFrictionResolution(friction={"mode": "fixed", "value": float(fr["value"]), "source": "fixed_request",
+                                                "material_class": None, "class_source": None})
+    if friction_default == "identify":  # 1.7 재현 설정: 값 없는 fixed 는 해석하지 않는다(레시피 fric)
+        return FakeFrictionResolution()
+    given = {c for c in slot_classes if c is not None}
+    family = None
+    if len(given) > 1:
+        return FakeFrictionResolution(error="class_conflict")
+    if given:
+        cls, cls_src = next(iter(given)), "request"
+    else:
+        if derive_class is None:  # 엔진 직접 호출(조회 없음)
+            return FakeFrictionResolution(error="no_material_class")
+        d = derive_class()
+        if d.get("reason"):
+            ctx = {"family": d.get("family")} if d["reason"] == "unmapped_family" else {}
+            return FakeFrictionResolution(error=str(d["reason"]), error_context=ctx)
+        cls, cls_src, family = str(d["material_class"]), "matnexus_family", d.get("family")
+    mu = float(mu_recommended[cls])
+    return FakeFrictionResolution(
+        friction={"mode": "fixed", "value": mu, "source": f"recommended_{cls}", "material_class": cls, "class_source": cls_src},
+        warning_context={"mu": mu, "material_class": cls, "class_source": cls_src, "family": family})
+
+
+def default_resolve_friction() -> Callable[..., Any]:
+    """N-B 의 실제 함수가 있으면 그것, 없으면 대역(병합 전)."""
+    return EngineHooks.discover().resolve_friction or fake_resolve_friction
+
+
+_DEFAULT = object()
+
+
 def make_hooks(run: Callable[..., Any] | None = fake_run_calibration, preflight: Callable[..., Any] | None = None,
-               verify: Callable[..., Any] | None = passing_verification) -> EngineHooks:
-    return EngineHooks(run_calibration=run, preflight=preflight, verify_recipe=verify)
+               verify: Callable[..., Any] | None = passing_verification, resolve_friction: Any = _DEFAULT) -> EngineHooks:
+    rf = default_resolve_friction() if resolve_friction is _DEFAULT else resolve_friction
+    return EngineHooks(run_calibration=run, preflight=preflight, verify_recipe=verify, resolve_friction=rf)
 
 
 # ---------------------------------------------------------------------- 레시피 번들
@@ -512,6 +566,9 @@ def env(tmp_path: Path):
 
 
 # ---------------------------------------------------------------------- (1.4) 압축 요청·환경
+#: (1.8) 1.4–1.7 압축 시험(μ 생략 = 식별, 값 없는 fixed = 레시피 fric)을 그 규칙 그대로 검증하는 환경 설정 — 1.7 재현 키 10번
+#: (deploy.md §3.6). 1.8 기본(μ 입력·권장값·FRICTION_VALUE_REQUIRED)은 tests/api/test_b45_friction_default.py.
+FRICTION_17: dict[str, Any] = {"testspec.compression.friction_default": "identify"}
 SLOT_ANY = {"slot": "body", "role": "identify", "material_model": "mat001_any",
             "reference": {"elastic": {"poisson_ratio": 0.3, "density": 7800.0}}}
 
@@ -530,8 +587,8 @@ def cmp_post(e: "Env", **over: Any) -> httpx.Response:
 
 @pytest.fixture
 def ecmp(tmp_path: Path):
-    """압축(축대칭) 레시피로 바꿔 끼운 환경: 대역 TestSpec·메셔·솔버 포함."""
-    e = build_env(tmp_path, extra_plugins=True)
+    """압축(축대칭) 레시피로 바꿔 끼운 환경: 대역 TestSpec·메셔·솔버 포함. (1.8) 압축 μ 는 1.7 규칙(FRICTION_17)."""
+    e = build_env(tmp_path, extra_plugins=True, config_over=FRICTION_17)
     e.activate_recipe()
     patch_recipe_manifest(e, RECIPE_REF, compression_manifest)
     yield e

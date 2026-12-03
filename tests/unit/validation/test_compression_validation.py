@@ -13,8 +13,8 @@ import pytest
 from matobserver.validation.errors import ValidationFailed
 from matobserver.validation.pipeline import validate_request
 
-from be_support import (COMP_RUN_ID, COMP_RUN_ID_2, RECIPE_REF, build_env, calibration_body, compression_inline_run, compression_manifest,
-                        patch_recipe_manifest, recipe_zip)
+from be_support import (COMP_RUN_ID, COMP_RUN_ID_2, FRICTION_17, RECIPE_REF, build_env, calibration_body, compression_inline_run,
+                        compression_manifest, patch_recipe_manifest, recipe_zip)
 
 BEND_REF = "bending3p-alt@1"
 
@@ -55,7 +55,8 @@ def ctest(key, **over):
 
 @pytest.fixture
 def cenv(tmp_path):
-    e = build_env(tmp_path, extra_plugins=True)
+    # (1.8) 이 파일은 1.4 압축 규칙(μ 생략 = 식별)을 검증한다 — 1.7 재현 키 10번. 1.8 기본은 tests/api/test_b45_friction_default.py
+    e = build_env(tmp_path, extra_plugins=True, config_over=FRICTION_17)
     e.activate_recipe()
     e.activate_recipe(recipe_zip(recipe_id="bending3p-alt"))  # 패치하지 않은 굽힘 레시피 (굽힘·압축 혼합 잡용)
     patch_recipe_manifest(e, RECIPE_REF, compression_manifest)
@@ -70,7 +71,7 @@ def cenv(tmp_path):
 @pytest.fixture
 def benv(tmp_path):
     """3D(eighth) 압축 레시피 + 3D 솔버 `surrogate_beam`."""
-    e = build_env(tmp_path, extra_plugins=True)
+    e = build_env(tmp_path, extra_plugins=True, config_over=FRICTION_17)
     e.activate_recipe()
     patch_recipe_manifest(e, RECIPE_REF, lambda m: compression_manifest(m, axisym=False))
     yield e
@@ -278,8 +279,15 @@ def test_extensometer_on_non_compression_test(active_env):
 
 
 # ---------------------------------------------------------------- B-24: 마찰 우선순위
+#: (1.8) 해석된 압축 μ(api.md §4.6 「압축 μ 해석」 2번)가 friction 에 더하는 기록 키 — 1.4 규칙 비교에서는 뺀다
+_FRICTION_18_KEYS = ("source", "material_class", "class_source")
+
+
 def friction_of(v, i=0):
-    return v.spec.tests[i].friction
+    fr = dict(v.spec.tests[i].friction)
+    if fr.get("source") is not None:
+        assert fr["source"] == "fixed_request" and fr["material_class"] is None and fr["class_source"] is None
+    return {k: x for k, x in fr.items() if k not in _FRICTION_18_KEYS}
 
 
 def test_friction_priority_test_over_top_over_default(cenv):
