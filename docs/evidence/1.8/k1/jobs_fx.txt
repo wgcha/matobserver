@@ -1,0 +1,10 @@
+# (2026-12-03 추가) 기본 경로(μ 입력 고정) — 줄 머리 NOFRIC=1이면 G2 대리모델(탄성 마찰 없음) → results_fx.jsonl
+NOFRIC=1 mat024_table fx0.15 0.15
+NOFRIC=1 mat024_coeff fx0.15 0.15
+NOFRIC=1 mat024_table fx0.1 0.15
+NOFRIC=1 mat024_table fx0.2 0.15
+NOFRIC=0 mat024_table fx0.15 0.15
+NOFRIC=0 mat024_coeff fx0.15 0.15
+NOFRIC=0 mat024_table fx0.1 0.15
+NOFRIC=0 mat024_table fx0.2 0.15
+NOFRIC=0 mat024_table fx0.05 0.15

@@ -1,4 +1,4 @@
-schema_version: 1.8 · 상태: 초안(MINOR 1.8 — 선택 요청 필드 `elastic`(탄성 직접 산정 방법·창·출처), MatNexus 채택 탄성률·선언 물성 조회 §4.5.3, 결과 모듈러스 종류별 카드(E6 `slots[].cards[]`), phase·stage `elastic_direct`, 400 `ELASTIC_METHOD_UNSUPPORTED`·`ELASTIC_WINDOW_INVALID`·`ELASTIC_SOURCE_UNAVAILABLE`, 실행 오류 `ELASTIC_DIRECT_FAILED`. 1.7 항목은 그대로) · 2026-12-02 · 2026-12-03 1.7 확정본(main `dc5ba33`, 12-03 개정·구현 해석 포함) 위로 재기준
+schema_version: 1.8 · 상태: 초안(MINOR 1.8 — 선택 요청 필드 `elastic`(탄성 직접 산정 방법·창·출처), MatNexus 채택 탄성률·선언 물성 조회 §4.5.3, 결과 모듈러스 종류별 카드(E6 `slots[].cards[]`), phase·stage `elastic_direct`, 400 `ELASTIC_METHOD_UNSUPPORTED`·`ELASTIC_WINDOW_INVALID`·`ELASTIC_SOURCE_UNAVAILABLE`, (μ 입력 기본) 압축 μ 기본 = 입력 고정·재료 종류별 권장값·`SlotInput.material_class`·400 `FRICTION_VALUE_REQUIRED`·경고 `FRICTION_RECOMMENDED_USED`, 실행 오류 `ELASTIC_DIRECT_FAILED`. 1.7 항목은 그대로) · 2026-12-02 · 2026-12-03 1.7 확정본(main `dc5ba33`, 12-03 개정·구현 해석 포함) 위로 재기준
 
 # API 계약 (REST)
 
@@ -114,7 +114,7 @@ multipart 필드:
 | `optimizer` | string \| `{name, options}` | 아니오 | — | 탄소성 단계 최적화기 레지스트리 이름. 기본 `engine.stages.plastic.optimizer`(=`lsq`, 1.1; BO는 `"bo"`로 지정하는 옵션) |
 | `elastic_optimizer` | string \| `{name, options}` | 아니오 | — | 탄성 단계 최적화기. 기본 `engine.stages.elastic.optimizer`(=`lsq`) |
 | `solver` | string \| `{name, options}` | 아니오 | — | 솔버 어댑터 이름. 기본 `engine.default_solver`(=`lsdyna`) |
-| `friction` | `FrictionInput` | 아니오 | — | 지그–시편 마찰(모든 시험 공통 기본). 생략 시 레시피 파라미터 `fric` 기본값. (1.4) 시험별 `tests[].friction`이 우선하고, 둘 다 없으면 TestSpec 기본(compression: `identify`) |
+| `friction` | `FrictionInput` | 아니오 | — | 지그–시편 마찰(모든 시험 공통 기본). 생략 시 레시피 파라미터 `fric` 기본값. (1.4) 시험별 `tests[].friction`이 우선하고, 둘 다 없으면 TestSpec 기본(1.4–1.7 compression: `identify`). **(1.8, 사용자 결정 2026-12-03 「μ 입력 기본」) compression 기본은 `fixed`**: μ = 요청 `value`, 없으면 재료 종류별 권장값(+ 경고 `FRICTION_RECOMMENDED_USED`), 재료 종류도 정할 수 없으면 400 `FRICTION_VALUE_REQUIRED` — §4.6 「압축 μ 해석」. μ 식별은 `mode = identify`를 줄 때만(선택 기능) |
 | `budget` | `BudgetInput` | 아니오 | — | 해석 예산 |
 | `seed` | int ≥0 | 아니오 | — | 난수 시드. 생략 시 `engine.default_seed`. 재현성 근거 |
 | `explicit_check` | `ExplicitCheckInput` | 아니오 | — | 식별 후 explicit 재현 검사(1차 옵션, §4.6.1). 생략 시 설정 `verify.explicit_check.enabled`(기본 false) |
@@ -161,6 +161,7 @@ multipart 필드:
 | `reference` | `CardBlocks` | fixed는 예, identify는 아니오 | SI | 기준 카드. [result.md §3](result.md)의 `card_blocks`와 같은 형식(`elastic`, `table`). `elastic.poisson_ratio`·`density`는 **입력값으로 기록**되며 식별하지 않음 |
 | `params` | object `{param_name: ParamOverride}` | 아니오 | SI | 모델 `param_space()` 기본 범위 덮어쓰기 |
 | `member_position` | int ≥0 | 아니오 | — | MatNexus ADR 0026 `member_position` 대응(모드 B 결과 반입용) |
+| `material_class` | `"polymer"` \| `"metal"` \| `"elastomer"` | 아니오 | — | (1.8) 재료 종류(확장 가능 enum). 압축 μ를 요청에 주지 않았을 때 권장값을 고르는 데만 쓴다(§4.6 「압축 μ 해석」, [testspec.md §13.5](testspec.md)). 생략하면 필요할 때 MatNexus 재료군에서 유도(§4.5.1). 슬롯 결과 `material_family`(MaterialModel 재료군, 예 `j2_plasticity`)와 다른 축이다 |
 
 `ParamOverride`: `{lower?: number, upper?: number, initial?: number, fixed_value?: number}`. `fixed_value`가 있으면 그 변수는 θ에서 빠진다. 이름은 슬롯 내부 이름(예: `E`, `sigma_y`, `K`, `n`). θ 전역 이름은 `"{slot}.{param}"`, 비재료(시험별) 변수는 `"_test.{test_key}.{param}"`([plugins.md §3](plugins.md) R1·R9). 1차 굽힘은 비재료 변수가 없다.
 
@@ -223,9 +224,11 @@ multipart 필드:
 | 치수 출처 | **시험 종류별 기본**(decisions 2026-11-30): `testspec.bending.dimension_source` = `specimen`(1.3 동작 — `fields[].measured ?? nominal`, 해시·결과 보존), `testspec.compression.dimension_source` = `run_effective`(`GET /api/test-runs/{id}/instrument-dimensions` → `items[].run_m`·`source` = MatNexus 실효 치수: ① 그 시험 파일이 잰 값 ② 시편 실측 ③ 규격 공칭 ④ 재료 두께). 압축에서 `source = material`(④)인 치수는 **넣지 않는다**(누락 → TestSpec `SPECIMEN_DIMENSION_MISSING`, 요청 `geometry`로 보충 가능) | `specimen_dimensions`, `specimen_meta.dimension_sources`(`{key: source}`) → 결과 `metadata.tests[].dimension_sources` |
 | 곡선 | `/curve`(1.3 그대로). v1.352의 `curve` 쿼리(곡선 키)는 쓰지 않는다(첫 곡선 = 압축·굽힘 파일의 단일 표). (1.7) `/curve`는 LTTB 축약이다(MatNexus 응답 `row_count` = 축약 전 원본 행 수): `row_count` ≤ `matnexus.curve_max_points`이면 무손실로 보고 `curve_source = original`, 넘으면 `downsampled`. `row_count`가 없는 응답(구버전 MatNexus 등 — 채널 쌍 응답 어디에도 정수 `row_count`가 없음)은 채널 쌍 응답 점 수의 최대가 `curve_max_points` 이상이면 `downsampled`(상한까지 찬 응답은 축약됐을 수 있으므로 보수적으로 — 1.7 구현 규칙, 1.8에서 계약에 명시). 여러 채널 쌍이면 정수 `row_count`가 있는 첫 쌍의 값을 쓴다. 축약 곡선을 역식별 입력으로 쓰게 되면(`source_fetch = off`, 또는 `auto`에서 원본 대체 실패) 경고 `CURVE_DOWNSAMPLED_INPUT` | `specimen_meta.curve_source`, (1.7) `specimen_meta.curve_fetch = "curve"` |
 | (1.7) 원본 해상도 | `/source`(원본 파일) — §4.5.2. `/curve`가 축약일 때만 부른다 | `channels`(원본 행), `specimen_meta.curve_fetch = "source"`, 대체 시 `specimen_meta.source_fallback` |
+| (1.8) 재료 종류(압축 μ 권장값용) | `GET /api/test-runs/{id}` → `material_id`, `GET /api/materials/{material_id}` → `family`(재료군 — MatNexus 기준정보 값, 부서마다 표기가 다른 자유 라벨). 압축 μ를 요청에 주지 않았고 슬롯 `material_class`도 없을 때만 부른다(§4.6 「압축 μ 해석」) | `specimen_meta.material_family_label`(받은 라벨), `specimen_meta.material_class`(아래 별칭으로 유도, 없으면 null) |
 
 - `specimen_meta`는 `fetched_hash`에 넣지 않는다(1.3 bending 결과 해시 불변). 치수 값 자체는 `fetched_hash`(specimen_dimensions 포함)로 `input_hash`에 반영되고, 치수 출처 키(`testspec.*.dimension_source`)는 `testspec.*` 섹션이라 `config_hash`에도 들어간다. `kind: auto`가 `cross_section`으로 정한 형상은 해석된 요청(`request_hash`)에 들어간다.
 - 치수 출처는 run마다 결과에 기록한다(result.md §4.1 `dimension_sources`).
+- (1.8) 재료군 라벨 → `material_class` 별칭(대소문자·앞뒤 공백 무시, 설정 `matnexus.material_class_aliases`로 덮어쓰기): `metal` ← metal·metals·금속·steel·alloy·합금, `polymer` ← polymer·polymers·plastic·plastics·고분자·플라스틱, `elastomer` ← rubber·elastomer·고무·엘라스토머(MatNexus 재료군 이름 관례와 같은 묶음). 그 밖의 라벨(ceramic·composite·foam 등)·빈 값은 null(권장값 없음). 조회 실패는 다른 ⑤ 조회와 같이 502 `UPSTREAM_UNAVAILABLE`.
 
 #### 4.5.2 (1.7) MatNexus 원본 곡선 직접 조회 `/source`
 
@@ -324,14 +327,27 @@ multipart 필드:
 
 | 객체 | 필드 | 타입 | 단위 | 설명 |
 | --- | --- | --- | --- | --- |
-| Friction | `mode` | `"fixed"` \| `"identify"` | — | 1차(굽힘) `identify`는 400 `FRICTION_IDENTIFY_UNSUPPORTED`(1.4에서도 굽힘은 그대로 — TestSpec `param_space`가 μ를 내지 않는 시험). 2차 압축에서 기본 `identify`(1.4) |
-| | `value` | number ≥0 | 1 | fixed일 때 |
+| Friction | `mode` | `"fixed"` \| `"identify"` | — | 1차(굽힘) `identify`는 400 `FRICTION_IDENTIFY_UNSUPPORTED`(1.4에서도 굽힘은 그대로 — TestSpec `param_space`가 μ를 내지 않는 시험). 2차 압축에서 기본 `identify`(1.4–1.7). **(1.8) 압축 기본 `fixed`**(사용자 결정 2026-12-03 — 실제 압축 시험은 압판을 윤활하지 않으므로 μ는 사용자가 아는 시험 조건으로 본다). `identify`는 선택 기능(요청 시에만, 설정 `testspec.compression.friction_default: identify`면 1.7처럼 생략 = `identify`) |
+| | `value` | number ≥0 | 1 | fixed일 때. (1.8) 압축에서 생략하면 재료 종류별 권장값(아래 「압축 μ 해석」) |
 | | `lower`, `upper` | number | 1 | identify일 때. (1.4) 생략 시 `testspec.compression.mu_bounds`([0.0, 0.5]) |
 | | `initial` | number | 1 | (1.4) identify일 때 초기값·민감도 체크 「고정」 판정 시 고정값. 생략 시 `testspec.compression.mu_initial`(0.1) |
 | | `share_with` | string | — | (1.4) `test_key`. 시험별 `tests[].friction`에서만. 그 시험의 μ 변수를 함께 쓴다(`mode`·값 필드와 동시 사용 불가). 규칙 [testspec.md §13.5](testspec.md), 위반 400 `FRICTION_SHARE_INVALID` |
 | Budget | `max_evaluations` | int ≥1 | 회 | 해석 총 횟수 상한. 기본 `budget.default_max_evaluations`, 상한 `budget.max_evaluations_limit` 초과 400 `BUDGET_EXCEEDS_LIMIT` |
 | | `max_wall_time_s` | number | s | 잡 전체 시간. 기본 `budget.default_max_wall_time_s` |
 | | `run_timeout_s` | number | s | 해석 1회 상한. 기본 `solver.run_timeout_s` |
+
+**(1.8) 압축 μ 해석**(사용자 결정 2026-12-03 「μ 입력 기본」, [testspec.md §13.5](testspec.md)) — 검증 ⑤(시험 데이터 조회) 뒤, 압축 시험마다(굽힘은 1.7 그대로):
+
+| 순서 | 조건 | 결과 μ | 기록 `friction.source` |
+| --- | --- | --- | --- |
+| 1 | `share_with` 또는 `mode = identify`(시험별 > 최상위) | 1.4 규칙 그대로(식별 — 선택 기능) | `shared` \| `identified`(민감도 체크가 고정하면 `fixed_insensitive`) |
+| 2 | `mode = fixed`(또는 생략 — 설정 `testspec.compression.friction_default = fixed`)이고 `value` 있음 | 그 값 | `fixed_request`(사용자 입력) |
+| 3 | `value` 없음, 재료 종류 c를 정할 수 있음 | `testspec.compression.mu_recommended[c]`(기본 polymer 0.05·metal 0.3·elastomer 0.4) + 경고 `FRICTION_RECOMMENDED_USED`(E3 응답 `warnings`와 결과) | `recommended_<c>` |
+| 4 | `value` 없음, 재료 종류를 정할 수 없음 | 400 `FRICTION_VALUE_REQUIRED`(§7.4) — **가정**(A-16) | — |
+
+- 재료 종류 c: 그 압축 시험이 쓰는 슬롯(레시피 매니페스트 슬롯 중 요청에 있는 것)의 `SlotInput.material_class`가 모두 같으면 그 값(`class_source = request`). 하나도 없으면 MatNexus 재료군에서 유도(`class_source = matnexus_family`, §4.5.1) — 그 시험의 모든 MatNexus run이 같은 종류로 유도될 때만. 슬롯 값이 서로 다르거나, inline run이거나, 재료군이 아래 별칭에 없으면(세라믹·복합재·폼 등) 정할 수 없다.
+- 해석된 μ는 해석된 요청(`request_hash`)의 그 시험 `friction`에 `{mode: "fixed", value, source, material_class, class_source}`로 들어간다 — 엔진·TestSpec은 1.7처럼 `fixed`·`identify`·`share_with`만 본다. MatNexus 재료군 조회는 3번에서 슬롯 값이 없을 때만 한다(그 밖에는 호출 없음).
+- `femu`(탄성 방식)와 무관하게 같은 규칙이다 — 1.8 기본은 탄성 방식과 독립적으로 μ 입력이다. 1.7 동작(생략 = 식별)은 설정 `testspec.compression.friction_default: identify`(deploy.md §3.6 1.7 재현 키 10번).
 
 ### 4.6.1 `ExplicitCheckInput` — explicit 재현 검사(1차 옵션)
 
@@ -376,7 +392,7 @@ multipart 필드:
 
 검증 순서: ① 스키마 ② 레지스트리 이름 ③ 레시피 상태·시험 종류 ④ 슬롯 대응 ⑤ 시험 데이터 조회·매핑(TestSpec) ⑥ 곡선 품질 ⑦ 형상(STP 임포트 포함) ⑧ 파라미터 범위 ⑨ 조합 호환(재료–솔버–시험) ⑩ 식별성 사전 점검. 오류는 한꺼번에 모아 `details[]`로 반환한다(⑤ 실패 시 ⑥ 이후는 건너뜀).
 
-(1.8) 탄성 직접 산정 검증 위치: `elastic.window`·`user_window` 모양은 ①(`ELASTIC_WINDOW_INVALID`), MatNexus 채택 탄성률·선언 물성 조회(§4.5.3)는 ⑤, `elastic.source = matnexus_adopted` 출처 조건은 ⑤ 직후, 명시한 `elastic.method = direct`의 적용 조건(모드 A·형상·채널·솔버 운동학 선언·준정적)은 ⑨(`ELASTIC_METHOD_UNSUPPORTED`). 직접 산정 자체(창·회귀·품질)는 잡 실행 중 엔진이 하므로 E3에서 실패하지 않는다(실패 처리는 testspec.md §8.9.8).
+(1.8) 압축 μ 해석(§4.6 「압축 μ 해석」 — MatNexus 재료군 조회 포함)과 400 `FRICTION_VALUE_REQUIRED`는 ⑤ 직후(탄성 출처 조건보다 앞), 경고 `FRICTION_RECOMMENDED_USED`는 E3 응답 `warnings`에 실린다. (1.8) 탄성 직접 산정 검증 위치: `elastic.window`·`user_window` 모양은 ①(`ELASTIC_WINDOW_INVALID`), MatNexus 채택 탄성률·선언 물성 조회(§4.5.3)는 ⑤, `elastic.source = matnexus_adopted` 출처 조건은 ⑤ 직후, 명시한 `elastic.method = direct`의 적용 조건(모드 A·형상·채널·솔버 운동학 선언·준정적)은 ⑨(`ELASTIC_METHOD_UNSUPPORTED`). 직접 산정 자체(창·회귀·품질)는 잡 실행 중 엔진이 하므로 E3에서 실패하지 않는다(실패 처리는 testspec.md §8.9.8).
 
 ### 4.8 E4 `GET /v1/calibrations`
 
@@ -586,6 +602,7 @@ Backend 취소 처리 규칙(1.1): 엔진은 `CancelToken`을 확인하면 예�
 | | `FRICTION_IDENTIFY_UNSUPPORTED` | μ를 내지 않는 시험(굽힘)에 `friction.mode=identify` |
 | | `COMPLIANCE_IDENTIFY_UNSUPPORTED` | (1.4) `tests[].compliance.mode=identify`인데 압축이 아님·크로스헤드가 아님·identify 슬롯 E가 고정되지 않음 |
 | | `FRICTION_SHARE_INVALID` | (1.4) `share_with` 대상 없음·압축 아님·자기 참조·사슬·대상이 fixed, `share_with`와 `mode`·값 동시 사용, 최상위 `friction`에 `share_with` |
+| | `FRICTION_VALUE_REQUIRED` | (1.8, 가정 A-16) 압축 시험의 μ가 요청에 없고(`mode = fixed` 또는 생략) 재료 종류도 정할 수 없어 권장값을 고를 수 없음(§4.6 「압축 μ 해석」 4번). `details[].test_key`, context `{reason}` — `reason` ∈ `no_material_class`(슬롯 값·MatNexus 재료군 모두 없음) \| `class_conflict`(슬롯 값이 서로 다름·run마다 다른 종류) \| `unmapped_family`(재료군 라벨이 별칭에 없음, context `family`) \| `inline_runs`. 메시지: 「압축 시험 {test_key}의 마찰계수 μ를 정할 수 없습니다 — `tests[].friction.value`(예: 플라스틱 0.05, 금속 0.3, 고무 0.4) 또는 `materials.slots[].material_class`(`polymer` \| `metal` \| `elastomer`)를 입력하세요」 |
 | (1.8) 탄성 직접 산정 | `ELASTIC_METHOD_UNSUPPORTED` | 요청이 `elastic.method = "direct"`를 명시했는데 적용 조건([testspec.md §8.9.1](testspec.md) (a)–(d))을 못 맞춤. context `{reason, test_key}` — `reason` ∈ `mode_b` \| `geometry` \| `channel` \| `test_type` \| `dynamic` \| `kinematics_undeclared`(`test_key`는 시험 사유일 때만, 아니면 null) |
 | | `ELASTIC_WINDOW_INVALID` | `elastic.window = "user"`인데 `user_window` 없음, `window ≠ "user"`인데 `user_window` 있음, `user_window` 키가 0개·2개 이상, lo ≥ hi·음수·비유한. context `{reason}` — `missing_user_window` \| `unexpected_user_window` \| `axis` \| `range` |
 | | `ELASTIC_SOURCE_UNAVAILABLE` | `elastic.source = "matnexus_adopted"`인데 출처 조건(§4.5.3 ①–⑧) 위반. ①–⑦은 run마다 1건(`details[].run_id`), ⑧은 잡 단위 1건(run_id 없음). context `{reason, result_id, method, points, strain_source}`(해당 없는 키는 null) |
@@ -648,7 +665,7 @@ verifying ──(검증 PASS)──→ active ──(retire)──→ retired
 - 서버는 `schema_version` MINOR ≤ 자신의 MINOR인 요청을 받는다. 결과는 생성 당시 `schema_version`으로 저장·반환한다(이전 결과를 재작성하지 않음).
 - 2차·n차 추가는 이 표의 MINOR 범위로만 한다(결정 2026-10-24).
 - (1.7) 기본값이 1.6과 다른 선택 필드(예: `source_fetch` 기본 `auto`), 새 거절(예: `CURVE_TOO_MANY_POINTS`), 같은 요청의 잡 결과 변경(수치·성공/실패)은 사용자 결정과 변경 이력의 「호환 주의」를 함께 두는 조건으로 MINOR에서 한다.
-- (1.8) 같은 규칙으로: 설정 기본 `engine.elastic_method = direct`(사용자 결정 D2)가 모드 A 잡의 결과 수치·평가 수를 바꾸고, direct 모드 결과에는 `termination.per_stage.elastic`·`residuals.J_stage.elastic` 키가 없고 `per_stage.elastic_direct`가 있다(result.md §4.3·§4.8 — 키는 단계가 돈 경우에만 있는 1.4 `friction_check` 규칙과 같음). 결과 `termination.final_stage`·`reason` 등 고정 enum에는 값을 더하지 않는다(탄성 전용 direct 잡의 `final_stage`는 `elastic`). direct 모드에서는 요청 `params.E.initial`이 쓰이지 않고, 모듈러스 종류가 둘 이상인 잡은 history `theta`·`uncertainty.statistics`의 E 키가 `"{slot}.E.{k}"`이며 `termination.e_by_stage[]`가 슬롯당 종류 수만큼 늘어난다(변경 이력 1.7 → 1.8 호환 주의 ⑤–⑦).
+- (1.8) 같은 규칙으로: 설정 기본 `engine.elastic_method = direct`(사용자 결정 D2)가 모드 A 잡의 결과 수치·평가 수를 바꾸고, direct 모드 결과에는 `termination.per_stage.elastic`·`residuals.J_stage.elastic` 키가 없고 `per_stage.elastic_direct`가 있다(result.md §4.3·§4.8 — 키는 단계가 돈 경우에만 있는 1.4 `friction_check` 규칙과 같음). 결과 `termination.final_stage`·`reason` 등 고정 enum에는 값을 더하지 않는다(탄성 전용 direct 잡의 `final_stage`는 `elastic`). direct 모드에서는 요청 `params.E.initial`이 쓰이지 않고, 모듈러스 종류가 둘 이상인 잡은 history `theta`·`uncertainty.statistics`의 E 키가 `"{slot}.E.{k}"`이며 `termination.e_by_stage[]`가 슬롯당 종류 수만큼 늘어난다(변경 이력 1.7 → 1.8 호환 주의 ⑤–⑦). (μ 입력 기본, 2026-12-03) 압축 시험의 `friction` 생략 의미가 「식별」에서 「입력 고정(값 없으면 재료 종류별 권장값, 그것도 없으면 400)」으로 바뀐다 — 같은 요청의 결과 수치·평가 수·결과 `friction.source`가 달라지고, μ도 재료 종류도 없는 1.7 요청은 400 `FRICTION_VALUE_REQUIRED`(호환 주의 ⑧).
 
 ## 10. 가정·미결
 
@@ -671,6 +688,7 @@ verifying ──(검증 PASS)──→ active ──(retire)──→ retired
 | A-13 | (1.7) `source_fetch` 기본값 `auto`(설정 `matnexus.source_fetch`): 1.6 요청 중 MatNexus 행 수 > 5000인 run은 원본으로 받아 결과가 달라진다. 1.6 입력을 유지하려면 `off`. `auto`는 원본 내용 실패와 `/source` 전송 실패(E1) 모두 `/curve`로 대체하고 경고를 남겨 잡을 막지 않는다 — `require`만 400/502 | 확정(2026-12-02 사용자 결정: 기본 `auto`, E1 전송 실패 대체) |
 | A-14 | (1.8) 탄성 직접 산정이 모드 A 기본(`engine.elastic_method = direct`), `femu` = 1.7 비트 동일, 모드 B·frustum·stp·신율계·고속은 `femu`(사용자 결정 2026-12-02 D1·D2). 요청은 선택 필드 `elastic`만 추가 | 확정 |
 | A-15 | (1.8) MatNexus 채택 탄성률은 모듈러스 종류·출처별 기록(비교·경고 없음, 사용자 결정 F2), 출처 선택은 같은 종류·조건부(§4.5.3, D5 — `chord`·`secant` 제외, `femu`와 함께 불가). 재료 선언 ν는 MatNexus 기본 칸에 있어 처리 입력의 `declared_poisson_ratio`가 대부분 없다 — ν는 카드 값. MatNexus가 run마다 E를 자동으로 내지 않으므로 대조값이 없는 run이 흔하다고 본다. 처리 결과·입력 조회는 공개 API만 쓰고 MatNexus는 수정하지 않는다 | 확정 |
+| A-16 | (1.8, 메인 가정 2026-12-03) 압축 μ가 요청에 없고 재료 종류도 정할 수 없으면(슬롯 `material_class` 없음 + MatNexus 재료군이 없거나 별칭 밖·inline run) 권장값을 고르지 않고 400 `FRICTION_VALUE_REQUIRED`로 거절한다(임의의 기본 μ나 식별로 대신하지 않는다). 재료군 라벨 → 종류 별칭은 matobserver 쪽 표(§4.5.1, 설정으로 덮어쓰기) | 가정 |
 
 ## 변경 이력
 
@@ -698,3 +716,4 @@ verifying ──(검증 PASS)──→ active ──(retire)──→ retired
 | 1.7 → 1.8 | 2026-12-03 | (Verifier 검토 반영) §4.5.3 출처 조건 ④에서 `chord` 제외(MatNexus 현은 점 수 2로 기록 — ⑤에도 걸림, 잡음 민감), ⑧ `method_femu`(`femu` + `matnexus_adopted` = 400), `declared_status`(처리 입력 조회 상태를 처리 결과와 분리), `declared_poisson_ratio` 대부분 없음(A-15), §4.6.2 `source`, §9 주. **호환 주의 ⑤**: direct 모드에서 요청 `params.E.initial`은 무시된다(결과 `identified_params.E.initial` = 직접 산정 E — testspec.md §8.9.10). **⑥** 모듈러스 종류가 둘 이상인 direct 잡은 history `theta`·결과 `uncertainty.statistics`의 E 키가 `"{slot}.E.{k}"`(예: `body.E.flexural`)이다(1.7은 `"{slot}.E"` 하나 — 단일 종류 잡은 그대로). **⑦** `termination.e_by_stage[]`가 슬롯당 모듈러스 종류 수만큼 원소를 가진다(원소에 `kind`) |
 | 1.7 → 1.8 | 2026-12-03 | (2차 Verifier 검토 반영) §4.5.3 출처 조건 판정 순서: ⑧을 조회 전에 판정(위반이면 외부 호출 없이 400 — `femu` + `matnexus_adopted`는 502보다 400이 먼저), ①–⑦은 번호 순 첫 위반이 사유, ④ `chord` 제외 근거를 ⑤(점 수 항상 2)로 정정 |
 | 1.7 → 1.8 | 2026-12-03 | (재기준) 1.7 확정본(main `dc5ba33` — 12-03 개정: `lsq` degraded 종료 시점 판정, n_e = max(`output_elastic_min_steps`, 4·`toe_fit_min_points`)·기본 20, joint 예약 참고 수치 정정, O-48 판정 결과)과 병합. 1.8 규칙·기본값 불변. §4.5.1 `/curve` 축약 판정: 응답에 `row_count`가 없으면 채널 쌍 응답 점 수의 최대 ≥ `matnexus.curve_max_points`이면 `downsampled`, 여러 쌍이면 정수 `row_count`가 있는 첫 쌍의 값(1.7 독립 Verifier 비차단 권고 ② — 1.7 구현 `matnexus/client.py` 규칙을 계약에 명시) |
+| 1.7 → 1.8 | 2026-12-03 | (사용자 결정 「μ 입력 기본」) 압축 μ 기본 = 입력 고정(§4.2 `friction`, §4.6 `FrictionInput.mode` 압축 기본 `fixed`·`value` 생략 시 권장값, 「압축 μ 해석」 표), 선택 요청 필드 `SlotInput.material_class`(`polymer`\|`metal`\|`elastomer`), §4.5.1 MatNexus 재료군(`/api/materials/{id}` `family`) → 종류 유도·별칭, 400 `FRICTION_VALUE_REQUIRED`(A-16 가정), 경고 `FRICTION_RECOMMENDED_USED`(E3 응답·결과). **호환 주의 ⑧**: 1.4–1.7 압축 `friction` 생략 = 식별이었다 — 1.8은 입력 고정(권장값·400)이라 같은 요청의 결과(수치·평가 수·`friction.source`)가 바뀌거나 400이 된다. 1.7 동작은 설정 `testspec.compression.friction_default: identify`(deploy.md §3.6 재현 키 10번). μ 식별은 요청 `friction.mode = identify`로 그대로 쓸 수 있다(선택 기능) |

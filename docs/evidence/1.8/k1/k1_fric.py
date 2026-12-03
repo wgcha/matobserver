@@ -13,6 +13,9 @@ elastic 단계 없음, §8.5 자동 0 끔, joint 끔). 마찰 보정 E(μ) = E_a
         (E = E(μ₀) 고정) → joint ±2%(engine.stages.joint.e_bound_rel 0.02, E(μ₀) 중심)
   d4w : 같은 D4 경로, joint E 범위 = testspec §8.9.11 (i) [E(μ_hi)·0.98, E(μ_lo)·1.02](μ 범위 testspec.compression.mu_bounds
         [0, 0.5]) — params.E lower·upper로 주고 e_bound_rel 0.5(교집합이 그 범위)
+  fx<μ_in> : (2026-12-03 추가, 사용자 결정 「μ 입력 기본」) 기본 경로 — 압축 friction = fixed μ_in(μ 식별 없음, friction_check 없음),
+        압축 E = E(μ_in)(입력 μ로 마찰 보정한 직접 E) 고정, joint 끔. μ_in ≠ μ_true는 μ 입력 오차 민감도
+  환경 변수 MO_NOFRIC=1 → 탄성 마찰 패치를 끄고 G2 대리모델 그대로(운동학 end_friction = false라 마찰 보정 없음, E = E_app)
 사용: PYTHONPATH=<저장소>/src MO_REPO=<저장소> MO_SCRATCH=<docs/evidence/1.8> k1_fric.py <model> <fc|fcT> <mu_true> [seeds]"""
 import sys, json, math, time, tempfile, os
 from pathlib import Path
@@ -49,8 +52,10 @@ def cu(uni, h0, A0, delta, mu, *, kind="cylinder", sticking_mu=0.5, ramp=0.002, 
     phi = r["eps_p"] / (r["eps_p"] + ramp)
     r["F"] = r["F"] * (1.0 + (1.0 - phi) * b)
     return r
-SC.compress_uniform = cu
-CD.compress_uniform = cu
+NOFRIC = os.environ.get("MO_NOFRIC") == "1"
+if not NOFRIC:
+    SC.compress_uniform = cu
+    CD.compress_uniform = cu
 
 # ---- f1.py와 같은 몽키패치
 STATE = {"E0": None, "E_flex": None, "bend_key": "t1", "skip_elastic": False}
@@ -101,8 +106,9 @@ def one(seed):
         root = Path(td)
         c = dict(G.F["o27"]["compression"]); c["mu_true"] = MU_TRUE
         tb = G.bending_test("t1", root, noise=0.005, seed=seed)
+        fr_req = {"mode": "fixed", "value": float(variant[2:])} if variant.startswith("fx") else {"mode": "identify"}
         tc_, info = G.cyl_test("t2", hd=c["h_over_D"], mu_true=c["mu_true"], strain_max=c["strain_max"], noise=0.005,
-                               seed=seed, root=root, barrel=True, friction={"mode": "identify"}, n=None)
+                               seed=seed, root=root, barrel=True, friction=fr_req, n=None)
         spec = D.make_spec([tb, tc_], [G.slot_input(model)], optimizer=("", {}), elastic_optimizer=("", {}),
                            solver=("surrogate_compression", {}), max_evaluations=200)
         svc = G._svc(root)
@@ -110,7 +116,7 @@ def one(seed):
         Et = per_test_E(prep)
         E_true = G.MAT["E"]
         nu, hd = float(G.MAT["nu"]), float(c["h_over_D"])
-        Ec = lambda mu: Et["t2"] / (1.0 + CB * nu * mu / hd)
+        Ec = (lambda mu: Et["t2"]) if NOFRIC else (lambda mu: Et["t2"] / (1.0 + CB * nu * mu / hd))
         svc2 = replace(svc, config=svc.config.with_overrides({"engine.stages.joint.enabled": False,
                                                               "engine.multi_test.zero_uncalibrated_compression_elastic": False}))
         truth = D.make_spec([tb, tc_], [{"slot": "body", "role": "identify", "material_model": "mat024_coeff", "reference": G._ref()}],
@@ -133,6 +139,8 @@ def one(seed):
         out = {"seed": seed, "Eapp": Et["t2"] / E_true - 1, "Eflex": Et["t1"] / E_true - 1}
         if variant == "fcT":
             out["fcT"] = run(Ec(c["mu_true"]))
+        elif variant.startswith("fx"):
+            out[variant] = run(Ec(float(variant[2:])))
         elif variant in ("d4", "d4w"):
             E0_ = Ec(MU0)
             if variant == "d4":
@@ -160,17 +168,17 @@ def one(seed):
 
 rows = [one(s) for s in SEEDS]
 mm = lambda a: [round(float(np.median(np.abs(a)) * 100), 2), round(float(np.max(np.abs(a)) * 100), 2)]
-summ = {"model": model, "variant": variant, "mu_true": MU_TRUE, "mu0": MU0, "tol": TOL,
+summ = {"model": model, "variant": variant, "mu_true": MU_TRUE, "elastic_friction": not NOFRIC, "mu0": MU0, "tol": TOL,
         "Eapp": mm([r["Eapp"] for r in rows]), "Eflex": mm([r["Eflex"] for r in rows])}
-for k in ([variant] if variant in ("fcT", "d4", "d4w") else ["fc0", "fc0u", "fc2"]):
+for k in ([variant] if (variant in ("fcT", "d4", "d4w") or variant.startswith("fx")) else ["fc0", "fc0u", "fc2"]):
     rr = [r[k] for r in rows]
     summ[k] = {"Ecomp": mm([x["E"] for x in rr]), "Ecomp_signed_med": round(float(np.median([x["E"] for x in rr])) * 100, 2),
                "tab": mm([x["tab"] for x in rr]),
                "Jr_max": (round(max(x["Jr"] for x in rr), 3) if rr[0]["Jr"] is not None else None),
                "dmu": [round(float(np.median([x["dmu"] for x in rr])), 4), round(max(x["dmu"] for x in rr), 4)],
                "evals_med": float(np.median([x["evals"] for x in rr])), "joint_final": sum(bool(x.get("joint")) for x in rr)}
-if variant not in ("fcT", "d4", "d4w"):
+if not (variant in ("fcT", "d4", "d4w") or variant.startswith("fx")):
     summ["rel_med_max"] = [round(float(np.median(np.abs([r["rel"] for r in rows]))) * 100, 2), round(float(np.max(np.abs([r["rel"] for r in rows]))) * 100, 2)]
     summ["reruns"] = sum(r["fc2"]["rerun"] for r in rows)
 print(json.dumps(summ), flush=True)
-print(json.dumps({"model": model, "variant": variant, "mu_true": MU_TRUE, "seeds": rows}), file=sys.stderr, flush=True)
+print(json.dumps({"model": model, "variant": variant, "mu_true": MU_TRUE, "elastic_friction": not NOFRIC, "seeds": rows}), file=sys.stderr, flush=True)
