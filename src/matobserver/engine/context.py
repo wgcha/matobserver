@@ -311,18 +311,31 @@ def _manifest_param_defaults(manifest: Mapping[str, Any]) -> dict[str, float]:
 
 
 def _resolve_params(manifest: Mapping[str, Any], run: RunRecord, recipe_params_si: Mapping[str, float],
-                    friction: Mapping[str, Any]) -> dict[str, float]:
-    """우선순위: 요청 recipe_params > MatNexus 시편 치수(matnexus_key) > 매니페스트 default (recipe.md §3.2)."""
+                    friction: Mapping[str, Any], mode_of: Any = None) -> dict[str, float]:
+    """우선순위: 요청 recipe_params > MatNexus 시편 치수(matnexus_key) > 매니페스트 default (recipe.md §3.2).
+    (1.8) `mode_of(friction)` = 그 TestSpec의 friction 방식 판정(`mode` 생략·null = TestSpec 기본 `friction_default` — N-B
+    `friction_mode`). 없으면 1.7 규칙(`mode` 키 없을 때만 fixed)."""
     vals = _manifest_param_defaults(manifest)
     for p in manifest.get("parameters") or []:
         key = p.get("matnexus_key")
         if key and run.specimen_dimensions.get(key) is not None:
             vals[str(p["name"])] = float(run.specimen_dimensions[key])
     vals.update({k: float(v) for k, v in (recipe_params_si or {}).items()})
-    if friction and friction.get("share_with") is None and friction.get("mode", "fixed") == "fixed" \
+    mode = (mode_of(friction) if (friction and mode_of is not None) else (friction or {}).get("mode", "fixed"))
+    if friction and friction.get("share_with") is None and mode == "fixed" \
             and friction.get("value") is not None and "fric" in vals:
         vals["fric"] = float(friction["value"])
     return vals
+
+
+def friction_mode_fn(ts: Any) -> Any:
+    """(1.8) TestSpec 모듈의 순수 함수 `friction_mode(friction, friction_default)`(N-B, testspec.md §13.5 — `mode` 생략·null =
+    TestSpec 기본)를 그 인스턴스의 `friction_default`로 묶어 돌려준다. 함수·속성이 없는 TestSpec(굽힘·1.7 구현)은 None."""
+    fn = getattr(sys.modules.get(type(ts).__module__), "friction_mode", None)
+    fd = getattr(ts, "friction_default", None)
+    if not callable(fn) or fd is None:
+        return None
+    return lambda fr: fn(fr, fd)
 
 
 def _run_dims(test: ResolvedTest, run: RunRecord, params: Mapping[str, float]) -> dict[str, float]:
@@ -449,7 +462,7 @@ def prepare_tests(spec: CalibrationSpec, services: Any, has_plastic: bool, warni
             if cident and d.compliance_m_per_n is not None:  # C 식별: 시험측 보정 생략(해석측에 C·F, testspec.md §7)
                 d = replace(d, compliance_m_per_n=None)
             datas.append(d)
-            params = _resolve_params(manifest, r, t.recipe_params_si, fr)
+            params = _resolve_params(manifest, r, t.recipe_params_si, fr, friction_mode_fn(ts))
             dims = _run_dims(t, r, params)
             geo = dict(ts.geometry_dimensions(kind, r, geometry, params)) if hasattr(ts, "geometry_dimensions") else {}
             dims.update(geo)
@@ -574,8 +587,8 @@ def engine_friction(spec: CalibrationSpec, t: ResolvedTest, services: Any) -> di
         return fr
     if res.status == "resolved":
         return dict(res.friction)
-    why = ("슬롯 material_class 가 없어 MatNexus 재료군이 필요함" if res.status == "needs_family"
-           else f"{E.FRICTION_VALUE_REQUIRED}({res.reason})")
+    why = (f"{E.FRICTION_VALUE_REQUIRED}(needs_family — 슬롯 material_class 가 없어 MatNexus 재료군이 필요함)"
+           if res.status == "needs_family" else f"{E.FRICTION_VALUE_REQUIRED}({res.reason})")
     raise EngineFailure(E.INTERNAL_ERROR, f"압축 시험 {t.test_key}의 μ를 정할 수 없음 — {why} (testspec.md §13.5 엔진 직접 호출)")
 
 

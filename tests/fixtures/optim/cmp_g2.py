@@ -322,3 +322,86 @@ def run_o37(*, root=None, budget: int = 80, noise: float = 0.0, seed: int = 0) -
     C = tm["identified_params"]["compliance"]["value"]
     return {"res": res, "C": C, "C_err": C / c["C_true"] - 1, "compliance": res["metadata"]["compliance"][0],
             "tab_err": table_err(res["slots"][0], MAT["swift"])}
+
+
+# ======================================================================================
+# (1.8) 탄성 직접 산정 시험용 솔버 대역 — 운동학 선언만 바꾼 surrogate_compression + 케이스별 E 기록
+# (module-boundaries.md O-51·O-55 (e)(e″) — 「가짜 운동학 선언 `end_friction = true`, 탄성 하중이 μ에 걸리지 않아도 됨」)
+# ======================================================================================
+from dataclasses import replace as _replace  # noqa: E402
+
+from matobserver.core.registry import PluginEntry  # noqa: E402
+from matobserver.core.types import ElasticKinematics  # noqa: E402
+from matobserver.solvers.surrogate.compression import SurrogateCompressionAdapter  # noqa: E402
+
+
+class KinSpy(SurrogateCompressionAdapter):
+    """운동학 선언 `KIN`(None = 미선언)과 `prepare` 호출 기록(`calls` = [(test_key, case_id, {slot: E})] — 평가 순)."""
+
+    version = "0.0.1"
+    KIN: ElasticKinematics | None = ElasticKinematics("incompressible", False, False)
+    calls: list = []
+
+    def capabilities(self):
+        return _replace(super().capabilities(), elastic_kinematics=self.KIN)
+
+    def prepare(self, case, materials, workdir, mode=None, overrides=None):
+        type(self).calls.append((case.test_key, case.case_id, {s: float(m.elastic.youngs_modulus)
+                                                               for s, m in materials.items()}))
+        return super().prepare(case, materials, workdir, mode, overrides)
+
+
+class KinFrictionSpy(KinSpy):  # lsdyna 와 같은 선언 (poisson, true, true)
+    name = "kin_friction"
+    KIN = ElasticKinematics("poisson", True, True)
+    calls: list = []
+
+
+class KinShearSpy(KinSpy):  # (poisson, false, true)
+    name = "kin_shear"
+    KIN = ElasticKinematics("poisson", False, True)
+    calls: list = []
+
+
+class KinNoneSpy(KinSpy):  # 대리모델과 같은 선언 (incompressible, false, false)
+    name = "kin_none"
+    calls: list = []
+
+
+class KinUndeclaredSpy(KinSpy):  # 1.7 이전 제3자 솔버 — 선언 없음
+    name = "kin_undeclared"
+    KIN = None
+    calls: list = []
+
+
+KIN_SOLVERS = {"kin_friction": "KinFrictionSpy", "kin_shear": "KinShearSpy", "kin_none": "KinNoneSpy",
+               "kin_undeclared": "KinUndeclaredSpy"}
+
+
+def kin_entries() -> list:
+    return [PluginEntry("solver", n, f"cmp_g2:{c}", "0.0.1") for n, c in KIN_SOLVERS.items()]
+
+
+def svc_kin(root: Path, cfg: dict | None = None):
+    """운동학 대역 솔버가 등록된 서비스(기본 설정 + `cfg`)."""
+    return D.FakeServices(Path(root), CD.make_registry(kin_entries()), Config({**CFG, **(cfg or {})}))
+
+
+class KinCardSpy(KinSpy):
+    """`render_card` 대역(card_format = lsdyna_k) — 종류별 카드 렌더링·artifact(O-57 (e)). `RENDERED` = [{neutral, slot, options}]."""
+
+    name = "kin_card"
+    calls: list = []
+    RENDERED: list = []
+
+    def capabilities(self):
+        return _replace(super().capabilities(), card_format="lsdyna_k")
+
+    def render_card(self, neutral, slot, options):
+        type(self).RENDERED.append({"neutral": neutral, "slot": slot, "options": dict(options)})
+        el = neutral.elastic
+        rows = "".join(f"{r.plastic_strain!r},{r.true_stress!r}\n" for r in (neutral.table or ()))
+        return f"*MAT_024\n$ {options.get('title')}\nE={el.youngs_modulus!r} nu={el.poisson_ratio!r}\n{rows}"
+
+
+KIN_SOLVERS["kin_card"] = "KinCardSpy"

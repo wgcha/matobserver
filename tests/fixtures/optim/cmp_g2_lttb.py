@@ -128,8 +128,9 @@ def align_metrics(material: str, strain_max: float, noise: float, seed: int, pat
 
 @G.with_root
 def run_ident(material: str, strain_max: float, noise: float, seed: int, path: str = "uniform", *, root=None,
-              model: str = "mat024_table", budget: int = 160) -> dict[str, Any]:
-    """O-23 구성(μ 고정, 배럴링 없음, 기본 설정)의 전체 식별. E·테이블 오차, J/J(참값), 경고 코드."""
+              model: str = "mat024_table", budget: int = 160, cfg=None) -> dict[str, Any]:
+    """O-23 구성(μ 고정, 배럴링 없음, 기본 설정)의 전체 식별. E·테이블 오차, J/J(참값), 경고 코드.
+    (1.8) `cfg` = 잡 설정 덮어쓰기(`engine.elastic_method` — O-41 (f)·O-42 (d) direct·femu 매개변수화)."""
     root = Path(root)
     m = MATERIALS[material]
     c = make_curve(material, strain_max, noise, seed, path)
@@ -142,7 +143,7 @@ def run_ident(material: str, strain_max: float, noise: float, seed: int, path: s
         slot["options"] = dict(G.TABLE_OPTS)
     spec = D.make_spec([t], [slot], optimizer=("", {}), elastic_optimizer=("", {}), solver=("surrogate_compression", {}),
                        max_evaluations=budget)
-    svc = G._svc(root)
+    svc = G._svc(root, cfg)
     res = run_calibration(spec, svc)
     s = res["slots"][0]
     truth = D.make_spec([t], [{"slot": "body", "role": "identify", "material_model": "mat024_coeff", "reference": ref}],

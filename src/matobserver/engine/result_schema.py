@@ -1,6 +1,8 @@
 """result.md 결과 본문 JSON Schema (draft 2020-12) — 계약 §1–§6 필드·타입을 옮긴 것 (O-10).
 
 추가 필드는 허용(MINOR 확장 규칙)하고, 계약 표의 필수 필드·enum·타입만 강제한다.
+(1.8) §2 `cards[]`(CardResult), §4.1 `friction.source` `recommended_<c>`·`material_class`·`class_source`, §4.8
+`per_stage.elastic_direct`·`e_by_stage[].kind`, §4.14 `metadata.elastic`(O-56), §6 `ArtifactRef.modulus_kind`.
 """
 
 from __future__ import annotations
@@ -30,6 +32,13 @@ PARAM_RESULT = {"type": "object", "required": ["value", "unit", "stage", "lower"
                 "properties": {"value": _num, "unit": {"type": "string"}, "stage": {"type": "string"}, "lower": _num,
                                "upper": _num, "initial": _num_n, "at_bound": {"type": "boolean"}}}
 
+# (1.8) result.md §2 CardResult — 모듈러스 종류별 카드
+CARD_RESULT = {"type": "object", "required": ["kind", "kinds", "test_keys", "primary", "e_source", "card_blocks"],
+               "properties": {"kind": _str_n, "kinds": {"type": "array", "items": {"type": "string"}},
+                              "test_keys": {"type": "array", "items": {"type": "string"}}, "primary": {"type": "boolean"},
+                              "e_source": {"enum": [None, "direct", "direct_joint", "matnexus_adopted", "user", "fe"]},
+                              "card_blocks": CARD_BLOCKS}}
+
 SLOT = {
     "type": "object",
     "required": ["slot", "role", "member_position", "material_model", "card_blocks", "identified_params", "fixed_params",
@@ -51,6 +60,8 @@ SLOT = {
         "derived": {"type": "object", "required": ["lsdyna_keyword"]},
         "regularization": {"oneOf": [{"type": "null"}, {"type": "object", "required": ["kind", "weight", "J_reg"]}]},
         "material_family": {"type": "string"},  # (1.4) result.md §2
+        "cards": {"type": "array", "minItems": 1, "items": CARD_RESULT,  # (1.8) result.md §2 — 주 카드 정확히 1개
+                  "contains": {"properties": {"primary": {"const": True}}}, "minContains": 1, "maxContains": 1},
     },
 }
 
@@ -66,8 +77,13 @@ FRICTION = {"oneOf": [{"type": "null"}, {"type": "object", "required": ["mode", 
                                          "properties": {"mode": {"enum": ["identify", "fixed", "shared"]},
                                                         "source": {"enum": ["identified", "fixed_request",
                                                                             "fixed_insensitive", "fixed_elastic_only",
-                                                                            "shared"]},
-                                                        "check": FRICTION_CHECK}}]}
+                                                                            "shared", "recommended_polymer",
+                                                                            "recommended_metal", "recommended_elastomer"]},
+                                                        "check": FRICTION_CHECK,
+                                                        # (1.8) result.md §4.1
+                                                        "material_class": {"enum": [None, "polymer", "metal", "elastomer"]},
+                                                        "class_source": {"enum": [None, "request", "matnexus_family"]},
+                                                        "family": _str_n}}]}
 TEST_WINDOW = {"type": "object", "required": ["axis", "x_min", "x_max", "x_elastic_end"],
                "properties": {"x_toe_fit_hi": _num_n, "x_toe_window_m": _num_n, "x_final": {"type": ["object", "null"]},
                               "cut_by": {"enum": [None, "data_end", "failure", "user_window", "max_nominal_strain"]},
@@ -96,7 +112,71 @@ STAGE_ENTRY = {"type": "object",
                               "phases": {"type": "array", "items": _PHASE}, "reserved_evaluations": _int_n}}
 
 ARTIFACT = {"type": "object", "required": ["artifact_id", "kind", "media_type", "filename", "bytes", "sha256"],
-            "properties": {"bytes": {"type": "integer"}, "kind": {"type": "string"}}}
+            "properties": {"bytes": {"type": "integer"}, "kind": {"type": "string"},
+                           "modulus_kind": _str_n}}  # (1.8) result.md §6
+
+# (1.8) result.md §4.14 metadata.elastic (O-56)
+_RUN_DIRECT = {"type": "object", "required": ["run_id", "E", "E_app", "se_rel", "points", "halves_ratio", "window", "sigma_pl",
+                                              "status", "fail_reason"],
+               "properties": {"status": {"enum": ["ok", "failed"]},
+                              "fail_reason": {"enum": [None, "too_few_points", "nonpositive_slope", "empty_window",
+                                                       "no_poisson_ratio", "conversion_failed"]}}}
+_PER_TEST_DIRECT = {"type": "object", "required": ["test_key", "E", "E_app", "se_rel", "conversion", "corrections", "runs"],
+                    "properties": {
+                        "conversion": {"type": "object", "required": ["kind", "nu", "nu_source", "nu_k", "nu_declared"],
+                                       "properties": {"nu_source": {"enum": [None, "card", "matnexus_declared"]}}},
+                        "corrections": {"type": "object", "required": ["factor", "friction_beta", "mu_used", "mu_source",
+                                                                       "shear_factor", "kinematics", "in_range"],
+                                        "properties": {"mu_source": {"enum": [None, "fixed_request", "recommended", "shared",
+                                                                              "initial", "identified_plastic"]}}},
+                        "runs": {"type": "array", "items": _RUN_DIRECT}}}
+_FRICTION_UPDATE = {"oneOf": [{"type": "null"}, {
+    "type": "object", "required": ["rule", "status", "tol", "mu_initial", "mu_identified", "E_initial", "E_identified",
+                                   "rel_change", "passes"],
+    "properties": {"rule": {"const": "identified_mu"},
+                   "status": {"enum": ["no_friction_correction", "within_tol", "rerun", "skipped_budget"]},
+                   "passes": {"type": "array", "minItems": 1, "maxItems": 2, "items": {
+                       "type": "object", "required": ["index", "E", "evaluations", "best_eval_index", "reason", "mu"]}}}}]}
+_DIRECT = {"oneOf": [{"type": "null"}, {
+    "type": "object", "required": ["value", "window_rule", "combine", "per_test"],
+    "properties": {"combine": {"type": "object", "required": ["rule", "used", "excluded"],
+                               "properties": {"rule": {"const": "inverse_variance"},
+                                              "excluded": {"type": "array", "items": {
+                                                  "type": "object", "required": ["test_key", "reason", "E"],
+                                                  "properties": {"reason": {"enum": [
+                                                      "uncalibrated_compression", "friction_identified",
+                                                      "friction_recommended", "all_runs_failed"]}}}}}},
+                   "per_test": {"type": "array", "items": _PER_TEST_DIRECT},
+                   "friction_update": _FRICTION_UPDATE}}]}
+_JOINT = {"oneOf": [{"type": "null"}, {
+    "type": "object", "required": ["enabled", "reason", "bound", "E_final", "rel_change"],
+    "properties": {"enabled": {"type": "boolean"},
+                   "reason": {"enum": ["config_off", "config_on", "friction_identified", "mu_input_compression",
+                                       "disabled_by_stage_setting", "elastic_only", "external_E"]}}}]}
+MODULUS = {"type": "object", "required": ["test_keys", "used_source", "value_final", "direct", "joint", "matnexus_adopted",
+                                          "user", "fe"],
+           "properties": {"used_source": {"enum": ["direct", "direct_joint", "matnexus_adopted", "user", "fe"]},
+                          "direct": _DIRECT, "joint": _JOINT,
+                          "matnexus_adopted": {"oneOf": [{"type": "null"}, {"type": "object", "required": ["value", "runs"]}]},
+                          "user": {"oneOf": [{"type": "null"}, {"type": "object", "required": ["value"]}]},
+                          "fe": {"oneOf": [{"type": "null"}, {"type": "object", "required": ["value"]}]}},
+           # 종류·출처가 다른 값 사이의 차이·비율 필드는 없다(사용자 결정 F2)
+           "not": {"anyOf": [{"required": ["mismatch"]}, {"required": ["ratio"]}, {"required": ["difference"]}]}}
+ELASTIC = {"oneOf": [{"type": "null"}, {
+    "type": "object", "required": ["method", "not_applicable", "moduli"],
+    "properties": {"method": {"enum": ["direct", "femu"]}, "method_requested": {"enum": [None, "direct", "femu"]},
+                   "not_applicable": {"oneOf": [{"type": "null"}, {
+                       "type": "object", "required": ["reason", "test_key"],
+                       "properties": {"reason": {"enum": ["mode_b", "geometry", "channel", "test_type", "dynamic",
+                                                          "kinematics_undeclared"]}}}]},
+                   "fallback": {"oneOf": [{"type": "null"}, {"type": "object", "required": ["reason", "kind"],
+                                                             "properties": {"reason": {"enum": ["no_test",
+                                                                                                "out_of_bounds"]}}}]},
+                   "primary_kind": _str_n,
+                   "moduli": {"type": "object", "additionalProperties": MODULUS}}}]}
+STAGE_ELASTIC_DIRECT = {"type": "object", "required": ["evaluations", "record_eval_index", "method", "tests"],
+                        "properties": {"evaluations": {"const": 0}, "record_eval_index": _int_n, "method": {"const": "direct"},
+                                       "tests": {"type": "array", "items": {"type": "string"}}}}
 
 METADATA = {
     "type": "object",
@@ -147,7 +227,13 @@ METADATA = {
                                        "budget_recommended": _int_n,  # (1.7)
                                        "per_stage": {"type": "object", "properties": {
                                            "friction_check": {"type": "object", "required": ["evaluations", "tests"]},
-                                           "elastic": STAGE_ENTRY, "plastic": STAGE_ENTRY, "joint": STAGE_ENTRY}}}},
+                                           "elastic": STAGE_ENTRY, "plastic": STAGE_ENTRY, "joint": STAGE_ENTRY,
+                                           "elastic_direct": STAGE_ELASTIC_DIRECT}},  # (1.8)
+                                       "final_stage": {"enum": ["elastic", "plastic", "joint"]},
+                                       "e_by_stage": {"type": "array", "items": {
+                                           "type": "object", "required": ["slot", "elastic", "plastic", "joint",
+                                                                          "rel_change_joint"],
+                                           "properties": {"kind": _str_n}}}}},
         "roundtrip": {"type": "object", "required": ["enabled", "per_slot"],
                       "properties": {"per_slot": {"type": "array", "items": {"type": "object", "required": [
                           "slot", "passed", "max_rel_err", "tolerance", "artifact_id"]}}}},
@@ -165,6 +251,7 @@ METADATA = {
         "rate": {"type": "object", "required": ["reference_strain_rate_1_s", "rate_dependence_identified", "rate_model",
                                                 "rate_coefficients", "identified_rate_range_1_s", "advisory"],
                  "properties": {"rate_dependence_identified": {"const": False}}},
+        "elastic": ELASTIC,  # (1.8) result.md §4.14
     },
 }
 

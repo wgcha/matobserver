@@ -41,7 +41,8 @@ from matobserver.solvers.surrogate.adapter import SurrogateBeamAdapter
 W, H, L, E_TRUE = 0.010, 0.004, 0.064, 2.3e9
 RULES_16 = {"engine.selection_objective": "j_plus_reg", "engine.stages.joint.min_iterations": 0,
             "engine.stages.plastic.two_phase.enabled": False, "alignment.output_rule": "grid_min",
-            "engine.abort_consecutive_failures": 0}
+            "engine.abort_consecutive_failures": 0,
+            "engine.elastic_method": "femu"}  # (1.8) 1.6 재현 = 8키 + femu(deploy.md §3.6)
 LONG_PATH = "/srv/matobserver/work/jobs/cal_TEST/evals/00001/t1-c1/d3hsp"
 
 
@@ -78,7 +79,8 @@ def _registry():
 
 
 def _svc(tmp: Path, sub: str, cfg=None):
-    return D.FakeServices(tmp / sub, _registry(), Config(dict(cfg or {})))
+    # (1.8) 1.7 규칙(elastic 단계·joint 예약·Φ)을 본다 — femu(1.7 재현 키 9번) 고정. direct 경로는 test_elastic_stage.py
+    return D.FakeServices(tmp / sub, _registry(), Config({"engine.elastic_method": "femu", **dict(cfg or {})}))
 
 
 def _bend_spec(tmp: Path, *, model="mat024_coeff", solver=("surrogate_beam", {}), n_eval=30, n_runs=1,

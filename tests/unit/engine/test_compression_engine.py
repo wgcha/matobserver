@@ -325,7 +325,13 @@ def _bend_cmp(root, cfg=None, rw=None, cmp_only=False, compliance=None):
     return spec, _svc(root, cfg)
 
 
+def _bend_cmp_femu(root, cfg=None, **kw):
+    return _bend_cmp(root, {"engine.elastic_method": "femu", **(cfg or {})}, **kw)
+
+
 def test_o37_uncalibrated_compression_weight(tmp_path):
+    # (1.8) 자동 0은 femu 규칙(testspec.md §8.9.2 — direct 모드는 적용하지 않음, module-boundaries.md O-49 「O-37 … femu로 판정」)
+    _bend_cmp = _bend_cmp_femu
     spec, svc = _bend_cmp(tmp_path / "a")
     prep = preprocess(spec, svc)
     t2 = next(t for t in prep.tests if t.key == "t2")

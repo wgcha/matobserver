@@ -38,7 +38,9 @@ def _spec(tmp: Path, solver, *, noise=0.003, n_eval=12, optimizer=("lsq", {})):
 
 
 def _svc(tmp: Path, sub: str, cfg=None):
-    return D.FakeServices(tmp / sub, D.make_registry([*D.double_entries(), REF_1_0_0]), Config(cfg or {}))
+    # (1.8) 1.0.0 대조는 1.7 단계 구조(elastic 단계 lsq) — femu(1.7 재현 키 9번) 고정
+    return D.FakeServices(tmp / sub, D.make_registry([*D.double_entries(), REF_1_0_0]),
+                          Config({"engine.elastic_method": "femu", **(cfg or {})}))
 
 
 def _hist(svc):

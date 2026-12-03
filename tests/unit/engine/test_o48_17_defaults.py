@@ -24,6 +24,9 @@ from matobserver.core.config import Config
 from matobserver.engine.context import preprocess
 from matobserver.engine.run import budget_plan
 
+#: (1.8) O-48 판정은 1.7 기본 설정 = 1.8 `femu`(1.7 재현 키 9번, module-boundaries.md O-48·O-54) — 이 파일의 잡은 femu로 고정
+FEMU = {"engine.elastic_method": "femu"}
+
 #: deploy.md §3.5 「1.6 결과 재현」 8개 중 설정 파일 키 7개: (1.6 값, 1.7 기본값)
 RULES_16_17 = {
     "alignment.output_rule": ("grid_min", "region"),
@@ -55,7 +58,7 @@ def _bending_prep(root: Path, model: str):
                     {"kind": "box", "dimensions": {"total_length": GB.TL}}, store_dir=root)
     spec = D.make_spec([t], [{"slot": "body", "role": "identify", "material_model": model, "reference": D.reference()}],
                        optimizer=("", {}), elastic_optimizer=("", {}))
-    svc = D.FakeServices(root, D.make_registry(), Config({}))
+    svc = D.FakeServices(root, D.make_registry(), Config(dict(FEMU)))
     return preprocess(spec, svc, with_meshes=False), svc.config, int(spec.budget["max_evaluations"])
 
 
@@ -66,7 +69,7 @@ def _cyl_prep(root: Path, model: str, *, identify_mu: bool):
                       friction=fr)
     spec = D.make_spec([t], [G.slot_input(model)], optimizer=("", {}), elastic_optimizer=("", {}),
                        solver=("surrogate_compression", {}), max_evaluations=160)
-    svc = G._svc(root)
+    svc = G._svc(root, dict(FEMU))
     return preprocess(spec, svc, with_meshes=False), svc.config, int(spec.budget["max_evaluations"])
 
 
@@ -88,5 +91,5 @@ def test_o46_joint_reserve_in_g2_configs(tmp_path, item, model, n_budget, base, 
     plan = budget_plan(prep, cfg, n)
     assert (plan.joint_base, plan.d_joint, plan.joint_reserve) == (base, d_joint, reserve)
     assert plan.joint_reserve == max(base, 3 * (d_joint + 1))
-    off = budget_plan(prep, Config({**dict(G.CFG), "engine.stages.joint.min_iterations": 0}), n)
+    off = budget_plan(prep, Config({**dict(G.CFG), **FEMU, "engine.stages.joint.min_iterations": 0}), n)
     assert off.joint_reserve == base

@@ -48,14 +48,21 @@ def _table_err(slot, valid=True):
     return float(np.max(np.abs(sg[m] / (K * (e0 + ep[m]) ** n) - 1)))
 
 
+@pytest.mark.parametrize("method", ["direct", "femu"])
 @pytest.mark.parametrize("noise", [0.0])
-def test_o4_elastic_mode_a(tmp_path, noise):
-    res, _ = _single(tmp_path, "mat001", noise=noise, plastic=False)
+def test_o4_elastic_mode_a(tmp_path, noise, method):
+    """(1.8) direct(1.8 기본) — 탄성 전용 잡은 FE 예산 0·기록 평가 1회(O-55 (g)), femu — 1.7 elastic 단계."""
+    res, _ = _single(tmp_path, "mat001", noise=noise, plastic=False, cfg={"engine.elastic_method": method})
     s = res["slots"][0]
     err = s["card_blocks"]["elastic"]["youngs_modulus"] / E_TRUE - 1
     assert abs(err) <= 0.01, err
     assert s["card_blocks"]["table"] is None and s["valid_range"] is None
-    assert res["metadata"]["termination"]["per_stage"]["elastic"]["evaluations"] <= 20
+    ps = res["metadata"]["termination"]["per_stage"]
+    if method == "femu":
+        assert ps["elastic"]["evaluations"] <= 20
+    else:
+        assert "elastic" not in ps and ps["elastic_direct"]["evaluations"] == 0
+        assert ps["elastic_direct"]["record_eval_index"] is not None
 
 
 @pytest.mark.parametrize("noise", [0.0])
@@ -109,7 +116,8 @@ def test_elastic_bias_v10_tolerance(tmp_path):
     4 → 10(클램프 뒤)으로 늘어 random joint가 E를 더 고쳐 이 기록(탄성 정렬 규칙의 편향)이 흐려진다."""
     res, _ = _single(tmp_path, "mat024_coeff", noise=0.0, optimizer=("random", {}), n_eval=20,
                      cfg={"identifiability.post_fit": False, "alignment.elastic_dev_tol": 0.05,
-                          "engine.stages.joint.min_iterations": 0})
+                          "engine.stages.joint.min_iterations": 0,
+                          "engine.elastic_method": "femu"})  # (1.8) 1.0 탄성 단계 편향 기록 — femu(1.7 단계)
     err = res["slots"][0]["card_blocks"]["elastic"]["youngs_modulus"] / E_TRUE - 1
     assert -0.02 <= err < -0.005
 

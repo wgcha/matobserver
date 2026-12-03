@@ -41,7 +41,8 @@ def _spec(tmp: Path, *, model="mat024_coeff", solver=("surrogate_beam", {}), opt
 
 
 def _svc(tmp: Path, cfg=None, sub="a"):
-    return D.FakeServices(tmp / sub, D.make_registry(D.double_entries()), Config(cfg or {}))
+    # (1.8) 이 파일은 1.7 단계 구조(elastic 단계·joint)를 본다 — 1.7 재현 키 9번 femu로 고정(direct 경로는 test_elastic_stage.py)
+    return D.FakeServices(tmp / sub, D.make_registry(D.double_entries()), Config({"engine.elastic_method": "femu", **(cfg or {})}))
 
 
 def _strip(obj):

@@ -36,7 +36,9 @@ def _spec(tmp: Path, *, solver=("surrogate_beam", {}), n_eval=30):
 
 
 def _svc(tmp: Path, sub: str, cfg=None):
-    return D.FakeServices(tmp / sub, D.make_registry(D.double_entries()), Config(dict(cfg or {})))
+    # (1.8) 1.7 단계 구조(elastic 단계)의 로그를 본다 — femu(1.7 재현 키 9번) 고정
+    return D.FakeServices(tmp / sub, D.make_registry(D.double_entries()),
+                          Config({"engine.elastic_method": "femu", **dict(cfg or {})}))
 
 
 # (1.7) 1.6 규칙 키(deploy.md §3.5 중 이 엔진 경로에 닿는 것 — 굽힘은 출력 간격이 같고 정렬 가드는 폴리머 곡선에서 발동 안 함)
