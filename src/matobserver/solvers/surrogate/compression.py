@@ -15,7 +15,10 @@ LS-DYNA 없이 G2-압축(module-boundaries.md §5.3 O-22–O-28·O-37)을 통과
 
 (1.8) 탄성 운동학 선언(`ELASTIC_KINEMATICS`, plugins.md §4.2.1) = (`incompressible`, false, false): 탄성 구간도 체적 보존
 단면(A = A₀·h₀/h)이고 εp = 0이면 φ = 0이라 마찰 항이 없다 — 탄성 구간 하중은 μ와 무관(계약 S20: μ 0·0.1·0.3 무잡음 곡선이
-탄성 구간에서 비트 동일). 엔진은 이 선언대로 직접 산정 보정(ν_k = 0.5, K_fric = 1)을 고른다(testspec.md §8.9.7).
+탄성 구간에서 비트 동일). `Uniaxial.plastic_strain`은 탄성 구간에서 ε − (E·ε)/E 반올림 잔차(≈1e-18)를 남겨 항복 직전 점에서
+μ에 따라 1 ulp 달라질 수 있으므로, φ는 탄성 구간(`Uniaxial.elastic_mask` — 층상은 모든 층이 탄성)에서 정확히 0으로 둔다
+(소성 구간의 φ·F와 반환 `eps_p`·배럴 지름은 그대로). 엔진은 이 선언대로 직접 산정 보정(ν_k = 0.5, K_fric = 1)을 고른다
+(testspec.md §8.9.7).
 
 층상(계약 해석, 반환 보고): stack z(직렬)는 층들이 같은 「무마찰 하중」 P = σ_i·A_i 를 받고 δ = Σ δ_i, 마찰 보정 계수는
 전체 h = Σh_i, A = A₀·H₀/h, 두께 가중 평균 εp로 F = P·(1 + μ_eff·φ·d_u/(3h)). stack y(병렬)는 같은 ε에서
@@ -107,7 +110,7 @@ def compress_uniform(uni: Uniaxial, h0: float, A0: float, delta: np.ndarray, mu:
     A = A0 * h0 / h
     du = np.sqrt(4.0 * A / math.pi)
     me = mu_eff(mu, sticking_mu)
-    phi = ep / (ep + ramp)
+    phi = np.where(uni.elastic_mask(eps), 0.0, ep / (ep + ramp))  # (1.8) 탄성 구간 φ = 0 정확히(S20 — μ와 비트 무관)
     F = sig * A * (1.0 + me * phi * du / (3.0 * h))
     D = du * (1.0 + barrel_coeff * me * (du / h) * ep) if kind == "cylinder" else np.full_like(d, np.nan)
     return {"F": F, "D": D, "eps_p": ep, "eps": eps, "sigma": sig, "d_u": du, "h": h}
@@ -126,16 +129,18 @@ def compress_layers(layers: list[tuple[str, float, float]], unis: Mapping[str, U
         P = np.zeros_like(d)
         A_tot0 = sum(a for _, _, a in layers)
         ep_avg = np.zeros_like(d)
+        el = np.ones(d.shape, dtype=bool)  # (1.8) 모든 층이 탄성인 점
         epm: dict[str, float] = {}
         for s, _, a in layers:
             u = unis[s]
             P = P + u.stress(eps) * a * h0 / h
             ep = u.plastic_strain(eps)
             ep_avg = ep_avg + ep * a / A_tot0
+            el &= u.elastic_mask(eps)
             epm[s] = max(epm.get(s, 0.0), float(np.max(ep)) if ep.size else 0.0)
         A = A_tot0 * h0 / h
         du = np.sqrt(4.0 * A / math.pi)
-        phi = ep_avg / (ep_avg + ramp)
+        phi = np.where(el, 0.0, ep_avg / (ep_avg + ramp))
         return {"F": P * (1.0 + me * phi * du / (3.0 * h)), "eps_p_max": epm, "eps_p_final": epm}
     # 직렬: 무마찰 하중 P 격자 → 층별 ε_i(P) 역보간
     H0 = sum(h for _, h, _ in layers)
@@ -151,16 +156,18 @@ def compress_layers(layers: list[tuple[str, float, float]], unis: Mapping[str, U
     Pg = np.linspace(0.0, Pmax, n_grid)
     dg = np.zeros_like(Pg)
     ep_w = np.zeros_like(Pg)
+    el = np.ones(Pg.shape, dtype=bool)  # (1.8) 모든 층이 탄성인 격자점
     eps_i = {}
     for s, h0i, a in layers:
         ei = np.interp(Pg, gfun[s], egrid)
         eps_i[s] = ei
         dg = dg + h0i * (1.0 - np.exp(-ei))
         ep_w = ep_w + h0i * unis[s].plastic_strain(ei) / H0
+        el &= unis[s].elastic_mask(ei)
     h = H0 - dg
     A = A0 * H0 / h
     du = np.sqrt(4.0 * A / math.pi)
-    phi = ep_w / (ep_w + ramp)
+    phi = np.where(el, 0.0, ep_w / (ep_w + ramp))
     Fg = Pg * (1.0 + me * phi * du / (3.0 * h))
     F = np.interp(d, dg, Fg)
     epm = {}

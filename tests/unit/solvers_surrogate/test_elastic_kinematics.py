@@ -106,3 +106,70 @@ def test_s20_compress_uniform_elastic_mu_free():
         for mu in (0.1, 0.3, 0.5):
             r = compress_uniform(uni, h0, math.pi * d0**2 / 4, d, mu)
             assert r["F"][el].tobytes() == r0["F"][el].tobytes()
+
+
+# ---- 회귀: 항복 직전 탄성 점의 ulp 차(εp 반올림 잔차) — φ는 탄성 구간에서 정확히 0 ----
+def _old_F(uni, h0, A0, d, mu, ramp=0.002, mu_s=0.5):
+    """1.7 식 그대로(φ = εp/(εp + ε_t), εp = plastic_strain) — 수정 전 동작 대조용."""
+    from matobserver.solvers.surrogate.compression import mu_eff
+
+    h = h0 - d
+    eps = np.log(h0 / h)
+    ep = uni.plastic_strain(eps)
+    A = A0 * h0 / h
+    du = np.sqrt(4.0 * A / math.pi)
+    return uni.stress(eps) * A * (1.0 + mu_eff(mu, mu_s) * (ep / (ep + ramp)) * du / (3.0 * h)), eps
+
+
+@pytest.mark.parametrize("hd", [0.5, 1.0])
+def test_s20_regression_near_yield_ulp(hd):
+    uni = CD.swift_card(G.MAT["E"], *G.MAT["swift"])
+    D0 = 0.01
+    h0, A0 = hd * D0, math.pi * D0**2 / 4
+    e0 = float(uni.e_nodes[0])
+    d = np.linspace(0.0, h0 * (1.0 - math.exp(-1.5 * e0)), 100001)  # 탄성 구간 전체 + 항복 너머
+    F0 = compress_uniform(uni, h0, A0, d, 0.0)
+    el = uni.elastic_mask(F0["eps"])
+    assert el.sum() > 1000 and (~el).sum() > 1000
+    old0, _ = _old_F(uni, h0, A0, d, 0.0)
+    assert old0.tobytes() == F0["F"].tobytes()  # μ = 0 은 수정 전과 같다
+    old_broken = False
+    for mu in (0.1, 0.15, 0.3, 0.4, 0.5):
+        r = compress_uniform(uni, h0, A0, d, mu)
+        assert r["F"][el].tobytes() == F0["F"][el].tobytes()  # 탄성 구간(εp 정확히 0) 비트 동일
+        old, _ = _old_F(uni, h0, A0, d, mu)
+        old_broken |= bool(np.any(old[el] != F0["F"][el]))
+        assert r["F"][~el].tobytes() == old[~el].tobytes()  # 소성 구간 F 는 수정 전과 비트 동일
+        assert r["eps_p"].tobytes() == uni.plastic_strain(r["eps"]).tobytes()  # 반환 εp(field_max)도 그대로
+    if hd == 0.5:
+        assert old_broken  # 수정 전 식은 이 격자(h₀/D₀ 0.5)에서 탄성 구간 μ 독립이 깨졌다(회귀 검출력)
+
+
+def test_elastic_mask():
+    uni = CD.swift_card(G.MAT["E"], *G.MAT["swift"])
+    e0 = float(uni.e_nodes[0])
+    m = uni.elastic_mask(np.array([0.0, 0.5 * e0, e0, np.nextafter(e0, 1.0), -0.5 * e0, 2 * e0]))
+    assert m.tolist() == [True, True, True, False, True, False]
+    assert Uniaxial.from_card(2e9, None).elastic_mask(np.array([0.0, 0.5])).tolist() == [True, True]
+
+
+@pytest.mark.parametrize("stack", ["y", "z"])
+def test_s20_layers_elastic_region_independent_of_mu(stack):
+    from matobserver.solvers.surrogate.compression import compress_layers
+
+    unis = {"a": CD.swift_card(2.5e9, 9e7, 0.01, 0.15), "b": CD.swift_card(4.0e9, 1.5e8, 0.01, 0.12)}
+    if stack == "y":
+        layers = [("a", 0.005, 2e-5), ("b", 0.005, 3e-5)]
+        H = 0.005
+    else:
+        layers = [("a", 0.003, 4e-5), ("b", 0.001, 4e-5)]
+        H = 0.004
+    d = np.linspace(0.0, 0.05 * H, 4001)
+    r0 = compress_layers(layers, unis, stack, d, 0.0)
+    eps = np.log(H / (H - d))
+    el = eps < 0.5 * min(float(u.e_nodes[0]) for u in unis.values())  # 모든 층이 탄성인 확실한 구간
+    assert el.sum() > 100
+    for mu in (0.1, 0.3, 0.5):
+        r = compress_layers(layers, unis, stack, d, mu)
+        assert r["F"][el].tobytes() == r0["F"][el].tobytes()
+        assert np.all(r["F"][-10:] > r0["F"][-10:])  # 소성에서는 μ가 하중을 올린다
