@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from matobserver.core import errors as E
 from matobserver.core.types import Issue
 
 from be_support import (FIX, STP_RECIPE_REF, stp_recipe_zip, RECIPE_REF, RUN_ID_BAD, RUN_ID_MISSING, build_env, calibration_body, compression_inline_run,
@@ -357,9 +358,8 @@ NOT_PRODUCED_1_4 = frozenset({"MODE_B_PLASTIC_UNSUPPORTED"})
 PENDING_1_7: frozenset[str] = frozenset()
 #: (1.8 N-0) 계약 1.8 §7.4 신규 코드 4종 — N-0은 상수만 추가했다(core/errors.py `VALIDATION_CODES_1_8`). N-E 묶음이
 #: B-41(`ELASTIC_METHOD_UNSUPPORTED`·`ELASTIC_WINDOW_INVALID`)·B-42(`ELASTIC_SOURCE_UNAVAILABLE`)·B-45(`FRICTION_VALUE_REQUIRED`)
-#: 요청 시험을 넣으면서 여기서 뺀다(넣고도 남겨 두면 아래 시험이 실패한다).
-PENDING_1_8: frozenset[str] = frozenset({"ELASTIC_METHOD_UNSUPPORTED", "ELASTIC_WINDOW_INVALID",
-                                         "ELASTIC_SOURCE_UNAVAILABLE", "FRICTION_VALUE_REQUIRED"})
+#: 요청 시험(CASES_1_8)을 넣으면서 모두 뺐다(넣고도 남겨 두면 아래 시험이 실패한다).
+PENDING_1_8: frozenset[str] = frozenset()
 
 def c_scalar_input_invalid(e):
     return cmp_post(e, inline_runs=[compression_inline_run(scalars={"barrel_diameter": 0.011})])  # 초기 지름 0.012 이하
@@ -570,7 +570,7 @@ def test_all_codes_from_api_md_are_covered():
     codes -= {"SOURCE_FETCH_FALLBACK"}  # (1.7) 경고 코드(result.md §4.10) — §7.4 본문이 `auto` 대체 설명에서 인용할 뿐 400 코드가 아님
     assert PENDING_1_7 <= codes, "PENDING_1_7 은 api.md §7.4 코드여야 한다"
     assert PENDING_1_8 <= codes, "PENDING_1_8 은 api.md §7.4 코드여야 한다"
-    covered = set(CASES) | set(CASES_1_4) | set(CASES_1_7)
+    covered = set(CASES) | set(CASES_1_4) | set(CASES_1_7) | set(CASES_1_8)
     assert not (PENDING_1_7 & covered), "시험이 생긴 1.7 코드는 PENDING_1_7 에서 뺀다"
     assert not (PENDING_1_8 & covered), "시험이 생긴 1.8 코드는 PENDING_1_8 에서 뺀다"
     missing = sorted(codes - covered - NOT_PRODUCED_1_4 - PENDING_1_7 - PENDING_1_8)
@@ -620,3 +620,89 @@ def test_no_job_is_created_on_400(e2):
     work = Path(e2.config.get("paths.work_dir"))
     assert not work.exists() or not any(work.iterdir())
 
+
+
+# ---------------------------------------------------------------- (1.8) 신규 코드 4종 (B-41·B-42·B-45)
+def _pf_method_unsupported(spec, services):
+    """엔진 preflight 대역 — 명시 direct 적용 조건 판정은 엔진 소유(⑨, api.md §4.7). 모드 B 면 잡 사유."""
+    if (spec.elastic or {}).get("method_requested") == "direct" and spec.materials.mode == "B":
+        return [Issue(E.ELASTIC_METHOD_UNSUPPORTED, "모드 B 는 탄성 직접 산정 적용 밖입니다.", "error", "elastic.method",
+                      {"reason": "mode_b", "test_key": None})]
+    return []
+
+
+def c18_elastic_method_unsupported(e):
+    e.ctx.hooks.preflight = _pf_method_unsupported
+    try:
+        return post(e, materials=mats(slot(), mode="B"), elastic={"method": "direct"})
+    finally:
+        e.ctx.hooks.preflight = None
+
+
+def c18_elastic_window_invalid(e):
+    return post(e, elastic={"window": "user"})
+
+
+def c18_elastic_source_unavailable(e):
+    return e.post_job(mn_body(elastic={"source": "matnexus_adopted"}))  # 기록 run 은 채택 결과가 없다(② not_adopted)
+
+
+def c18_friction_value_required(e):
+    return cmp_post(e)  # 압축 inline run, μ·슬롯 material_class 없음 -> reason inline_runs
+
+
+CASES_1_8 = {
+    "ELASTIC_METHOD_UNSUPPORTED": c18_elastic_method_unsupported,
+    "ELASTIC_WINDOW_INVALID": c18_elastic_window_invalid,
+    "ELASTIC_SOURCE_UNAVAILABLE": c18_elastic_source_unavailable,
+    "FRICTION_VALUE_REQUIRED": c18_friction_value_required,
+}
+#: 코드별 context 키 집합 (api.md §7.4)
+CONTEXT_KEYS_1_8 = {
+    "ELASTIC_METHOD_UNSUPPORTED": {"reason", "test_key"},
+    "ELASTIC_WINDOW_INVALID": {"reason"},
+    "ELASTIC_SOURCE_UNAVAILABLE": {"reason", "result_id", "method", "points", "strain_source"},
+    "FRICTION_VALUE_REQUIRED": {"reason"},
+}
+
+
+@pytest.fixture
+def e18(tmp_path):
+    """1.8 기본 설정(압축 μ 입력 기본)의 압축(축대칭 대역) 환경."""
+    e = build_env(tmp_path, extra_plugins=True)
+    e.activate_recipe()
+    patch_recipe_manifest(e, RECIPE_REF, compression_manifest)
+    yield e
+    e.client.close()
+    from matobserver.recipes.repository import unlock_tree
+
+    if (tmp_path / "data" / "recipes").exists():
+        unlock_tree(tmp_path / "data" / "recipes")
+
+
+@pytest.mark.parametrize("code", sorted(CASES_1_8))
+def test_validation_code_1_8(code, e18, tmp_path):
+    if code == "FRICTION_VALUE_REQUIRED":
+        r = CASES_1_8[code](e18)
+    else:  # 굽힘 요청: 압축으로 패치하지 않은 레시피 환경
+        e = build_env(tmp_path / "bend")
+        try:
+            e.activate_recipe()
+            r = CASES_1_8[code](e)
+        finally:
+            e.client.close()
+            from matobserver.recipes.repository import unlock_tree
+
+            unlock_tree(tmp_path / "bend" / "data" / "recipes")
+    assert r.status_code == 400, f"{code}: {r.status_code} {r.text}"
+    assert r.json()["error"]["code"] == "VALIDATION_FAILED" and error_codes(r) == [code], r.text
+    d = r.json()["error"]["details"][0]
+    assert d["message"] and set(d["context"]) == CONTEXT_KEYS_1_8[code]
+    assert "run_id" not in d["context"]
+
+
+def test_1_8_codes_are_defined():
+    from matobserver.core import errors as E
+
+    assert set(CASES_1_8) == E.VALIDATION_CODES_1_8
+    assert not (set(CASES_1_8) & (set(CASES) | set(CASES_1_4) | set(CASES_1_7)))

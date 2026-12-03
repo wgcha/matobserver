@@ -1,0 +1,26 @@
+[
+ {
+  "key": "declared_youngs_modulus",
+  "label": "선언 탄성계수",
+  "value": 2400000000.0,
+  "si_unit": "Pa",
+  "dimension": "stress",
+  "source": "declared"
+ },
+ {
+  "key": "declared_poisson_ratio",
+  "label": "선언 푸아송비",
+  "value": 0.38,
+  "si_unit": "1",
+  "dimension": null,
+  "source": "declared"
+ },
+ {
+  "key": "width",
+  "label": "폭",
+  "value": 0.01,
+  "si_unit": "m",
+  "dimension": "length",
+  "source": "measured"
+ }
+]

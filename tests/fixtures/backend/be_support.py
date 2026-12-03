@@ -33,6 +33,8 @@ from matobserver.validation.hooks import EngineHooks
 
 FIX = Path(__file__).resolve().parent
 SHARED = FIX.parent / "shared"
+#: (1.8) MatNexus 처리 결과·입력·재료 응답 기록 픽스처(공개 API 응답 모양만, api.md §4.5.1·§4.5.3)
+PROCESSING = FIX.parent / "matnexus" / "processing"
 REPO_ROOT = FIX.parents[2]
 PLUGINS_DIR = REPO_ROOT / "config" / "plugins.d"
 RECIPE_DIR = FIX / "recipes" / "bending3p-param"
@@ -58,6 +60,11 @@ def sha256_hex(text: str) -> str:
 
 def load_json(*parts: str) -> Any:
     return json.loads(FIX.joinpath(*parts).read_text(encoding="utf-8"))
+
+
+def load_processing(name: str) -> Any:
+    """(1.8) tests/fixtures/matnexus/processing/<name>.json"""
+    return json.loads((PROCESSING / f"{name}.json").read_text(encoding="utf-8"))
 
 
 def inline_run(run_key: str = "spec01") -> dict[str, Any]:
@@ -100,6 +107,12 @@ class FakeMatNexus:
     def __init__(self) -> None:
         self.calls: list[tuple[str, str]] = []
         self.mode: str | None = None  # None | "5xx" | "timeout" | "401"
+        # (1.8) 처리 결과·입력(run 별, api.md §4.5.3)·재료(재료 id 별, §4.5.1). 없으면 처리 결과·입력은 빈 목록, 재료는 404.
+        # `path_modes`: 경로 접두 -> "5xx" | "timeout" | "404" (그 경로만 실패 — 예 {"/api/processing/results": "5xx"})
+        self.processing_results: dict[str, list[Any]] = {}
+        self.processing_inputs: dict[str, list[Any]] = {}
+        self.materials: dict[str, dict[str, Any]] = {}
+        self.path_modes: dict[str, str] = {}
         self.runs: dict[str, dict[str, Any]] = {RUN_ID: load_json("matnexus", "run_flexural.json"),
                                                 RUN_ID_BAD: load_json("matnexus", "run_unparsed.json")}
         self.curves: dict[tuple[str, str], dict[str, Any]] = {
@@ -124,7 +137,21 @@ class FakeMatNexus:
             return httpx.Response(503, json={"detail": "unavailable"})
         if self.mode == "401":
             return httpx.Response(401, json={"detail": "unauthorized"})
+        for prefix, pm in self.path_modes.items():
+            if path.startswith(prefix):
+                if pm == "timeout":
+                    raise httpx.ReadTimeout("timeout", request=request)
+                return httpx.Response({"5xx": 503, "404": 404, "403": 403}[pm], json={"detail": pm})
         parts = path.strip("/").split("/")
+        if parts[:2] == ["api", "processing"] and len(parts) == 3 and parts[2] in ("results", "inputs"):
+            rid = request.url.params.get("test_run_id")
+            if rid not in self.runs:
+                return httpx.Response(404, json={"detail": "not found"})
+            src = self.processing_results if parts[2] == "results" else self.processing_inputs
+            return httpx.Response(200, json=src.get(rid, []))
+        if parts[:2] == ["api", "materials"] and len(parts) == 3:
+            mat = self.materials.get(parts[2])
+            return httpx.Response(200, json=mat) if mat else httpx.Response(404, json={"detail": "not found"})
         if parts[:2] == ["api", "test-runs"] and len(parts) == 3:
             run = self.runs.get(parts[2])
             return httpx.Response(200, json=run) if run else httpx.Response(404, json={"detail": "not found"})
@@ -144,6 +171,10 @@ class FakeMatNexus:
 
     def client(self, config: Config) -> MatNexusClient:
         return MatNexusClient.from_config(config, transport=httpx.MockTransport(self.handler))
+
+    def count(self, prefix: str) -> int:
+        """(1.8) 경로가 `prefix` 로 시작하는 호출 수."""
+        return sum(1 for _, p in self.calls if p.startswith(prefix))
 
 
 # ---------------------------------------------------------------------- 엔진 대역
