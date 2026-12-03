@@ -461,3 +461,30 @@ def test_uk_without_user_input_mu_all_tests_must_satisfy(ukenv):
     (d,) = r.json()["error"]["details"]
     assert d["code"] == "ELASTIC_SOURCE_UNAVAILABLE" and d["run_id"] == RUN_B and d["test_key"] == "c2"
     assert d["context"]["reason"] == "not_adopted"
+
+
+@pytest.mark.parametrize("elastic,slot_over,reason", [
+    ({"method": "femu", "source": "matnexus_adopted"}, {}, "method_femu"),
+    ({"source": "matnexus_adopted"}, {"params": {"E": {"fixed_value": 2e9}}}, "conflicts_fixed_value"),
+])
+def test_8_violation_is_400_without_any_matnexus_call_even_if_down(fenv, elastic, slot_over, reason):
+    """api.md §4.5.3(9efe547): ⑧ 위반이면 ⑤ 의 MatNexus 조회(시험 데이터 run·채택 E 모두)를 하지 않는다 — MatNexus 장애여도 400."""
+    fenv.mn.mode = "5xx"
+    fenv.mn.calls.clear()
+    b = mn_body(elastic=elastic)
+    b["materials"]["slots"][0].update(slot_over)
+    r = fenv.post_job(b)
+    assert r.status_code == 400 and error_codes(r) == ["ELASTIC_SOURCE_UNAVAILABLE"], r.text
+    assert r.json()["error"]["details"][0]["context"]["reason"] == reason
+    assert fenv.mn.calls == []
+    fenv.mn.mode = None
+    assert fenv.post_job(mn_body(elastic={"source": "matnexus_adopted"})).status_code == 400  # ⑧ 충족이면 조회한다
+    assert fenv.mn.count("/api/test-runs/") >= 1
+
+
+def test_8_not_applicable_with_matnexus_down(cenv):
+    cenv.mn.mode = "timeout"
+    cenv.mn.calls.clear()
+    r = cenv.post_job(cmp_body(elastic={"source": "matnexus_adopted"}, extensometer={"gauge_length": 0.01}))
+    assert r.status_code == 400 and r.json()["error"]["details"][0]["context"]["reason"] == "not_applicable", r.text
+    assert cenv.mn.calls == []

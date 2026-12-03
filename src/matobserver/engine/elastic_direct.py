@@ -640,6 +640,32 @@ def _inverse_variance(ests: Sequence[TestEstimate]) -> tuple[float, float]:
     return float(np.sum(w * E) / np.sum(w)), float(1.0 / math.sqrt(float(np.sum(w))))
 
 
+def select_targets(tests: Sequence[TestInput], *, exclude_recommended: bool
+                   ) -> tuple[list[TestInput], list[tuple[TestInput, str]], bool]:
+    """§8.9.9 결합 대상 U_k 의 제외 규칙 ①–③ — 시험 실패(§8.9.8)로 빠진 시험을 뺀 같은 종류 시험(입력 순서)에 적용하는 순수 함수.
+    엔진 결합(`combine`)과 Backend E3 출처 조건의 U_k(api.md §4.5.3 — 시험 실패는 E3 에서 모르므로 모든 시험)가 함께 쓴다.
+
+    ① 미교정 압축(`uncalibrated`) — 같은 종류에 교정 시험이 남아 있을 때만(빼면 비는 경우 적용 안 함) → ② μ 식별 압축
+    (`mu_class = identified`) — 결합에 남은 사용자 입력 μ 압축(`input`, ① 뒤)이 있을 때만 → ③ 권장값 압축(`recommended`) — 같은
+    조건이고 `exclude_recommended`(direct 모드 1.8 기본)일 때만. 반환 (U_k, [(뺀 시험, 사유)] 판정 순, 사용자 입력 μ 압축이 남았는가)."""
+    U = list(tests)
+    dropped: list[tuple[TestInput, str]] = []
+
+    def drop(pred: Any, reason: str) -> None:
+        nonlocal U
+        dropped.extend((t, reason) for t in U if pred(t))
+        U = [t for t in U if not pred(t)]
+
+    if any(t.uncalibrated for t in U) and not all(t.uncalibrated for t in U):  # ①
+        drop(lambda t: t.uncalibrated, "uncalibrated_compression")
+    user_input = any(t.mu_class == "input" for t in U)  # 결합에 남은 사용자 입력 μ 압축(시험 실패·① 뒤)
+    if user_input:
+        drop(lambda t: t.mu_class == "identified", "friction_identified")  # ②
+        if exclude_recommended:
+            drop(lambda t: t.mu_class == "recommended", "friction_recommended")  # ③
+    return U, dropped, user_input
+
+
 def _combine_kind(kind: str, tests: Sequence[TestInput], exclude_recommended: bool) -> KindCombined:
     est: dict[str, TestEstimate] = {}
     excluded: list[Excluded] = []
@@ -651,21 +677,8 @@ def _combine_kind(kind: str, tests: Sequence[TestInput], exclude_recommended: bo
         else:
             est[t.test_key] = te
             U.append(t)
-
-    def drop(pred: Any, reason: str) -> None:
-        nonlocal U
-        out = [t for t in U if pred(t)]
-        excluded.extend(Excluded(t.test_key, reason, est[t.test_key].E) for t in out)
-        U = [t for t in U if not pred(t)]
-
-    # ① 미교정 압축 — 같은 종류에 교정된 시험이 남아 있을 때만(빼면 비는 경우 적용 안 함)
-    if any(t.uncalibrated for t in U) and not all(t.uncalibrated for t in U):
-        drop(lambda t: t.uncalibrated, "uncalibrated_compression")
-    user_input = any(t.mu_class == "input" for t in U)  # 결합에 남은 사용자 입력 μ 압축(시험 실패·① 뒤)
-    if user_input:
-        drop(lambda t: t.mu_class == "identified", "friction_identified")  # ②
-        if exclude_recommended:
-            drop(lambda t: t.mu_class == "recommended", "friction_recommended")  # ③
+    U, dropped, user_input = select_targets(U, exclude_recommended=exclude_recommended)  # ①–③
+    excluded.extend(Excluded(t.test_key, reason, est[t.test_key].E) for t, reason in dropped)
     identified_present = any(t.mu_class == "identified" for t in tests)
     if not U:
         return KindCombined(kind, None, None, (), tuple(excluded), est, False, user_input, identified_present,

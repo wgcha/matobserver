@@ -55,6 +55,7 @@ from ..core.config import Config, normalize_material_label
 from ..core.errors import MatObserverError, UnknownPluginError
 from ..core.hashing import sha256_json
 from ..core.registry import Registry
+from ..engine import elastic_direct as ED
 from ..core.types import (
     CalibrationSpec,
     Issue,
@@ -973,10 +974,10 @@ class _Validator:
         return getattr(cls, "modulus_kind", None) or _MODULUS_KIND.get(t["test_type"])
 
     def _combine_targets(self) -> dict[str, list[str]]:
-        """출처 조건의 결합 대상 U_k(testspec.md §8.9.9) — E3 에서 아는 규칙만: 종류 k 시험에서 ① 미교정 압축(크로스헤드·C 없음, 같은
-        종류에 교정 시험이 있을 때) → ② μ 식별 압축(사용자 입력 μ 압축이 남을 때) → ③ 권장값 압축(같은 조건). 빼면 비는 규칙은 적용하지
-        않는다. 시험 실패(§8.9.8)는 잡 실행 중에야 알므로 모든 시험을 남은 것으로 본다(보수적 — 더 많은 run 이 조건을 만족해야 함)."""
-        groups: dict[str, list[tuple[str, bool, str | None]]] = {}
+        """출처 조건의 결합 대상 U_k(testspec.md §8.9.9) — 제외 규칙 ①–③ 은 엔진과 같은 함수 `engine.elastic_direct.select_targets`
+        (미교정 압축 = 크로스헤드·C 없음, μ 분류 = 해석된 friction). 시험 실패(§8.9.8)는 잡 실행 중에야 알므로 모든 시험을 남은 것으로
+        본다(보수적 — 더 많은 run 이 조건을 만족해야 함). ③ 은 1.8 기본 μ 설정(`friction_default: fixed`)에서만(엔진 direct 와 같음)."""
+        groups: dict[str, list[ED.TestInput]] = {}
         for t in self.req["tests"]:
             kind = self._modulus_kind(t)
             tk = t["test_key"]
@@ -997,15 +998,10 @@ class _Validator:
                     mu = "input"
                 else:
                     mu = "recipe"
-            groups.setdefault(kind, []).append((tk, uncal, mu))
-        out: dict[str, list[str]] = {}
-        for kind, U in groups.items():
-            if any(u for _, u, _ in U) and not all(u for _, u, _ in U):
-                U = [x for x in U if not x[1]]
-            if any(m == "input" for _, _, m in U):
-                U = [x for x in U if x[2] not in ("identified", "recommended")]
-            out[kind] = [tk for tk, _, _ in U]
-        return out
+            groups.setdefault(kind, []).append(ED.TestInput(tk, kind, (), uncalibrated=uncal, mu_class=mu))
+        exclude_recommended = str(self.cfg.get("testspec.compression.friction_default")) == "fixed"
+        return {kind: [t.test_key for t in ED.select_targets(U, exclude_recommended=exclude_recommended)[0]]
+                for kind, U in groups.items()}
 
     def step5_elastic_source(self) -> None:
         """(1.8) ⑤ 직후 `elastic.source = matnexus_adopted` 출처 조건 ①–⑦(api.md §4.5.3): 종류 k 마다 U_k 의 모든 run, run 마다 번호 순
@@ -1638,6 +1634,8 @@ def validate_request(body: Any, ctx: ValidationContext, job_id: str) -> Validate
     v.step3()
     v.step4()
     v.elastic_setup()  # (1.8) 출처 조건 ⑧ 은 ⑤ 조회 전
+    if v.source_blocked:  # ⑧ 위반: ⑤ 의 MatNexus 조회(시험 데이터 run·채택 E)를 하지 않고 400 — MatNexus 장애여도 400 (api.md §4.5.3)
+        raise ValidationFailed(sort_details(v.details))
     v.step5()
     if not v.has_error_in([5]):
         v.step5b()

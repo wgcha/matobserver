@@ -11,10 +11,8 @@
   등)이 아직 없으면 tests 스텁(solver_support `*14`)으로 `lsdyna`만 돌리고, 다른 구현은 core 반영 후 판정한다.
 * (1.7) S19 라이선스 대기 분류는 `lsdyna`만(plugins.md §4.2 「대리모델 솔버는 해당 없음」): 가짜 배치 스크립트 동작
   `license_wait`(대기 문구만 쓰고 시간 초과까지 머묾, 선택: 획득 문구·binout 1단계). 문구·패턴은 시험 전용(G3-16 전).
-* (1.8) S20 탄성 운동학 선언: `lsdyna` 선언·레지스트리 버전(module-boundaries.md S-23)은 바로 판정한다. 대리모델
-  (`surrogate_beam`·`surrogate_compression`) 선언과 압축 대리모델 탄성 구간 μ 무관 사례는 대리모델 선언 코드
-  (Impl-Optim, 구현 묶음 N-B)를 판정하므로, 대리모델이 아직 1.7 상태(1.7 레지스트리 버전 + 선언 없음)이면
-  「N-B 병합 뒤 활성」으로 skip하고 선언이 들어오면(또는 버전이 오르면) 자동으로 판정한다.
+* (1.8) S20 탄성 운동학 선언: `lsdyna` 선언·레지스트리 버전(module-boundaries.md S-23), 대리모델
+  (`surrogate_beam`·`surrogate_compression`) 선언(Impl-Optim, N-B)과 압축 대리모델 탄성 구간 μ 무관 사례를 모두 판정한다.
 """
 
 from __future__ import annotations
@@ -700,25 +698,10 @@ _S20_DECLARED = {"lsdyna": ElasticKinematics(lateral="poisson", end_friction=Tru
 #: 계약 1.7의 `lsdyna` 레지스트리 버전 — 1.8 선언은 MINOR 상승으로 표시한다(S-23)
 _LSDYNA_17_VERSION = (1, 1, 0)
 _SOLVER_YAML = Path(__file__).resolve().parents[2] / "config" / "plugins.d" / "solver.yaml"
-#: 대리모델의 계약 1.7 레지스트리 버전(optim.yaml, Impl-Optim). 대리모델 선언·탄성 구간 μ 무관은 구현 묶음 N-B가 넣는다
-_SURROGATE_17_VERSIONS = {"surrogate_beam": "1.0.0", "surrogate_compression": "1.0.0"}
-_NB_PENDING = "N-B 병합 뒤 활성"
-
-
-def _skip_until_surrogate_declared(plugin_name: str, a: Any) -> None:
-    """대리모델이 아직 1.7 상태(1.7 레지스트리 버전이고 선언 없음)면 「N-B 병합 뒤 활성」으로 skip한다. 선언이 들어오거나
-    버전이 오르면 판정한다 — 버전만 오르고 선언이 없으면 S20 실패로 드러난다. `lsdyna`는 skip하지 않는다."""
-    if (plugin_name in _SURROGATE_17_VERSIONS and a.capabilities().elastic_kinematics is None
-            and getattr(a, "version", None) == _SURROGATE_17_VERSIONS[plugin_name]):
-        pytest.skip(f"{_NB_PENDING}: {plugin_name} {a.version} has no elastic_kinematics declaration yet "
-                    "(surrogate declaration is owned by Impl-Optim, plugins.md §4.2.1)")
-
-
 def test_s20_elastic_kinematics_declared(h, plugin_name):
     """S20: 저장소 구현은 모두 선언 — `lsdyna` = (`poisson`, true, true), `surrogate_beam`·`surrogate_compression` =
     (`incompressible`, false, false)."""
     a = h.adapter()
-    _skip_until_surrogate_declared(plugin_name, a)
     k = a.capabilities().elastic_kinematics
     assert isinstance(k, ElasticKinematics), f"{plugin_name}: elastic_kinematics not declared ({k!r})"
     assert k.lateral in ("poisson", "incompressible")
@@ -750,7 +733,6 @@ def test_s20_surrogate_compression_elastic_load_mu_independent(registry, tmp_pat
     if "surrogate_compression" not in registry.names("solver", enabled_only=True):
         pytest.skip("surrogate_compression not enabled")
     a = registry.create("solver", "surrogate_compression", {})
-    _skip_until_surrogate_declared("surrogate_compression", a)
     E, sy = 2.0e9, 4.0e7  # ε_y = 0.02 → 하중 구간 앞쪽 약 10 %가 탄성 구간
     mat = {"body": ss.compression_material(E=E, sy=sy)}
     curves = {}
