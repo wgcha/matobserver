@@ -1,0 +1,1163 @@
+{
+ "_generated_by": "matobserver 0.7.0",
+ "bend_fixed_value": {
+  "spec": {
+   "budget": {
+    "max_evaluations": 20,
+    "max_wall_time_s": 172800.0,
+    "run_timeout_s": 3600.0
+   },
+   "elastic_optimizer": {
+    "name": "lsq",
+    "options": {}
+   },
+   "explicit_check": {
+    "enabled": false
+   },
+   "friction": {
+    "mode": "fixed",
+    "value": 0.2
+   },
+   "materials": {
+    "mode": "A",
+    "slots": [
+     {
+      "material_model": "mat024_coeff",
+      "member_position": null,
+      "options": {},
+      "params": {},
+      "reference": {
+       "elastic": {
+        "density": 2700.0,
+        "poisson_ratio": 0.33,
+        "youngs_modulus": 1000000000.0
+       },
+       "rate_table": null,
+       "table": null
+      },
+      "role": "identify",
+      "slot": "body"
+     }
+    ]
+   },
+   "optimizer": {
+    "name": "lsq",
+    "options": {}
+   },
+   "plasticity_mode": "coeff",
+   "schema_version": "1.7",
+   "seed": 20261108,
+   "solver": {
+    "name": "lsdyna",
+    "options": {}
+   },
+   "tests": [
+    {
+     "compliance": null,
+     "displacement_channel": "auto",
+     "extensometer": null,
+     "friction": {
+      "mode": "fixed",
+      "value": 0.2
+     },
+     "geometry": {
+      "body_slots": [],
+      "dimension_overrides": {},
+      "dimensions": {
+       "span": 0.064,
+       "thickness": 0.004,
+       "total_length": 0.08,
+       "width": 0.01
+      },
+      "file_id": null,
+      "kind": "box",
+      "kind_requested": "box",
+      "layers": [],
+      "placement": {},
+      "reference_points": [
+       {
+        "locate": {
+         "x": 0.0,
+         "y": 0.0,
+         "z": "min"
+        },
+        "name": "midspan_bottom"
+       }
+      ],
+      "region_part_ids": {
+       "specimen": 1
+      },
+      "region_slots": {
+       "specimen": "body"
+      },
+      "stack_axis": "z"
+     },
+     "recipe_content_hash": "sha256:cd9d37d33e288df35155a21b2c454c0d8f67f2284d90fbfa4e7cba674b69f7aa",
+     "recipe_params_si": {},
+     "recipe_ref": "bending3p-param@1",
+     "region_weights": null,
+     "run_ids": [
+      "inline:spec01"
+     ],
+     "test_key": "t1",
+     "test_type": "bending",
+     "user_window": {},
+     "weight": 1.0
+    }
+   ]
+  },
+  "status_code": 201,
+  "warnings": []
+ },
+ "bend_inline": {
+  "spec": {
+   "budget": {
+    "max_evaluations": 20,
+    "max_wall_time_s": 172800.0,
+    "run_timeout_s": 3600.0
+   },
+   "elastic_optimizer": {
+    "name": "lsq",
+    "options": {}
+   },
+   "explicit_check": {
+    "enabled": false
+   },
+   "friction": {
+    "mode": "fixed"
+   },
+   "materials": {
+    "mode": "A",
+    "slots": [
+     {
+      "material_model": "mat024_coeff",
+      "member_position": null,
+      "options": {},
+      "params": {},
+      "reference": {
+       "elastic": {
+        "density": 2700.0,
+        "poisson_ratio": 0.33,
+        "youngs_modulus": 1000000000.0
+       },
+       "rate_table": null,
+       "table": null
+      },
+      "role": "identify",
+      "slot": "body"
+     }
+    ]
+   },
+   "optimizer": {
+    "name": "lsq",
+    "options": {}
+   },
+   "plasticity_mode": "coeff",
+   "schema_version": "1.7",
+   "seed": 20261108,
+   "solver": {
+    "name": "lsdyna",
+    "options": {}
+   },
+   "tests": [
+    {
+     "compliance": null,
+     "displacement_channel": "auto",
+     "extensometer": null,
+     "friction": {
+      "mode": "fixed"
+     },
+     "geometry": {
+      "body_slots": [],
+      "dimension_overrides": {},
+      "dimensions": {
+       "span": 0.064,
+       "thickness": 0.004,
+       "total_length": 0.08,
+       "width": 0.01
+      },
+      "file_id": null,
+      "kind": "box",
+      "kind_requested": "box",
+      "layers": [],
+      "placement": {},
+      "reference_points": [
+       {
+        "locate": {
+         "x": 0.0,
+         "y": 0.0,
+         "z": "min"
+        },
+        "name": "midspan_bottom"
+       }
+      ],
+      "region_part_ids": {
+       "specimen": 1
+      },
+      "region_slots": {
+       "specimen": "body"
+      },
+      "stack_axis": "z"
+     },
+     "recipe_content_hash": "sha256:cd9d37d33e288df35155a21b2c454c0d8f67f2284d90fbfa4e7cba674b69f7aa",
+     "recipe_params_si": {},
+     "recipe_ref": "bending3p-param@1",
+     "region_weights": null,
+     "run_ids": [
+      "inline:spec01"
+     ],
+     "test_key": "t1",
+     "test_type": "bending",
+     "user_window": {},
+     "weight": 1.0
+    }
+   ]
+  },
+  "status_code": 201,
+  "warnings": []
+ },
+ "bend_matnexus": {
+  "spec": {
+   "budget": {
+    "max_evaluations": 20,
+    "max_wall_time_s": 172800.0,
+    "run_timeout_s": 3600.0
+   },
+   "elastic_optimizer": {
+    "name": "lsq",
+    "options": {}
+   },
+   "explicit_check": {
+    "enabled": false
+   },
+   "friction": {
+    "mode": "fixed"
+   },
+   "materials": {
+    "mode": "A",
+    "slots": [
+     {
+      "material_model": "mat024_coeff",
+      "member_position": null,
+      "options": {},
+      "params": {},
+      "reference": {
+       "elastic": {
+        "density": 2700.0,
+        "poisson_ratio": 0.33,
+        "youngs_modulus": 1000000000.0
+       },
+       "rate_table": null,
+       "table": null
+      },
+      "role": "identify",
+      "slot": "body"
+     }
+    ]
+   },
+   "optimizer": {
+    "name": "lsq",
+    "options": {}
+   },
+   "plasticity_mode": "coeff",
+   "schema_version": "1.7",
+   "seed": 20261108,
+   "solver": {
+    "name": "lsdyna",
+    "options": {}
+   },
+   "tests": [
+    {
+     "compliance": null,
+     "displacement_channel": "auto",
+     "extensometer": null,
+     "friction": {
+      "mode": "fixed"
+     },
+     "geometry": {
+      "body_slots": [],
+      "dimension_overrides": {},
+      "dimensions": {
+       "span": 0.064,
+       "thickness": 0.004,
+       "total_length": 0.08,
+       "width": 0.0101
+      },
+      "file_id": null,
+      "kind": "box",
+      "kind_requested": "box",
+      "layers": [],
+      "placement": {},
+      "reference_points": [
+       {
+        "locate": {
+         "x": 0.0,
+         "y": 0.0,
+         "z": "min"
+        },
+        "name": "midspan_bottom"
+       }
+      ],
+      "region_part_ids": {
+       "specimen": 1
+      },
+      "region_slots": {
+       "specimen": "body"
+      },
+      "stack_axis": "z"
+     },
+     "recipe_content_hash": "sha256:cd9d37d33e288df35155a21b2c454c0d8f67f2284d90fbfa4e7cba674b69f7aa",
+     "recipe_params_si": {},
+     "recipe_ref": "bending3p-param@1",
+     "region_weights": null,
+     "run_ids": [
+      "6f1c2a3b-0000-4000-8000-000000000001"
+     ],
+     "test_key": "t1",
+     "test_type": "bending",
+     "user_window": {},
+     "weight": 1.0
+    }
+   ]
+  },
+  "status_code": 201,
+  "warnings": []
+ },
+ "bend_top_identify_400": {
+  "error": {
+   "code": "VALIDATION_FAILED",
+   "details": [
+    {
+     "code": "FRICTION_IDENTIFY_UNSUPPORTED",
+     "field": "friction.mode",
+     "message": "friction.mode=identify 를 지원하지 않는 시험 종류가 있습니다 (bending 는 μ 를 식별하지 않음)."
+    }
+   ],
+   "message": "요청 검증 실패 1건"
+  },
+  "status_code": 400
+ },
+ "cmp_fixed_no_value": {
+  "spec": {
+   "budget": {
+    "max_evaluations": 20,
+    "max_wall_time_s": 172800.0,
+    "run_timeout_s": 3600.0
+   },
+   "elastic_optimizer": {
+    "name": "lsq",
+    "options": {}
+   },
+   "explicit_check": {
+    "enabled": false
+   },
+   "friction": {
+    "mode": "fixed"
+   },
+   "materials": {
+    "mode": "A",
+    "slots": [
+     {
+      "material_model": "mat001_any",
+      "member_position": null,
+      "options": {},
+      "params": {},
+      "reference": {
+       "elastic": {
+        "density": 7800.0,
+        "poisson_ratio": 0.3,
+        "youngs_modulus": 1000000000.0
+       },
+       "rate_table": null,
+       "table": null
+      },
+      "role": "identify",
+      "slot": "body"
+     }
+    ]
+   },
+   "optimizer": {
+    "name": "lsq",
+    "options": {}
+   },
+   "plasticity_mode": "coeff",
+   "schema_version": "1.7",
+   "seed": 20261108,
+   "solver": {
+    "name": "axisym_solver",
+    "options": {}
+   },
+   "tests": [
+    {
+     "compliance": null,
+     "displacement_channel": "auto",
+     "extensometer": null,
+     "friction": {
+      "mode": "fixed"
+     },
+     "geometry": {
+      "body_slots": [],
+      "dimension_overrides": {
+       "diameter": 0.012,
+       "height": 0.018
+      },
+      "dimensions": {
+       "diameter": 0.012,
+       "height": 0.018
+      },
+      "file_id": null,
+      "kind": "cylinder",
+      "kind_requested": "cylinder",
+      "layers": [],
+      "placement": {},
+      "reference_points": [
+       {
+        "locate": {
+         "x": 0.0,
+         "y": 0.0,
+         "z": "min"
+        },
+        "name": "midspan_bottom"
+       }
+      ],
+      "region_part_ids": {
+       "specimen": 1
+      },
+      "region_slots": {
+       "specimen": "body"
+      },
+      "stack_axis": "z"
+     },
+     "recipe_content_hash": "sha256:cd9d37d33e288df35155a21b2c454c0d8f67f2284d90fbfa4e7cba674b69f7aa",
+     "recipe_params_si": {},
+     "recipe_ref": "bending3p-param@1",
+     "region_weights": null,
+     "run_ids": [
+      "inline:cmp01"
+     ],
+     "test_key": "t1",
+     "test_type": "compression",
+     "user_window": {},
+     "weight": 1.0
+    }
+   ]
+  },
+  "status_code": 201,
+  "warnings": []
+ },
+ "cmp_fixed_value": {
+  "spec": {
+   "budget": {
+    "max_evaluations": 20,
+    "max_wall_time_s": 172800.0,
+    "run_timeout_s": 3600.0
+   },
+   "elastic_optimizer": {
+    "name": "lsq",
+    "options": {}
+   },
+   "explicit_check": {
+    "enabled": false
+   },
+   "friction": {
+    "mode": "fixed",
+    "value": 0.12
+   },
+   "materials": {
+    "mode": "A",
+    "slots": [
+     {
+      "material_model": "mat001_any",
+      "member_position": null,
+      "options": {},
+      "params": {},
+      "reference": {
+       "elastic": {
+        "density": 7800.0,
+        "poisson_ratio": 0.3,
+        "youngs_modulus": 1000000000.0
+       },
+       "rate_table": null,
+       "table": null
+      },
+      "role": "identify",
+      "slot": "body"
+     }
+    ]
+   },
+   "optimizer": {
+    "name": "lsq",
+    "options": {}
+   },
+   "plasticity_mode": "coeff",
+   "schema_version": "1.7",
+   "seed": 20261108,
+   "solver": {
+    "name": "axisym_solver",
+    "options": {}
+   },
+   "tests": [
+    {
+     "compliance": null,
+     "displacement_channel": "auto",
+     "extensometer": null,
+     "friction": {
+      "mode": "fixed",
+      "value": 0.12
+     },
+     "geometry": {
+      "body_slots": [],
+      "dimension_overrides": {
+       "diameter": 0.012,
+       "height": 0.018
+      },
+      "dimensions": {
+       "diameter": 0.012,
+       "height": 0.018
+      },
+      "file_id": null,
+      "kind": "cylinder",
+      "kind_requested": "cylinder",
+      "layers": [],
+      "placement": {},
+      "reference_points": [
+       {
+        "locate": {
+         "x": 0.0,
+         "y": 0.0,
+         "z": "min"
+        },
+        "name": "midspan_bottom"
+       }
+      ],
+      "region_part_ids": {
+       "specimen": 1
+      },
+      "region_slots": {
+       "specimen": "body"
+      },
+      "stack_axis": "z"
+     },
+     "recipe_content_hash": "sha256:cd9d37d33e288df35155a21b2c454c0d8f67f2284d90fbfa4e7cba674b69f7aa",
+     "recipe_params_si": {},
+     "recipe_ref": "bending3p-param@1",
+     "region_weights": null,
+     "run_ids": [
+      "inline:cmp01"
+     ],
+     "test_key": "t1",
+     "test_type": "compression",
+     "user_window": {},
+     "weight": 1.0
+    }
+   ]
+  },
+  "status_code": 201,
+  "warnings": []
+ },
+ "cmp_identify_bounds": {
+  "spec": {
+   "budget": {
+    "max_evaluations": 20,
+    "max_wall_time_s": 172800.0,
+    "run_timeout_s": 3600.0
+   },
+   "elastic_optimizer": {
+    "name": "lsq",
+    "options": {}
+   },
+   "explicit_check": {
+    "enabled": false
+   },
+   "friction": {
+    "lower": 0.0,
+    "mode": "identify",
+    "upper": 0.3
+   },
+   "materials": {
+    "mode": "A",
+    "slots": [
+     {
+      "material_model": "mat001_any",
+      "member_position": null,
+      "options": {},
+      "params": {},
+      "reference": {
+       "elastic": {
+        "density": 7800.0,
+        "poisson_ratio": 0.3,
+        "youngs_modulus": 1000000000.0
+       },
+       "rate_table": null,
+       "table": null
+      },
+      "role": "identify",
+      "slot": "body"
+     }
+    ]
+   },
+   "optimizer": {
+    "name": "lsq",
+    "options": {}
+   },
+   "plasticity_mode": "coeff",
+   "schema_version": "1.7",
+   "seed": 20261108,
+   "solver": {
+    "name": "axisym_solver",
+    "options": {}
+   },
+   "tests": [
+    {
+     "compliance": null,
+     "displacement_channel": "auto",
+     "extensometer": null,
+     "friction": {
+      "lower": 0.0,
+      "mode": "identify",
+      "upper": 0.3
+     },
+     "geometry": {
+      "body_slots": [],
+      "dimension_overrides": {
+       "diameter": 0.012,
+       "height": 0.018
+      },
+      "dimensions": {
+       "diameter": 0.012,
+       "height": 0.018
+      },
+      "file_id": null,
+      "kind": "cylinder",
+      "kind_requested": "cylinder",
+      "layers": [],
+      "placement": {},
+      "reference_points": [
+       {
+        "locate": {
+         "x": 0.0,
+         "y": 0.0,
+         "z": "min"
+        },
+        "name": "midspan_bottom"
+       }
+      ],
+      "region_part_ids": {
+       "specimen": 1
+      },
+      "region_slots": {
+       "specimen": "body"
+      },
+      "stack_axis": "z"
+     },
+     "recipe_content_hash": "sha256:cd9d37d33e288df35155a21b2c454c0d8f67f2284d90fbfa4e7cba674b69f7aa",
+     "recipe_params_si": {},
+     "recipe_ref": "bending3p-param@1",
+     "region_weights": null,
+     "run_ids": [
+      "inline:cmp01"
+     ],
+     "test_key": "t1",
+     "test_type": "compression",
+     "user_window": {},
+     "weight": 1.0
+    }
+   ]
+  },
+  "status_code": 201,
+  "warnings": []
+ },
+ "cmp_matnexus_auto": {
+  "spec": {
+   "budget": {
+    "max_evaluations": 20,
+    "max_wall_time_s": 172800.0,
+    "run_timeout_s": 3600.0
+   },
+   "elastic_optimizer": {
+    "name": "lsq",
+    "options": {}
+   },
+   "explicit_check": {
+    "enabled": false
+   },
+   "friction": {
+    "mode": "fixed"
+   },
+   "materials": {
+    "mode": "A",
+    "slots": [
+     {
+      "material_model": "mat001_any",
+      "member_position": null,
+      "options": {},
+      "params": {},
+      "reference": {
+       "elastic": {
+        "density": 7800.0,
+        "poisson_ratio": 0.3,
+        "youngs_modulus": 1000000000.0
+       },
+       "rate_table": null,
+       "table": null
+      },
+      "role": "identify",
+      "slot": "body"
+     }
+    ]
+   },
+   "optimizer": {
+    "name": "lsq",
+    "options": {}
+   },
+   "plasticity_mode": "coeff",
+   "schema_version": "1.7",
+   "seed": 20261108,
+   "solver": {
+    "name": "axisym_solver",
+    "options": {}
+   },
+   "tests": [
+    {
+     "compliance": null,
+     "displacement_channel": "auto",
+     "extensometer": null,
+     "friction": {
+      "mode": "identify"
+     },
+     "geometry": {
+      "body_slots": [],
+      "dimension_overrides": {},
+      "dimensions": {
+       "diameter": 0.012,
+       "height": 0.0181
+      },
+      "file_id": null,
+      "kind": "cylinder",
+      "kind_requested": "auto",
+      "layers": [],
+      "placement": {},
+      "reference_points": [
+       {
+        "locate": {
+         "x": 0.0,
+         "y": 0.0,
+         "z": "min"
+        },
+        "name": "midspan_bottom"
+       }
+      ],
+      "region_part_ids": {
+       "specimen": 1
+      },
+      "region_slots": {
+       "specimen": "body"
+      },
+      "stack_axis": "z"
+     },
+     "recipe_content_hash": "sha256:cd9d37d33e288df35155a21b2c454c0d8f67f2284d90fbfa4e7cba674b69f7aa",
+     "recipe_params_si": {},
+     "recipe_ref": "bending3p-param@1",
+     "region_weights": null,
+     "run_ids": [
+      "6f1c2a3b-0000-4000-8000-0000000000c1"
+     ],
+     "test_key": "t1",
+     "test_type": "compression",
+     "user_window": {},
+     "weight": 1.0
+    }
+   ]
+  },
+  "status_code": 201,
+  "warnings": []
+ },
+ "cmp_matnexus_fixed_no_value": {
+  "spec": {
+   "budget": {
+    "max_evaluations": 20,
+    "max_wall_time_s": 172800.0,
+    "run_timeout_s": 3600.0
+   },
+   "elastic_optimizer": {
+    "name": "lsq",
+    "options": {}
+   },
+   "explicit_check": {
+    "enabled": false
+   },
+   "friction": {
+    "mode": "fixed"
+   },
+   "materials": {
+    "mode": "A",
+    "slots": [
+     {
+      "material_model": "mat001_any",
+      "member_position": null,
+      "options": {},
+      "params": {},
+      "reference": {
+       "elastic": {
+        "density": 7800.0,
+        "poisson_ratio": 0.3,
+        "youngs_modulus": 1000000000.0
+       },
+       "rate_table": null,
+       "table": null
+      },
+      "role": "identify",
+      "slot": "body"
+     }
+    ]
+   },
+   "optimizer": {
+    "name": "lsq",
+    "options": {}
+   },
+   "plasticity_mode": "coeff",
+   "schema_version": "1.7",
+   "seed": 20261108,
+   "solver": {
+    "name": "axisym_solver",
+    "options": {}
+   },
+   "tests": [
+    {
+     "compliance": null,
+     "displacement_channel": "auto",
+     "extensometer": null,
+     "friction": {
+      "mode": "fixed"
+     },
+     "geometry": {
+      "body_slots": [],
+      "dimension_overrides": {},
+      "dimensions": {
+       "diameter": 0.012,
+       "height": 0.0181
+      },
+      "file_id": null,
+      "kind": "cylinder",
+      "kind_requested": "auto",
+      "layers": [],
+      "placement": {},
+      "reference_points": [
+       {
+        "locate": {
+         "x": 0.0,
+         "y": 0.0,
+         "z": "min"
+        },
+        "name": "midspan_bottom"
+       }
+      ],
+      "region_part_ids": {
+       "specimen": 1
+      },
+      "region_slots": {
+       "specimen": "body"
+      },
+      "stack_axis": "z"
+     },
+     "recipe_content_hash": "sha256:cd9d37d33e288df35155a21b2c454c0d8f67f2284d90fbfa4e7cba674b69f7aa",
+     "recipe_params_si": {},
+     "recipe_ref": "bending3p-param@1",
+     "region_weights": null,
+     "run_ids": [
+      "6f1c2a3b-0000-4000-8000-0000000000c1"
+     ],
+     "test_key": "t1",
+     "test_type": "compression",
+     "user_window": {},
+     "weight": 1.0
+    }
+   ]
+  },
+  "status_code": 201,
+  "warnings": []
+ },
+ "cmp_omitted": {
+  "spec": {
+   "budget": {
+    "max_evaluations": 20,
+    "max_wall_time_s": 172800.0,
+    "run_timeout_s": 3600.0
+   },
+   "elastic_optimizer": {
+    "name": "lsq",
+    "options": {}
+   },
+   "explicit_check": {
+    "enabled": false
+   },
+   "friction": {
+    "mode": "fixed"
+   },
+   "materials": {
+    "mode": "A",
+    "slots": [
+     {
+      "material_model": "mat001_any",
+      "member_position": null,
+      "options": {},
+      "params": {},
+      "reference": {
+       "elastic": {
+        "density": 7800.0,
+        "poisson_ratio": 0.3,
+        "youngs_modulus": 1000000000.0
+       },
+       "rate_table": null,
+       "table": null
+      },
+      "role": "identify",
+      "slot": "body"
+     }
+    ]
+   },
+   "optimizer": {
+    "name": "lsq",
+    "options": {}
+   },
+   "plasticity_mode": "coeff",
+   "schema_version": "1.7",
+   "seed": 20261108,
+   "solver": {
+    "name": "axisym_solver",
+    "options": {}
+   },
+   "tests": [
+    {
+     "compliance": null,
+     "displacement_channel": "auto",
+     "extensometer": null,
+     "friction": {
+      "mode": "identify"
+     },
+     "geometry": {
+      "body_slots": [],
+      "dimension_overrides": {
+       "diameter": 0.012,
+       "height": 0.018
+      },
+      "dimensions": {
+       "diameter": 0.012,
+       "height": 0.018
+      },
+      "file_id": null,
+      "kind": "cylinder",
+      "kind_requested": "cylinder",
+      "layers": [],
+      "placement": {},
+      "reference_points": [
+       {
+        "locate": {
+         "x": 0.0,
+         "y": 0.0,
+         "z": "min"
+        },
+        "name": "midspan_bottom"
+       }
+      ],
+      "region_part_ids": {
+       "specimen": 1
+      },
+      "region_slots": {
+       "specimen": "body"
+      },
+      "stack_axis": "z"
+     },
+     "recipe_content_hash": "sha256:cd9d37d33e288df35155a21b2c454c0d8f67f2284d90fbfa4e7cba674b69f7aa",
+     "recipe_params_si": {},
+     "recipe_ref": "bending3p-param@1",
+     "region_weights": null,
+     "run_ids": [
+      "inline:cmp01"
+     ],
+     "test_key": "t1",
+     "test_type": "compression",
+     "user_window": {},
+     "weight": 1.0
+    }
+   ]
+  },
+  "status_code": 201,
+  "warnings": []
+ },
+ "cmp_share_fixed_target_400": {
+  "error": {
+   "code": "VALIDATION_FAILED",
+   "details": [
+    {
+     "code": "FRICTION_SHARE_INVALID",
+     "field": "tests[1].friction.share_with",
+     "message": "대상 시험 'k1' 의 μ 가 identify 가 아닙니다 (fixed 대상은 공유할 변수가 없음).",
+     "test_key": "k2"
+    }
+   ],
+   "message": "요청 검증 실패 1건"
+  },
+  "status_code": 400
+ },
+ "cmp_share_omitted_target": {
+  "spec": {
+   "budget": {
+    "max_evaluations": 20,
+    "max_wall_time_s": 172800.0,
+    "run_timeout_s": 3600.0
+   },
+   "elastic_optimizer": {
+    "name": "lsq",
+    "options": {}
+   },
+   "explicit_check": {
+    "enabled": false
+   },
+   "friction": {
+    "mode": "fixed"
+   },
+   "materials": {
+    "mode": "A",
+    "slots": [
+     {
+      "material_model": "mat001_any",
+      "member_position": null,
+      "options": {},
+      "params": {},
+      "reference": {
+       "elastic": {
+        "density": 7800.0,
+        "poisson_ratio": 0.3,
+        "youngs_modulus": 1000000000.0
+       },
+       "rate_table": null,
+       "table": null
+      },
+      "role": "identify",
+      "slot": "body"
+     }
+    ]
+   },
+   "optimizer": {
+    "name": "lsq",
+    "options": {}
+   },
+   "plasticity_mode": "coeff",
+   "schema_version": "1.7",
+   "seed": 20261108,
+   "solver": {
+    "name": "axisym_solver",
+    "options": {}
+   },
+   "tests": [
+    {
+     "compliance": null,
+     "displacement_channel": "auto",
+     "extensometer": null,
+     "friction": {
+      "mode": "identify"
+     },
+     "geometry": {
+      "body_slots": [],
+      "dimension_overrides": {
+       "diameter": 0.012,
+       "height": 0.018
+      },
+      "dimensions": {
+       "diameter": 0.012,
+       "height": 0.018
+      },
+      "file_id": null,
+      "kind": "cylinder",
+      "kind_requested": "cylinder",
+      "layers": [],
+      "placement": {},
+      "reference_points": [
+       {
+        "locate": {
+         "x": 0.0,
+         "y": 0.0,
+         "z": "min"
+        },
+        "name": "midspan_bottom"
+       }
+      ],
+      "region_part_ids": {
+       "specimen": 1
+      },
+      "region_slots": {
+       "specimen": "body"
+      },
+      "stack_axis": "z"
+     },
+     "recipe_content_hash": "sha256:cd9d37d33e288df35155a21b2c454c0d8f67f2284d90fbfa4e7cba674b69f7aa",
+     "recipe_params_si": {},
+     "recipe_ref": "bending3p-param@1",
+     "region_weights": null,
+     "run_ids": [
+      "inline:r1"
+     ],
+     "test_key": "k1",
+     "test_type": "compression",
+     "user_window": {},
+     "weight": 1.0
+    },
+    {
+     "compliance": null,
+     "displacement_channel": "auto",
+     "extensometer": null,
+     "friction": {
+      "share_with": "k1"
+     },
+     "geometry": {
+      "body_slots": [],
+      "dimension_overrides": {
+       "diameter": 0.012,
+       "height": 0.018
+      },
+      "dimensions": {
+       "diameter": 0.012,
+       "height": 0.018
+      },
+      "file_id": null,
+      "kind": "cylinder",
+      "kind_requested": "cylinder",
+      "layers": [],
+      "placement": {},
+      "reference_points": [
+       {
+        "locate": {
+         "x": 0.0,
+         "y": 0.0,
+         "z": "min"
+        },
+        "name": "midspan_bottom"
+       }
+      ],
+      "region_part_ids": {
+       "specimen": 1
+      },
+      "region_slots": {
+       "specimen": "body"
+      },
+      "stack_axis": "z"
+     },
+     "recipe_content_hash": "sha256:cd9d37d33e288df35155a21b2c454c0d8f67f2284d90fbfa4e7cba674b69f7aa",
+     "recipe_params_si": {},
+     "recipe_ref": "bending3p-param@1",
+     "region_weights": null,
+     "run_ids": [
+      "inline:r2"
+     ],
+     "test_key": "k2",
+     "test_type": "compression",
+     "user_window": {},
+     "weight": 1.0
+    }
+   ]
+  },
+  "status_code": 201,
+  "warnings": []
+ }
+}
