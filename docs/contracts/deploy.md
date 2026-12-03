@@ -355,6 +355,8 @@ API 토큰을 만든다. `--name <이름>`(기본 service, `--admin`이면 admin
 
 **DB 마이그레이션 1단계(필요)**: 카드별 artifact의 모듈러스 종류(result.md §6 `ArtifactRef.modulus_kind`)를 JobStore `artifacts` 표의 새 열 `modulus_kind TEXT`(NULL 허용)에 저장한다 — 지금 표에는 `slot`·`test_key` 열뿐이라 파생 규칙(파일 이름 해석 등)으로 두지 않고 열을 더한다. `user_version` 2 → 3, 마이그레이션 = `ALTER TABLE artifacts ADD COLUMN modulus_kind TEXT`(기존 행은 NULL = 단일 카드 — 1.7 이하 결과의 의미 그대로). `-Update`(§1.4)가 백업 뒤 `db migrate --no-backup`으로 자동 적용하고, 수동이면 `matobserver db migrate`(§2.3). 적용 전 DB로 0.8.0을 띄우면 doctor D06이 마이그레이션 필요를 보고한다. 0.7.x로 되돌릴 때는 `user_version` 3 DB를 열 수 없으므로 `rollback.bat`(§1.12, 업데이트 직전 백업 DB 복원)만 쓴다. **개발 clone**: `dev_update.bat`(§1.13)에는 `db migrate` 단계가 없으므로 0.8.0을 받은 뒤 `matobserver db migrate`를 수동으로 한 번 실행한다(doctor D06이 알려 준다). 그 밖의 1.8 새 결과 필드(`cards[]`, `metadata.elastic`, `per_stage.elastic_direct` — result.md §2·§4.8·§4.14)는 잡 행의 `result_json`(TEXT), phase·stage 값 `elastic_direct`는 기존 문자열 칸에 들어가 열 추가가 없다.
 
+**설정 파일 중복 키(호환 주의)**: 0.8.0부터 설정 파일·환경변수 값의 YAML 매핑 키 중복(같은 섹션 두 번, 같은 잎 키 두 번 — `<<` 병합 키 제외)은 설정 로드 오류다(module-boundaries.md B-43 공통). 0.7.x에서는 뒤 값이 조용히 앞 값을 덮었으므로, 업데이트 뒤 서버가 뜨지 않으면 오류 메시지의 키를 찾아 중복을 지운다. 아래 재현 키 등을 넣을 때는 파일 끝에 섹션을 새로 덧붙이지 말고 기존 섹션(`engine:`·`testspec:` 등) 안에 넣는다.
+
 **새 설정 키**(module-boundaries.md §6 「(1.8)」)는 설정 파일에 없으면 기본값으로 채워진다. 운영자가 볼 키:
 
 | 키 | 기본 | 뜻 |
@@ -426,3 +428,4 @@ API 토큰을 만든다. `--name <이름>`(기본 service, `--admin`이면 admin
 | 1.7 → 1.8 | 2026-12-03 | (사용자 결정 12-03 2건) §3.6 `engine.elastic_direct.joint` 행: 순위 1·2 조건을 「사용자가 μ 값을 넣은 압축」 기준으로(권장값 μ 압축만 있으면 순위 2), `mu_recommended` 행: 금속 0.3·고무류 0.4는 보정식 검증 범위 밖 → `ELASTIC_FRICTION_CORRECTED`(`in_range = false`) 경고, direct 유지(G3-18 뒤 재결정), 권장값 압축은 순위 1에 들지 않음. 배포 절차 변경 없음 |
 | 1.7 → 1.8 | 2026-12-03 | (메인 해석 12-03) §3.6 `mu_recommended` 행: 같은 요청에 μ 값을 넣은 압축이 있으면 권장값 압축은 direct 모드 압축 E 결합에서 빠짐(`combine.excluded` `friction_recommended`, FE·소성 기여 그대로). 1.7 재현 키 9·10번에는 영향 없음(`femu`·재현 설정 미적용). 배포 절차 변경 없음 |
 | 1.7 → 1.8 | 2026-12-03 | (`52df5fd` 독립 재검증 반영) §3.6 `engine.elastic_direct.joint` 행 「사용자 입력 μ 압축의 직접 E」와 결합에서 빠진 사용자 입력 μ 압축은 세지 않음, `mu_recommended` 행 「결합에 남아 있으면」, `material_class_aliases` 행 재료군 조회 수 = 요청 하나에서 서로 다른 `material_id`마다 1회(api.md §4.6). 배포 절차 변경 없음 |
+| 1.7 → 1.8 | 2026-12-03 | (메인 — N-0 Verifier 재확인) §3.6 호환 주의: 설정 파일·환경변수 값의 YAML 키 중복(`<<` 제외)은 0.8.0부터 로드 오류, 재현 키는 기존 섹션 안에 넣기 |
