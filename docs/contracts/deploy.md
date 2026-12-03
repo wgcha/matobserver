@@ -360,7 +360,7 @@ API 토큰을 만든다. `--name <이름>`(기본 service, `--admin`이면 admin
 | 키 | 기본 | 뜻 |
 | --- | --- | --- |
 | `engine.elastic_method` | `direct` | 모드 A 잡은 탄성계수를 곡선에서 직접 산정하고 plastic 단계부터 FE로 맞춘다(testspec.md §8.9, 사용자 결정 2026-12-02). 모드 B·원뿔대·STP·신율계·고속 잡은 자동으로 `femu`. `femu` = 1.7 동작 |
-| `engine.elastic_direct.joint` | `off` | direct 모드에서 E를 FE로 ±2% 다시 맞추는 joint 단계. G3-17(무잡음 LS-DYNA 가상 시험) 결과로 `on`이 될 수 있다. 압축 시험만 있는 잡에서 압축 시험이 모두 μ 식별이면 그 압축 E는 설정과 무관하게 켠다. 굽힘 등 다른 시험과 함께인 μ 식별 압축은 joint 없이 plastic 단계에서 식별한 μ로 마찰 보정한 직접 E를 쓴다(보정 E가 0.3% 넘게 바뀌면 plastic을 한 번 더 돈다 — `engine.elastic_direct.friction_update_tol`, testspec.md §8.9.9). 단 `engine.stages.joint.enabled: false`면 어느 경우든 끈다 |
+| `engine.elastic_direct.joint` | `off` | direct 모드에서 E를 FE로 ±2% 다시 맞추는 joint 단계. G3-17(무잡음 LS-DYNA 가상 시험) 결과로 `on`이 될 수 있다. 압축 시험만 있는 잡에서 압축 시험이 모두 μ 식별이면 그 압축 E는 설정과 무관하게 켠다. 굽힘 등 다른 시험과 함께인 μ 식별 압축은 joint 없이 plastic 단계에서 식별한 μ로 마찰 보정한 직접 E를 쓴다(보정 E가 0.3% 넘게 바뀌면 plastic을 한 번 더 돈다 — `engine.elastic_direct.friction_update_tol`, testspec.md §8.9.9). 이 결합은 압축 E 정확도에 한계가 있어 결과에 경고 `ELASTIC_FRICTION_IDENTIFIED_APPROXIMATE`가 붙는다(사용자 결정 2026-12-03). 단 `engine.stages.joint.enabled: false`면 어느 경우든 끈다 |
 | `engine.elastic_direct.on_failure` | `femu` | 직접 산정이 잡 단위로 실패하면 1.7 단계로 돌린다(경고). `error`면 잡 실패 `ELASTIC_DIRECT_FAILED` |
 | `matnexus.elastic_reference_fetch` | `true` | MatNexus 채택 처리 결과의 탄성률과 재료 선언 물성을 받아 모듈러스 종류·출처별로 결과에 기록한다(비교·경고 없음, api.md §4.5.3). 잡 생성 시 MatNexus run마다 호출이 최대 2회 늘고, 실패해도 잡은 진행한다 |
 | `testspec.compression.elastic_window` · `testspec.bending.elastic_window` | `max_slope_band` · `prop_limit` | 직접 산정 창 규칙(testspec.md §8.9.6). G4-3 실데이터로 다시 정할 수 있다 |
@@ -370,7 +370,7 @@ API 토큰을 만든다. `--name <이름>`(기본 service, `--admin`이면 admin
 
 **결과 카드**(사용자 결정 F3): direct 모드에서 굽힘 + 압축처럼 모듈러스 종류가 둘 이상인 잡은 결과 카드(`slots[].cards[]`)와 카드 artifact(`card_lsdyna`·`card_blocks_json`)가 종류마다 나온다(같은 소성 테이블, E만 다름). 1.7 필드 `card_blocks`는 요청 첫 시험 종류의 카드다. 단일 시험·단일 종류 잡은 1.7처럼 카드 1개.
 
-**1.7 결과 재현**: 아래 2개 키로 1.7과 수치·성공 여부가 같은 결과가 된다(O-54·O-58 (f) — 10번은 압축 `friction`을 생략한 요청에만 영향). `config_hash`·`input_hash`는 1.7과 다르다(키가 늘었으므로). 결과에는 1.8 키 `metadata.elastic`(`method: femu`, 기록용 `moduli.<k>.direct`·FE 값 `moduli.<k>.fe`), `slots[].cards`(원소 1개), `artifacts[].modulus_kind`(null), `termination.e_by_stage[].kind`(null), `traceability.matnexus.elastic_results`가 더해질 뿐 1.8 경고 4종은 나오지 않는다(수치·성공 여부 비교에서 이 키들은 뺀다 — module-boundaries.md O-54). `femu` 설정에서는 요청 `elastic.source: "matnexus_adopted"`가 400 `ELASTIC_SOURCE_UNAVAILABLE`(`method_femu`)이다 — MatNexus 채택 탄성률을 출처로 쓰려면 그 요청에 `elastic.method: "direct"`를 함께 준다. DB는 위 마이그레이션을 거친다(수치와 무관).
+**1.7 결과 재현**: 아래 2개 키로 1.7과 수치·성공 여부가 같은 결과가 된다(O-54·O-58 (f) — 10번은 압축 `friction`을 생략한 요청에만 영향). `config_hash`·`input_hash`는 1.7과 다르다(키가 늘었으므로). 결과에는 1.8 키 `metadata.elastic`(`method: femu`, 기록용 `moduli.<k>.direct`·FE 값 `moduli.<k>.fe`), `slots[].cards`(원소 1개), `artifacts[].modulus_kind`(null), `termination.e_by_stage[].kind`(null), `traceability.matnexus.elastic_results`가 더해질 뿐 1.8 경고 5종(result.md §4.10 (1.8) 표)은 나오지 않는다(수치·성공 여부 비교에서 이 키들은 뺀다 — module-boundaries.md O-54). `femu` 설정에서는 요청 `elastic.source: "matnexus_adopted"`가 400 `ELASTIC_SOURCE_UNAVAILABLE`(`method_femu`)이다 — MatNexus 채택 탄성률을 출처로 쓰려면 그 요청에 `elastic.method: "direct"`를 함께 준다. DB는 위 마이그레이션을 거친다(수치와 무관).
 
 | # | 규칙 | 1.7 값 | 둘 곳 |
 | --- | --- | --- | --- |
@@ -421,3 +421,4 @@ API 토큰을 만든다. `--name <이름>`(기본 service, `--admin`이면 admin
 | 1.7 → 1.8 | 2026-12-03 | (재기준) 1.7 확정본(main `dc5ba33` — 12-03 개정: `lsq` degraded 종료 시점 판정, n_e = max(`output_elastic_min_steps`, 4·`toe_fit_min_points`)·기본 20, joint 예약 참고 수치 정정, O-48 판정 결과)과 병합. 1.8 규칙·기본값 불변. §3.5(1.7, 12-03 `alignment.output_elastic_min_steps` 행)와 §3.6(1.8)은 겹치지 않아 내용 변경 없음 — 1.6 결과 재현 9키(§3.5 8개 + `engine.elastic_method: femu`)에서 n_e는 쓰이지 않는다(`output_rule: grid_min`) |
 | 1.7 → 1.8 | 2026-12-03 | (사용자 결정 K1) §3.6 `engine.elastic_direct.joint` 설명: μ 식별 압축 강제 joint는 압축 단독 잡만, 다른 시험과 함께면 joint 없이 식별 μ로 보정한 직접 E(plastic 재실행 조건 `friction_update_tol`). 배포 절차 변경 없음 |
 | 1.7 → 1.8 | 2026-12-03 | (사용자 결정 「μ 입력 기본」) §3.6 새 키 `testspec.compression.friction_default`(`fixed`)·`mu_recommended`·`matnexus.material_class_aliases`, **1.7 재현 키 10번** `testspec.compression.friction_default: identify`(1.7 재현 2개 키, 1.6 재현 10개 키). 배포 절차 변경 없음 |
+| 1.7 → 1.8 | 2026-12-03 | (사용자 결정 「결합 μ 식별 정확도 경고」) §3.6 `engine.elastic_direct.joint` 설명에 결합 μ 식별 압축의 결과 경고 `ELASTIC_FRICTION_IDENTIFIED_APPROXIMATE`, 1.7 재현 문단 「1.8 경고 5종」(`femu`에서는 나오지 않음) |
