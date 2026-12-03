@@ -1,0 +1,10 @@
+# N-C 독립 재측정(2026-12-04, Verifier) 요약 — N-C 보고값(o49_summary.txt)과 같은 값 확인. 원자료 g2_verify.jsonl, 측정 g2_verify_measure.py, 요약 g2_verify_summ.py
+# 실행(저장소 루트에서): MO_REPO=. PYTHONPATH=src python docs/evidence/1.8/o49/g2_verify_measure.py <out.jsonl> o24:mat024_coeff:0.15 o24:mat024_table:0.15 o27:mat024_coeff o27:mat024_table o23:mat024_table:1.0 o23:mat024_table:1.5 o23:mat024_coeff:1.5
+#
+o24:mat024_coeff:0.15        n=13 |E| 0.728/1.194% (maxseed 5) tab 0.99/2.19% J/Jt max 1.001 dmu 0.0038/0.0117 ev med 75 joint=['{"compressive": "friction_identified"}'] used=['{"compressive": "direct_joint"}'] dec=['identify'] method=['direct']
+o24:mat024_table:0.15        n=13 |E| 0.729/1.174% (maxseed 5) tab 1.89/3.82% J/Jt max 0.968 dmu 0.0035/0.0120 ev med 124 joint=['{"compressive": "friction_identified"}'] used=['{"compressive": "direct_joint"}'] dec=['identify'] method=['direct']
+o27:mat024_coeff             n=13 |E| 0.141/0.504% (maxseed 5) tab 0.77/2.01% J/Jt max 1.027 dmu 0.0044/0.0120 ev med 43 | flex 0.141/0.504% comp 0.211/0.843% fu=['no_friction_correction'] stages=[('elastic_direct', 'friction_check', 'plastic')] dec=['identify'] method=['direct']
+o27:mat024_table             n=13 |E| 0.141/0.504% (maxseed 5) tab 1.36/1.99% J/Jt max 1.010 dmu 0.0036/0.0121 ev med 72 | flex 0.141/0.504% comp 0.211/0.843% fu=['no_friction_correction'] stages=[('elastic_direct', 'friction_check', 'plastic')] dec=['identify'] method=['direct']
+o23:mat024_table:1.5         n=13 |E| 0.182/0.880% (maxseed 5) tab 1.74/3.69% J/Jt max 1.011 ev med 74 method=['direct']
+o23:mat024_coeff:1.5         n=13 |E| 0.182/0.880% (maxseed 5) tab 1.07/1.77% J/Jt max 1.070 ev med 33 method=['direct']
+o23:mat024_table:1.0         n=13 |E| 0.218/0.837% (maxseed 5) tab 1.65/3.63% J/Jt max 1.046 ev med 64 method=['direct']

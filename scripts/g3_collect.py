@@ -360,7 +360,7 @@ def pkg_version(v: Any) -> str | None:
 
 #: 문자열 상수이지만 이 도구의 어휘가 아닌 목록(`_source_strings`에서 뺀다): 튜닝 변수 값에서만 빼는 키워드 — 어휘가 되면
 #: 같은 이름의 서버·클러스터(`compact`)가 다른 변수에서도 민감 값에서 빠진다. 출력 간격 계산에 읽기만 하는 설정 키
-#: (`_RULE_KEYS` — 보고서에 싣지 않는다)
+#: (`_RULE_KEYS` — 보고서에 싣지 않는다), (1.8) G3-18 이 읽는 마찰 보정 계수 키(`_FRICTION_KEYS`)
 _NOT_VOCAB = frozenset({"TUNING_KEYWORDS", "_RULE_KEYS", "_FRICTION_KEYS"})
 
 

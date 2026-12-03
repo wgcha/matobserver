@@ -1,4 +1,4 @@
-# O-49 사전 판정 측정 요약 — N-C 보고값(독립 재측정 대기). 1.8 기본 설정(direct, joint 끔), 잡음 0.5%, 시드 1–13
+# O-49 사전 판정 측정 요약 — N-C 보고값, 독립 재측정 확인(2026-12-04 — g2_verify_summary.txt: O-24 μ 0.15·O-27·O-23 같은 값). 1.8 기본 설정(direct, joint 끔), 잡음 0.5%, 시드 1–13
 # 원자료 o49_direct.jsonl(N-C 구현 브랜치 impl-1.8-nc 위 측정), 측정 o49_measure.py, 요약 o49_summ.py
 # 실행(저장소 루트에서): MO_REPO=. MO_SCRATCH=<출력 폴더> PYTHONPATH=src python docs/evidence/1.8/o49/o49_measure.py "" [항목]
 #   요약: python docs/evidence/1.8/o49/o49_summ.py [o49_direct.jsonl]
