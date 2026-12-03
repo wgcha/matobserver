@@ -30,7 +30,8 @@ MatNexus 는 수정하지 않는다. 쓰는 엔드포인트(openapi.json 기준)
 ?test_run_id=`(run 상세 `adopted_result_id` 가 null 이면 부르지 않음)·`GET /api/processing/inputs?test_run_id=`, 추출·출처 조건은
 `matnexus.elastic_reference`. 결과는 `specimen_meta["matnexus_elastic"]`(fetched_hash 밖). 조회 실패(연결·시간 초과·4xx·5xx)는
 `status`·`declared_status` = `failed` 로 남기고 진행 — 단 `require`(요청 `elastic.source = matnexus_adopted`)에서 처리 결과 조회의 전송 실패
-(연결·시간 초과·5xx)는 `UpstreamUnavailable`(502). (1.8, §4.5.1) `material_family(material_id)`: `GET /api/materials/{id}` 의 `family`
+(연결·시간 초과·5xx)와 401/403 은 `UpstreamUnavailable`(502, §7.2). 처리 결과가 없거나 채택 불가(404·그 밖 4xx·채택 원소 없음)는
+`status: failed`·`none` 그대로 두고 출처 조건 ② `not_adopted` 가 된다. 처리 입력 조회 실패는 모드와 무관하게 `declared_status: failed`. (1.8, §4.5.1) `material_family(material_id)`: `GET /api/materials/{id}` 의 `family`
 (압축 μ 권장값의 재료군, 404 면 None, 그 밖 실패 502).
 """
 
@@ -262,6 +263,8 @@ class MatNexusClient:
                 if mode == "require":
                     raise UpstreamUnavailable(f"MatNexus 처리 결과 조회 실패: {e}") from e
                 st, body = -1, None
+            if mode == "require" and st in (401, 403):  # 서버의 MatNexus 자격 문제 — 요청 문제가 아니다(api.md §4.5.3·§7.2)
+                raise UpstreamUnavailable(f"MatNexus 처리 결과 조회 인증 실패 (HTTP {st})")
             if st != 200 or not isinstance(body, list):
                 rec = ER.from_result(kind, None, channel_keys)
                 rec["status"] = ER.FAILED

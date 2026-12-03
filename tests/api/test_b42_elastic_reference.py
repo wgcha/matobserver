@@ -45,9 +45,13 @@ def adopt(e, run_id, result_id, results, inputs="inputs_declared"):
         e.mn.processing_inputs[run_id] = load_processing(inputs)
 
 
+#: 굽힘 잡 솔버 = 탄성 운동학을 선언한 대리모델(lsdyna 선언은 N-D) — matnexus_adopted 는 직접 산정 가능 잡에서만(⑧)
+BEND_SOLVER = {"engine.default_solver": "surrogate_beam"}
+
+
 @pytest.fixture
 def fenv(tmp_path):
-    e = build_env(tmp_path)
+    e = build_env(tmp_path, config_over=BEND_SOLVER)
     e.activate_recipe()
     e.mn.runs[RUN_ID] = copy.deepcopy(e.mn.runs[RUN_ID])
     yield e
@@ -167,7 +171,7 @@ def test_f_no_modulus_key(fenv):
 
 
 # ---------------------------------------------------------------- (g) 처리 결과 조회 실패
-@pytest.mark.parametrize("mode", ["5xx", "timeout", "404", "403"])
+@pytest.mark.parametrize("mode", ["5xx", "timeout", "401", "403", "404", "422"])
 def test_g_result_lookup_failure_is_harmless_unless_adopted_source(fenv, mode):
     adopt(fenv, RUN_ID, ADOPT_F, "results_flexural_regression")
     fenv.mn.path_modes[RES] = mode
@@ -176,9 +180,9 @@ def test_g_result_lookup_failure_is_harmless_unless_adopted_source(fenv, mode):
     assert m["status"] == "failed" and m["value"] is None and m["declared_status"] == "ok"
     assert not [w for w in r.json()["warnings"] if w["code"].startswith("ELASTIC")]
     r = fenv.post_job(mn_body(elastic={"source": "matnexus_adopted"}))
-    if mode in ("5xx", "timeout"):  # 전송 실패 -> 502
+    if mode in ("5xx", "timeout", "401", "403"):  # 전송 실패·인증 실패(서버 자격 문제) -> 502 (api.md §4.5.3·§7.2)
         assert r.status_code == 502 and r.json()["error"]["code"] == "UPSTREAM_UNAVAILABLE"
-    else:  # 4xx 는 조회 실패(status failed) -> 채택 결과를 확인할 수 없음
+    else:  # 처리 결과 없음(404·인증 밖 4xx) -> ② not_adopted
         assert r.status_code == 400 and r.json()["error"]["details"][0]["context"]["reason"] == "not_adopted"
 
 
@@ -202,9 +206,9 @@ def test_h_adopted_source_goes_into_request_hash(fenv):
     r3 = fenv.post_job(mn_body(elastic={"source": "matnexus_adopted"}))
     assert fenv.ctx.store.get_job(r3.json()["job_id"])["request_hash"] != h1
     assert saved_request(fenv, r3.json()["job_id"])["elastic"]["adopted"] == {RUN_ID: {"result_id": new_id, "value": 2.24e9}}
-    # computed(기본)에는 adopted 가 없고 해석된 요청이 다르다
+    # computed(기본)에는 adopted 가 null 이고 해석된 요청이 다르다
     r4 = fenv.post_job(mn_body())
-    assert "adopted" not in saved_request(fenv, r4.json()["job_id"])["elastic"]
+    assert saved_request(fenv, r4.json()["job_id"])["elastic"]["adopted"] is None
 
 
 def test_h_violation_per_run_and_job_level(fenv):
@@ -258,7 +262,7 @@ def test_i_declared_properties(fenv):
 
 # ---------------------------------------------------------------- (j) 끔
 def test_j_fetch_disabled(tmp_path):
-    e = build_env(tmp_path, config_over={"matnexus.elastic_reference_fetch": False})
+    e = build_env(tmp_path, config_over={"matnexus.elastic_reference_fetch": False, **BEND_SOLVER})
     try:
         e.activate_recipe()
         e.mn.runs[RUN_ID]["adopted_result_id"] = ADOPT_F
@@ -312,7 +316,7 @@ def test_m_femu_with_adopted_source_is_400_without_lookups(fenv, tmp_path):
     assert d["code"] == "ELASTIC_SOURCE_UNAVAILABLE" and "run_id" not in d and d["context"]["reason"] == "method_femu"
     assert d["field"] == "elastic.source"
     assert fenv.mn.count("/api/processing") == 0
-    e = build_env(tmp_path / "femu", config_over={"engine.elastic_method": "femu"})  # 설정 femu
+    e = build_env(tmp_path / "femu", config_over={"engine.elastic_method": "femu", **BEND_SOLVER})  # 설정 femu
     try:
         e.activate_recipe()
         adopt(e, RUN_ID, ADOPT_F, "results_flexural_regression")
@@ -354,3 +358,106 @@ def test_inline_runs_have_no_record(fenv):
     assert r.status_code == 201
     run = saved_run(fenv, r.json()["job_id"], "inline_spec01")
     assert "matnexus_elastic" not in run["specimen_meta"] and fenv.mn.count("/api/processing") == 0
+
+
+# ---------------------------------------------------------------- ⑧ not_applicable: ⑤ 전, 요청·레지스트리 정보만, 조회 0회
+def _not_applicable(e, r):
+    assert r.status_code == 400, r.text
+    (d,) = [x for x in r.json()["error"]["details"] if x["code"] == "ELASTIC_SOURCE_UNAVAILABLE"]
+    assert "run_id" not in d and d["field"] == "elastic.source"
+    assert d["context"] == {"reason": "not_applicable", "result_id": None, "method": None, "points": None, "strain_source": None}
+    assert e.mn.count("/api/processing") == 0  # 처리 결과·입력 조회 0회
+
+
+def test_8_compression_extensometer_is_not_applicable_without_lookup(cenv):
+    adopt(cenv, COMP_RUN_ID, ADOPT_C, "results_compression_auto")  # 조회했다면 채택 조건을 만족하는 run
+    assert cenv.post_job(cmp_body(elastic={"source": "matnexus_adopted"})).status_code == 201  # 압축계(strain) — 적용
+    n = cenv.mn.count("/api/processing")
+    cenv.mn.calls.clear()
+    r = cenv.post_job(cmp_body(elastic={"source": "matnexus_adopted"}, extensometer={"gauge_length": 0.01}))
+    _not_applicable(cenv, r)
+    assert n > 0
+
+
+def test_8_unsupported_geometry_solver_and_dynamic(cenv, monkeypatch):
+    adopt(cenv, COMP_RUN_ID, ADOPT_C, "results_compression_auto")
+    cenv.mn.calls.clear()
+    frustum = {"kind": "frustum", "height": 0.018, "top_diameter": 0.010, "bottom_diameter": 0.012}
+    _not_applicable(cenv, cenv.post_job(cmp_body(elastic={"source": "matnexus_adopted"}, geometry=frustum)))  # (b) geometry
+    _not_applicable(cenv, cenv.post_job(cmp_body(elastic={"source": "matnexus_adopted"}, solver="undeclared_solver")))  # (c)
+    from be_support import FakeCompressionSpec
+
+    monkeypatch.setattr(FakeCompressionSpec, "elastic_support", None)  # 1.7 TestSpec(탄성 직접 산정 메서드 없음) -> test_type
+    _not_applicable(cenv, cenv.post_job(cmp_body(elastic={"source": "matnexus_adopted"})))
+    monkeypatch.undo()
+    patch_recipe_manifest(cenv, RECIPE_REF, lambda m: dict(m, analysis_mode="dynamic"))  # (d) 레시피 analysis_mode
+    _not_applicable(cenv, cenv.post_job(cmp_body(elastic={"source": "matnexus_adopted"})))
+
+
+def test_8_order_femu_before_not_applicable_before_fixed_value(cenv):
+    b = cmp_body(elastic={"method": "femu", "source": "matnexus_adopted"}, extensometer={"gauge_length": 0.01})
+    b["materials"]["slots"] = [dict(SLOT_ANY, params={"E": {"fixed_value": 2e9}})]
+    reason = lambda r: [x for x in r.json()["error"]["details"] if x["code"] == "ELASTIC_SOURCE_UNAVAILABLE"][0]["context"]["reason"]  # noqa: E731
+    assert reason(cenv.post_job(b)) == "method_femu"
+    b["elastic"] = {"source": "matnexus_adopted"}
+    assert reason(cenv.post_job(b)) == "not_applicable"
+    b.pop("extensometer")
+    assert reason(cenv.post_job(b)) == "conflicts_fixed_value"
+    assert cenv.mn.count("/api/processing") == 0
+
+
+# ---------------------------------------------------------------- E3 결합 대상 U_k 정적 근사 ②③ (testspec.md §8.9.9)
+RUN_B = "6f1c2a3b-0000-4000-8000-0000000000cb"
+
+
+@pytest.fixture
+def ukenv(tmp_path):
+    """1.8 기본 μ(입력·권장값) 압축 환경: COMP_RUN_ID = 채택 충족, RUN_B = 채택 없음(② not_adopted)."""
+    e = build_env(tmp_path, extra_plugins=True)
+    e.activate_recipe()
+    patch_recipe_manifest(e, RECIPE_REF, compression_manifest)
+    base = e.mn.runs[COMP_RUN_ID]
+    e.mn.runs[COMP_RUN_ID] = copy.deepcopy(base)
+    e.mn.runs[RUN_B] = dict(copy.deepcopy(base), id=RUN_B)
+    e.mn.instrument_dims[RUN_B] = e.mn.instrument_dims[COMP_RUN_ID]
+    for ch in ("displacement", "strain", "time"):
+        e.mn.curves[(ch, "force", RUN_B)] = e.mn.curves[(ch, "force", COMP_RUN_ID)]
+    adopt(e, COMP_RUN_ID, ADOPT_C, "results_compression_auto")
+    yield e
+    e.client.close()
+    unlock_tree(tmp_path / "data" / "recipes")
+
+
+def uk_body(t2_friction):
+    def t(key, run, friction):
+        x = {"test_key": key, "test_type": "compression", "recipe": RECIPE_REF, "geometry": {"kind": "auto"}, "test_run_ids": [run]}
+        if friction is not None:
+            x["friction"] = friction
+        return x
+
+    return {"schema_version": "1.8", "solver": "axisym_solver", "budget": {"max_evaluations": 20},
+            "materials": {"mode": "A", "slots": [dict(SLOT_ANY, material_class="metal")]},
+            "elastic": {"source": "matnexus_adopted"},
+            "tests": [t("c1", COMP_RUN_ID, {"mode": "fixed", "value": 0.1}), t("c2", RUN_B, t2_friction)]}
+
+
+@pytest.mark.parametrize("t2_friction,why", [
+    ({"mode": "identify"}, "② μ 식별 압축은 사용자 입력 μ 압축이 있으면 결합에서 빠진다"),
+    (None, "③ 권장값 압축(μ 생략 + 슬롯 metal)은 사용자 입력 μ 압축이 있으면 결합에서 빠진다"),
+])
+def test_uk_excluded_tests_need_not_satisfy_source_conditions(ukenv, t2_friction, why):
+    r = ukenv.post_job(uk_body(t2_friction))
+    assert r.status_code == 201, (why, r.text)
+    req = saved_request(ukenv, r.json()["job_id"])
+    assert req["elastic"]["adopted"] == {COMP_RUN_ID: {"result_id": ADOPT_C, "value": 2.05e9}}  # 빠진 시험의 run 은 없다
+
+
+def test_uk_without_user_input_mu_all_tests_must_satisfy(ukenv):
+    """사용자 입력 μ 압축이 없으면(권장값 + μ 식별) ②③ 을 적용하지 않는다 — 두 시험의 모든 run 이 조건을 만족해야 한다."""
+    b = uk_body({"mode": "identify"})
+    b["tests"][0].pop("friction")  # c1 = 권장값 압축
+    r = ukenv.post_job(b)
+    assert r.status_code == 400, r.text
+    (d,) = r.json()["error"]["details"]
+    assert d["code"] == "ELASTIC_SOURCE_UNAVAILABLE" and d["run_id"] == RUN_B and d["test_key"] == "c2"
+    assert d["context"]["reason"] == "not_adopted"

@@ -1,9 +1,8 @@
 """B-45 (1.8) 압축 μ 입력 기본 — API (api.md §4.2·§4.3·§4.5.1·§4.6·§7.4, A-16).
 
-μ 해석 규칙 자체(순서 1–4·권장값·슬롯 종류 결정)는 TestSpec 의 순수 함수(N-B, `testspecs.compression.resolve_friction`) 소관이다.
-여기서는 Backend 가 그 함수를 ⑤ 직후 한 곳에서 부르고(validation/hooks.py 규약), 입력(슬롯 `material_class`·MatNexus 재료군 유도 —
-재료당 1회 조회·별칭)과 결과(해석된 요청·400·E3 경고·502)를 계약대로 옮기는지 본다. N-B 병합 전에는 be_support 의 시험 대역
-(`fake_resolve_friction` — 계약 표를 옮긴 것)이 그 함수 자리에 들어간다.
+μ 해석 규칙 자체(순서 1–4·권장값·슬롯 종류 결정)는 TestSpec 의 순수 함수(N-B, `testspecs.compression.resolve_compression_friction`)
+소관이다. 여기서는 Backend 가 그 함수를 ⑤ 직후 한 곳에서 부르고(validation/hooks.py 규약), 입력(슬롯 `material_class`·필요할 때만
+MatNexus 재료군 라벨 — 재료당 1회 조회)과 결과(해석된 요청·400·E3 경고·502)를 계약대로 옮기는지 본다. 운영과 같은 실제 함수를 쓴다.
 """
 
 from __future__ import annotations

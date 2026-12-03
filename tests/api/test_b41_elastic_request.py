@@ -18,7 +18,9 @@ from matobserver.core.types import Issue
 from be_support import RUN_ID, build_env, calibration_body, error_codes, make_hooks, mn_body
 from matobserver.recipes.repository import unlock_tree
 
-DEFAULT_ELASTIC = {"method": "direct", "method_requested": None, "window": None, "user_window": None, "source": "computed"}
+#: 해석된 요청 elastic 키 전부(api.md §4.6.2, module-boundaries.md §4.1) — window null = 시험 종류별 설정 기본, adopted null = 외부 E 없음
+DEFAULT_ELASTIC = {"method": "direct", "method_requested": None, "window": None, "user_window": None, "source": "computed",
+                   "adopted": None}
 
 
 def drain(e, hooks=None):

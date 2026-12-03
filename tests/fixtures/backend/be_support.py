@@ -141,7 +141,7 @@ class FakeMatNexus:
             if path.startswith(prefix):
                 if pm == "timeout":
                     raise httpx.ReadTimeout("timeout", request=request)
-                return httpx.Response({"5xx": 503, "404": 404, "403": 403}[pm], json={"detail": pm})
+                return httpx.Response({"5xx": 503, "404": 404, "401": 401, "403": 403, "422": 422}[pm], json={"detail": pm})
         parts = path.strip("/").split("/")
         if parts[:2] == ["api", "processing"] and len(parts) == 3 and parts[2] in ("results", "inputs"):
             rid = request.url.params.get("test_run_id")
@@ -207,76 +207,13 @@ def fake_run_calibration(spec: Any, services: Any) -> dict[str, Any]:
     return fake_result()
 
 
-# ---------------------------------------------------------------------- (1.8) 압축 μ 해석 대역
-@dataclass
-class FakeFrictionResolution:
-    """`testspecs.compression.FrictionResolution` 대역 — validation/hooks.py `ResolveFriction` 규약에서 Backend 가 읽는 속성."""
-
-    status: str  # "passthrough" | "resolved" | "needs_family" | "error"
-    friction: dict[str, Any] | None
-    issues: tuple[Any, ...] = ()
-
-
-def fake_resolve_friction(test_friction: Mapping[str, Any] | None, top_friction: Mapping[str, Any] | None = None, *,
-                          friction_default: str = "fixed", mu_recommended: Mapping[str, float] | None = None,
-                          slot_classes: Any = (), run_families: Any = None, inline_runs: bool = False,
-                          aliases: Mapping[str, str] | None = None, test_key: str | None = None,
-                          field_path: str | None = None) -> FakeFrictionResolution:
-    """**시험 전용 대역** — N-B(Impl-Optim)의 압축 μ 해석 순수 함수(`testspecs.compression.resolve_compression_friction`)가 병합되기
-    전까지 Backend 시험이 쓴다(운영 경로에는 없다). testspec.md §13.5 「μ 해석」·api.md §4.6 「압축 μ 해석」 표를 옮긴 것."""
-    from matobserver.core import errors as _E
-    from matobserver.core.config import normalize_material_label
-    from matobserver.core.types import Issue
-
-    eff = dict(test_friction) if test_friction is not None else (
-        None if top_friction is None else {k: v for k, v in top_friction.items() if k != "share_with"})
-    fr = dict(eff or {})
-    mode = "shared" if fr.get("share_with") is not None else str(fr.get("mode", friction_default))
-    if mode in ("shared", "identify"):  # 1번: 식별(선택 기능)·공유 — 1.4 규칙 그대로
-        return FakeFrictionResolution("passthrough", eff)
-    if fr.get("value") is not None:  # 2번: 사용자 입력
-        return FakeFrictionResolution("resolved", {"mode": "fixed", "value": float(fr["value"]), "source": "fixed_request",
-                                                   "material_class": None, "class_source": None})
-    if friction_default == "identify":  # 1.7 재현 설정: 값 없는 fixed 는 해석하지 않는다(레시피 fric)
-        return FakeFrictionResolution("passthrough", eff)
-    ctx_tk = {"test_key": test_key} if test_key is not None else {}
-
-    def error(reason: str, **extra: Any) -> FakeFrictionResolution:
-        iss = Issue(_E.FRICTION_VALUE_REQUIRED, f"압축 시험 {test_key}의 마찰계수 μ를 정할 수 없습니다 — tests[].friction.value 또는 "
-                    "materials.slots[].material_class 를 입력하세요", "error", field_path, {**ctx_tk, "reason": reason, **extra})
-        return FakeFrictionResolution("error", eff, (iss,))
-
-    given = {c for c in slot_classes if c is not None}
-    family = None
-    if len(given) > 1:
-        return error("class_conflict")
-    if given:
-        cls, cls_src = next(iter(given)), "request"
-    elif inline_runs:
-        return error("inline_runs")
-    elif run_families is None:
-        return FakeFrictionResolution("needs_family", eff)
-    else:
-        labels = list(run_families)
-        table = {normalize_material_label(k): v for k, v in (aliases or {}).items()}
-        if not labels or any(lb is None or not str(lb).strip() for lb in labels):
-            return error("no_material_class")
-        derived = [table.get(normalize_material_label(str(lb))) for lb in labels]
-        if None in derived:
-            return error("unmapped_family", family=labels[derived.index(None)])
-        if len(set(derived)) > 1:
-            return error("class_conflict")
-        cls, cls_src, family = derived[0], "matnexus_family", labels[0]
-    mu = float((mu_recommended or {})[cls])
-    warn = Issue(_E.FRICTION_RECOMMENDED_USED, f"압축 시험 {test_key}의 μ 가 요청에 없어 {cls} 권장값 {mu:g} 를 씁니다.", "warning",
-                 field_path, {**ctx_tk, "mu": mu, "material_class": cls, "class_source": cls_src, "family": family})
-    return FakeFrictionResolution("resolved", {"mode": "fixed", "value": mu, "source": f"recommended_{cls}", "material_class": cls,
-                                               "class_source": cls_src}, (warn,))
-
-
+# ---------------------------------------------------------------------- (1.8) 압축 μ 해석
 def default_resolve_friction() -> Callable[..., Any]:
-    """N-B 의 실제 함수가 있으면 그것, 없으면 대역(병합 전)."""
-    return EngineHooks.discover().resolve_friction or fake_resolve_friction
+    """N-B 의 실제 압축 μ 해석 순수 함수(`testspecs.compression.resolve_compression_friction`, validation/hooks.py 발견 대상).
+    병합 전에 쓰던 시험 대역은 없앴다 — Backend 시험도 운영과 같은 함수를 쓴다."""
+    fn = EngineHooks.discover().resolve_friction
+    assert fn is not None, "testspecs.compression.resolve_compression_friction 이 없습니다"
+    return fn
 
 
 _DEFAULT = object()
@@ -339,6 +276,7 @@ def stp_recipe_zip() -> bytes:
 from matobserver.materials.mat001 import Mat001  # noqa: E402
 from matobserver.solvers.surrogate.adapter import SurrogateBeamAdapter  # noqa: E402
 from matobserver.testspecs.bending import BendingTestSpec  # noqa: E402
+from matobserver.testspecs.compression import CompressionTestSpec as _RealCompressionSpec  # noqa: E402
 import dataclasses  # noqa: E402
 
 
@@ -366,7 +304,7 @@ class AnySolverMat001(Mat001):
     name = "mat001_any"
 
     def capabilities(self):
-        return dataclasses.replace(super().capabilities(), solvers=frozenset({"surrogate_beam", "lsdyna", "axisym_solver"}))
+        return dataclasses.replace(super().capabilities(), solvers=frozenset({"surrogate_beam", "lsdyna", "axisym_solver", "undeclared_solver"}))
 
 
 class FamilyMat001(Mat001):
@@ -389,11 +327,16 @@ class AxisymSolver(SurrogateBeamAdapter):
 
 class FakeCompressionSpec(BendingTestSpec):
     """압축 TestSpec 대역(Backend 검증 시험용; 실제 TestSpec 은 Impl-Optim 소유). MatNexus `compression` 을 맡고, 허용 형상·필수 채널·치수·
-    μ 변수(`param_space`)·`resolve_geometry_kind` 만 계약대로 흉내 낸다. `validate` 는 아무것도 보고하지 않는다."""
+    μ 변수(`param_space`)·`resolve_geometry_kind` 만 계약대로 흉내 낸다. `validate` 는 아무것도 보고하지 않는다.
+    (1.8) 굽힘에서 물려받는 탄성 직접 산정 선언은 압축 것으로 바꾼다: `modulus_kind = compressive`, `elastic_support` = 실제 압축
+    TestSpec 의 함수(cylinder·box + 크로스헤드·압축계 — 신율계 `channel`), `elastic_conversion` 은 Backend 가 부르지 않으므로 없음."""
 
     name = "compression"
     matnexus_test_type_keys = ("compression",)
     load_mode = "uniaxial_compression"
+    modulus_kind = _RealCompressionSpec.modulus_kind
+    elastic_support = _RealCompressionSpec.elastic_support
+    elastic_conversion = None
 
     def allowed_geometries(self):
         return ("cylinder", "frustum", "box", "layered_box", "stp")
@@ -428,6 +371,15 @@ class FakeCompressionSpec(BendingTestSpec):
         return "auto"
 
 
+class UndeclaredKinematicsSolver(AxisymSolver):
+    """(1.8) 탄성 운동학을 선언하지 않은 솔버 대역(1.7 이전 제3자 플러그인 — testspec.md §8.9.1 (c) `kinematics_undeclared`)."""
+
+    name = "undeclared_solver"
+
+    def capabilities(self):
+        return dataclasses.replace(super().capabilities(), elastic_kinematics=None)
+
+
 class FakeAxisymMesher:
     """cylinder·frustum 메셔 대역 (실제는 Impl-Mesh 소유). 검증만 한다."""
 
@@ -456,6 +408,7 @@ schema_version: "1.0"
 plugins:
   - {type: solver, name: implicit_only, class: "be_support:ImplicitOnlySolver", version: "1.0.0", enabled: true}
   - {type: solver, name: axisym_solver, class: "be_support:AxisymSolver", version: "1.0.0", enabled: true}
+  - {type: solver, name: undeclared_solver, class: "be_support:UndeclaredKinematicsSolver", version: "1.0.0", enabled: true}
   - {type: material_model, name: lsdyna_only_mat, class: "be_support:LsdynaOnlyMat", version: "1.0.0", enabled: true}
   - {type: material_model, name: mat001_any, class: "be_support:AnySolverMat001", version: "1.0.0", enabled: true}
   - {type: material_model, name: family_mat, class: "be_support:FamilyMat001", version: "1.0.0", enabled: true}

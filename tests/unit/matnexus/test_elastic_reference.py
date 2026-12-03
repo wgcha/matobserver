@@ -101,3 +101,19 @@ def test_client_material_family():
     mn.path_modes["/api/materials/"] = "5xx"
     with pytest.raises(UpstreamUnavailable):
         c.material_family(mid)
+
+
+@pytest.mark.parametrize("st", ["401", "403"])
+def test_client_auth_failure_is_502_only_for_adopted_source(st):
+    """api.md §4.5.3·§7.2: 처리 결과 조회 401/403 — 기록용(record)은 status failed, 출처(require)는 502(서버 자격 문제)."""
+    mn = FakeMatNexus()
+    mn.runs[RUN_ID] = dict(copy.deepcopy(mn.runs[RUN_ID]), adopted_result_id=ADOPT_F)
+    mn.path_modes["/api/processing/results"] = st
+    c = client_for(mn)
+    detail = c.get_run(RUN_ID)
+    assert c.elastic_reference(RUN_ID, detail, mode="record", channel_keys=[])["status"] == "failed"
+    with pytest.raises(UpstreamUnavailable):
+        c.elastic_reference(RUN_ID, detail, mode="require", channel_keys=[])
+    mn.path_modes = {"/api/processing/results": "404"}  # 처리 결과 없음은 require 여도 failed -> ② not_adopted
+    rec = c.elastic_reference(RUN_ID, detail, mode="require", channel_keys=[])
+    assert rec["status"] == "failed" and rec["ineligible_reason"] == "not_adopted"

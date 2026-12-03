@@ -18,11 +18,11 @@
   `curve_source = downsampled` 면 경고 `CURVE_DOWNSAMPLED_INPUT`.
 * (1.8) 탄성 직접 산정 요청 `elastic`(api.md §4.6.2·§4.7): ① `window`·`user_window` 모양(`ELASTIC_WINDOW_INVALID`, context `{reason}`),
   ⑤ 모드 A MatNexus run 의 채택 탄성률·선언 물성 조회(api.md §4.5.3 — `specimen_meta.matnexus_elastic`, 실패 무해),
-  `source = matnexus_adopted` 출처 조건: ⑧(`method_femu`·`not_applicable`(모드 B)·`conflicts_fixed_value`)은 조회 **전**에 잡 단위,
-  ①–⑦은 ⑤ 직후 run 마다 첫 위반(`ELASTIC_SOURCE_UNAVAILABLE`), 충족이면 해석된 요청에 `elastic.adopted = {run_id: {result_id, value}}`.
-  명시 `method = direct` 의 적용 조건(⑨ `ELASTIC_METHOD_UNSUPPORTED`)과 ⑧ `not_applicable` 의 (b)–(d) 사유(형상·채널·운동학·준정적)는
-  엔진 `preflight` 의 Issue 로 받는다(적용 조건 판정은 엔진 소유 — module-boundaries.md §11). 해석된 `elastic`
-  (`{method, method_requested, window, user_window, source[, adopted]}`)은 해석된 요청(`request_hash`)과 `CalibrationSpec.elastic` 에.
+  `source = matnexus_adopted` 출처 조건: ⑧(`method_femu`·`not_applicable`(testspec.md §8.9.1 (a)–(d) — 요청·레지스트리 정보만)·
+  `conflicts_fixed_value`)은 ⑤ 전(MatNexus 호출 0회) 잡 단위, ①–⑦은 ⑤ 직후 run 마다 첫 위반(`ELASTIC_SOURCE_UNAVAILABLE`), 충족이면
+  해석된 요청에 `elastic.adopted = {run_id: {result_id, value}}`. 처리 결과 조회의 전송 실패·401/403 은 502. 명시 `method = direct` 의
+  적용 조건(⑨ `ELASTIC_METHOD_UNSUPPORTED`)은 엔진 `preflight` 의 Issue 로 받는다. 해석된 `elastic`
+  (`{method, method_requested, window, user_window, source, adopted}`)은 해석된 요청(`request_hash`)과 `CalibrationSpec.elastic` 에.
 * (1.8) 압축 μ 해석(api.md §4.6 「압축 μ 해석」, testspec.md §13.5): ⑤ 직후 압축 시험마다 `_resolve_test_friction` 한 곳에서 TestSpec 의
   순수 함수(`EngineHooks.resolve_friction` = `testspecs.compression.resolve_compression_friction`, Impl-Optim)를 부른다. Backend 는
   입력(요청 friction, 설정, 슬롯 `material_class`, 필요할 때만 MatNexus 재료군 라벨 — 재료당 1회 조회)과 결과 반영(해석된 friction ->
@@ -85,9 +85,9 @@ _KIND_DIRECT: dict[str, frozenset[str]] = {
 }
 #: (1.4) 압축 box·layered_box `dimensions` 에 허용하는 키 (굽힘 키 혼입 -> GEOMETRY_DIMENSION_INVALID)
 _COMPRESSION_BOX_KEYS = frozenset({"width", "thickness", "height"})
-#: μ 를 식별하는 것이 TestSpec 기본인 시험 (1.4–1.7, testspec.md §13.5). TestSpec 클래스 속성 `default_friction_mode` 가 있으면 그것이
-#: 우선. (1.8) 압축은 설정 `testspec.compression.friction_default`(기본 `fixed` — μ 입력, 1.7 재현 `identify`)가 이 값을 대신한다.
-_DEFAULT_FRICTION_MODE = {"compression": "identify"}
+#: (1.8) μ 를 쓰는 시험 종류 — friction 생략의 뜻은 설정 `testspec.compression.friction_default`(기본 `fixed` = μ 입력, 1.7 재현
+#: `identify`), N-B `testspecs.compression.friction_mode` 와 같은 규칙(testspec.md §13.5). 1.4–1.7 의 「압축 기본 identify」 표는 없앴다.
+_MU_TEST_TYPES = frozenset({"compression"})
 #: (1.8) 시험 종류 -> 모듈러스 종류 (TestSpec 클래스 속성 `modulus_kind` 가 없을 때, plugins.md §4.5.1)
 _MODULUS_KIND = {"bending": "flexural", "compression": "compressive"}
 
@@ -862,11 +862,8 @@ class _Validator:
         top = self.req.get("friction")
         if top is not None:
             return {k: v for k, v in top.items() if k != "share_with"}, "top"
-        spec = self.specs.get(t["test_key"])
-        default = _DEFAULT_FRICTION_MODE.get(t["test_type"], "fixed")
-        if t["test_type"] == "compression":  # (1.8) 압축 friction 생략의 뜻 = 설정 (testspec.md §13.5)
-            default = str(self.cfg.get("testspec.compression.friction_default"))
-        mode = getattr(spec, "default_friction_mode", None) or default
+        # (1.8) 압축 friction 생략의 뜻 = 설정 friction_default (testspec.md §13.5). μ 를 쓰지 않는 시험은 fixed(1.3 그대로)
+        mode = str(self.cfg.get("testspec.compression.friction_default")) if t["test_type"] in _MU_TEST_TYPES else "fixed"
         return {"mode": mode}, "default"
 
     def _emits_mu(self, spec: Any, t: Mapping[str, Any], manifest: Mapping[str, Any]) -> bool:
@@ -875,32 +872,30 @@ class _Validator:
         try:
             return any(p.name == "mu" for p in spec.param_space(probe, manifest).params)
         except Exception:  # noqa: BLE001
-            return t["test_type"] in _DEFAULT_FRICTION_MODE
+            return t["test_type"] in _MU_TEST_TYPES
 
     # ================================================================ (1.8) 탄성 요청 해석·출처 조건 ⑧ (⑤ 조회 전)
     def elastic_setup(self) -> None:
-        """방법·출처 해석(요청 > 설정)과 출처 조건 ⑧(조회 전, 잡 단위 — api.md §4.5.3), ⑤ 대조값 조회 모드.
+        """방법·출처 해석(요청 > 설정)과 출처 조건 ⑧(⑤ 전, MatNexus 호출 0회, 잡 단위 — api.md §4.5.3), ⑤ 대조값 조회 모드.
 
-        ⑧ 중 Backend 가 조회 전에 아는 것만 여기서 본다: `method_femu`(요청 또는 설정 `femu`) → `not_applicable`(모드 B — testspec.md
-        §8.9.1 (a)) → `conflicts_fixed_value`(identify 슬롯 `params.E.fixed_value`). (b)–(d) 적용 밖(형상·채널·운동학·준정적)은 엔진
-        적용 조건 판정이라 엔진 preflight 가 낸다. 위반이면 대조값을 조회하지 않는다."""
+        ⑧ 판정 순서: `method_femu`(요청 또는 설정 `femu`) → `not_applicable`(testspec.md §8.9.1 (a)–(d) — `_not_applicable`,
+        요청·레지스트리 정보만) → `conflicts_fixed_value`(identify 슬롯 `params.E.fixed_value`). 위반이면 대조값을 조회하지 않는다."""
         el = self.req.get("elastic") or {}
         self.elastic_method = str(el.get("method") or self.cfg.get("engine.elastic_method"))
         self.elastic_source = str(el.get("source") or "computed")
         mode_a = self.req["materials"]["mode"] == "A"
         if self.elastic_source == "matnexus_adopted":
-            reason = None
+            reason, why = None, ""
             if self.elastic_method == "femu":
-                reason = "method_femu"
-            elif not mode_a:
-                reason = "not_applicable"
-            elif any(s["role"] == "identify" and ((s.get("params") or {}).get("E") or {}).get("fixed_value") is not None
-                     for s in self.req["materials"]["slots"]):
-                reason = "conflicts_fixed_value"
+                reason, why = "method_femu", "탄성 방식이 femu 입니다 (MatNexus 채택 탄성률은 direct 에서만 출처로 쓸 수 있음)"
+            else:
+                na = self._not_applicable()
+                if na is not None:
+                    reason, why = "not_applicable", f"직접 산정 적용 밖 잡입니다 ({na})"
+                elif any(s["role"] == "identify" and ((s.get("params") or {}).get("E") or {}).get("fixed_value") is not None
+                         for s in self.req["materials"]["slots"]):
+                    reason, why = "conflicts_fixed_value", "params.E.fixed_value 와 함께 쓸 수 없습니다"
             if reason is not None:
-                why = {"method_femu": "탄성 방식이 femu 입니다 (MatNexus 채택 탄성률은 direct 에서만 출처로 쓸 수 있음)",
-                       "not_applicable": "직접 산정 적용 밖 잡입니다 (모드 B)",
-                       "conflicts_fixed_value": "params.E.fixed_value 와 함께 쓸 수 없습니다"}[reason]
                 self.err(E.ELASTIC_SOURCE_UNAVAILABLE, f"elastic.source = matnexus_adopted 를 쓸 수 없습니다: {why}.", "elastic.source",
                          context=ER.source_context(None, reason))
                 self.source_blocked = True
@@ -913,15 +908,62 @@ class _Validator:
         else:
             self.elastic_lookup = "disabled"
 
+    def _not_applicable(self) -> str | None:
+        """직접 산정 적용 밖 사유(testspec.md §8.9.1 (a)–(d))를 ⑤ 전에 **요청과 레지스트리 정보만으로** 판정한다(api.md §4.5.3 ⑧ —
+        run 채널·MatNexus 치수는 쓰지 않는다). 지원이면 None, 아니면 사유 `mode_b` | `test_type` | `geometry` | `channel` |
+        `kinematics_undeclared` | `dynamic`(result.md §4.14 `not_applicable.reason` 이름).
+
+        (a) 요청 `materials.mode`. (b) 시험마다 TestSpec `elastic_support(test_input, geometry_kind, displacement_source)`(메서드가 없는
+        1.7 TestSpec 은 `test_type`): `geometry_kind` = 요청 `geometry.kind`(`auto` 는 ⑤-b 에서 cylinder·box 로만 정해지므로 그 둘 중
+        하나라도 지원이면 지원), `displacement_source` = 요청 `extensometer` 가 있으면 `extensometer`, 없으면 `crosshead`(신율계가
+        없으면 run 채널이 무엇이든 크로스헤드·처짐계·압축계라 지원 판정이 같다). (c) 선택 솔버 `SolverCapabilities.elastic_kinematics`.
+        (d) 레시피 매니페스트 `analysis_mode`(있으면) 또는 TestSpec `analysis_mode()` — `dynamic` 이면 적용 밖.
+        ②–④ 에서 실패한 시험·솔버(이미 다른 400)는 건너뛴다."""
+        if self.req["materials"]["mode"] != "A":
+            return "mode_b"
+        for t in self.req["tests"]:
+            tk = t["test_key"]
+            spec = self.specs.get(tk)
+            if spec is None:
+                continue
+            fn = getattr(spec, "elastic_support", None)
+            if not callable(fn):
+                return "test_type"
+            kind = t["geometry"]["kind"]
+            source = "extensometer" if t.get("extensometer") is not None else "crosshead"
+            reasons = [fn(t, k, source) for k in (("cylinder", "box") if kind == "auto" else (kind,))]
+            if all(r is not None for r in reasons):
+                return str(reasons[0])
+        name, opts = self.names.get("solver", (None, {}))
+        try:
+            caps = self.reg.create("solver", name, opts).capabilities() if name else None
+        except Exception:  # noqa: BLE001 - 솔버 이름·초기화 오류는 ②·⑨ 가 보고한다
+            caps = None
+        if caps is not None and getattr(caps, "elastic_kinematics", None) is None:
+            return "kinematics_undeclared"
+        for t in self.req["tests"]:
+            tk = t["test_key"]
+            man = (self.recipe_rows.get(tk) or {}).get("manifest") or {}
+            mode = man.get("analysis_mode")
+            spec = self.specs.get(tk)
+            if mode is None and spec is not None and callable(getattr(spec, "analysis_mode", None)):
+                try:
+                    mode = spec.analysis_mode(t, [])
+                except Exception:  # noqa: BLE001 - 데이터가 필요한 TestSpec 은 엔진 preflight 가 판정한다
+                    mode = None
+            if mode == "dynamic":
+                return "dynamic"
+        return None
+
     def elastic_resolved(self) -> dict[str, Any]:
-        """해석된 요청 `elastic`(api.md §4.6.2 — 기본값 채움) = `CalibrationSpec.elastic`. `method_requested` = 요청 값(생략 null —
-        명시 direct 의 적용 조건 400 과 설정 기본 direct 의 femu 전환을 엔진이 가른다, result.md §4.14)."""
+        """해석된 요청 `elastic`(api.md §4.6.2, module-boundaries.md §4.1) = `CalibrationSpec.elastic`:
+        `{method, method_requested, window, user_window, source, adopted}` — `method` = 요청 > 설정, `method_requested` = 요청 원래 값
+        (생략 null — 명시 direct 의 적용 조건 400 과 설정 기본 direct 의 femu 전환을 엔진이 가른다, result.md §4.14), `window` = 요청 값
+        (생략 null = 시험 종류별 설정 `testspec.<kind>.elastic_window` 기본 — config_hash 로 재현), `source` = 요청 또는 `computed`,
+        `adopted` = `{run_id: {result_id, value}}`(`matnexus_adopted` 충족) 또는 null."""
         el = self.req.get("elastic") or {}
-        out: dict[str, Any] = {"method": self.elastic_method, "method_requested": el.get("method"), "window": el.get("window"),
-                               "user_window": el.get("user_window"), "source": self.elastic_source}
-        if self.elastic_adopted is not None:
-            out["adopted"] = self.elastic_adopted
-        return out
+        return {"method": self.elastic_method, "method_requested": el.get("method"), "window": el.get("window"),
+                "user_window": el.get("user_window"), "source": self.elastic_source, "adopted": self.elastic_adopted}
 
     def _modulus_kind(self, t: Mapping[str, Any]) -> str | None:
         try:
