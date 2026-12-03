@@ -1,5 +1,10 @@
 """엔진 전처리: 슬롯·θ 조립(plugins.md §3 R1–R9), 시험 데이터 매핑·정렬(testspec.md §5), 케이스(§9.1), 메시(§4.3),
 SimulationCase 구성(§4.4). 플러그인 구현은 import하지 않고 `services.registry`로만 얻는다.
+
+(1.8) 탄성 직접 산정 상(testspec.md §8.9 — `elastic_setup`): 방법 해석(요청 > 설정)·적용 조건 (a)–(d)·정렬 결과 → `ElasticInput`
+→ TestSpec `elastic_conversion` → `engine.elastic_direct` 창·회귀·결합(종류별)·잡 실패 처리(femu 전환 또는 ELASTIC_DIRECT_FAILED)·
+E0 힌트 = 주 카드 종류 E_d·E를 θ에서 뺌(종류별 E는 evaluate.materials_for), direct에서 §8.5 자동 0 없음. 압축 μ는 엔진 직접
+호출이면 TestSpec 모듈의 순수 함수(`resolve_compression_friction`, 슬롯 `material_class`만 — testspec.md §13.5)로 해석한다.
 """
 
 from __future__ import annotations

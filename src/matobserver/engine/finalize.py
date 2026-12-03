@@ -5,6 +5,12 @@
 `evaluations_failed/penalized/fallback`·`best_objective_sq`·`phases`·`reserved_evaluations`)와 `budget_recommended`;
 §4.10 경고 `SOURCE_FETCH_FALLBACK`(context = `specimen_meta.source_fallback`, run_id 최상위)·`CURVE_DOWNSAMPLED_INPUT`·
 `OPTIMIZER_STOP_DEGRADED`.
+
+(1.8) result.md §2 `cards[]`(종류별 카드 — 같은 소성, E만 다름, 주 카드 = 첫 시험 종류 = 1.7 `card_blocks`), §4.1 `friction`
+`material_class`·`class_source`·`family`·`recommended_<c>`, §4.4 종류별 E_scaled, §4.8 `per_stage.elastic_direct`·
+`e_by_stage[].kind`, §4.10 `FRICTION_RECOMMENDED_USED`·탄성 경고(direct만), §4.11 `matnexus.elastic_results`, §4.14
+`metadata.elastic`, §6 카드 artifact `modulus_kind`(카드가 여럿일 때만, 파일 이름 `{slot}_{kind}_…`). `config_hash` 하위집합은
+`core.config.in_config_hash`.
 """
 
 from __future__ import annotations

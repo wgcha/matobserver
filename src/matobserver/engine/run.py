@@ -22,6 +22,13 @@
 * 단계 기록: `reason_detail`(최적화기가 멈췄으면 `StopSignal.detail`, 아니면 엔진 사유 — 로그 `opt_stop`과 같은 판정),
   `optimizer_stats`(`diagnostics()`, 없으면 {}), 실패·벌점·폴백 평가 수. 연속 실패 차단은 evaluate.py(`FailureStreak`).
 
+(1.8) 탄성 직접 산정(testspec.md §8.9, plugins.md §3 R8·R13·§4.1): 방법·적용 조건·직접 산정·종류별 결합은 전처리
+(`context.elastic_setup`)가, 단계는 여기서. direct 모드 = `elastic` 단계 없음(E는 종류별 단계 확정값, θ 밖) → [friction_check]
+→ plastic → [joint — 종류별 (i)·(ii), `direct_joint_kinds`]. μ 식별 압축 순위 2(K1)는 `_plastic_k1`(μ̂ 재보정·2회차), 순위 3은
+(i) joint, 순위 1은 joint 없음. 예산: elastic 상한 없음, joint 예약은 joint가 돌 수 있을 때만(체크가 μ를 모두 고정하면 반환).
+탄성 전용 direct 잡은 예산 밖 기록 평가 1회(history `elastic_direct`). `femu`(설정·요청)는 1.7 경로 그대로(O-54 비트 동일).
+`preflight`는 명시 direct의 적용 밖을 400 `ELASTIC_METHOD_UNSUPPORTED`(api.md §4.7 ⑨) Issue로 낸다.
+
 로그(`matobserver.engine`, 표준 logging — 워커의 `<logging.dir>/worker.log`로 간다): 잡 시작·종료, 단계 시작·종료(종료 사유·평가 수·
 최적 J), 평가별 요약(evaluate.py), `EngineFailure` 코드. 같은 내용을 잡 작업 폴더 `engine.log`에도 쓴다(`worker_error.log`와 같은 폴더).
 로그는 수치·흐름을 바꾸지 않는다(읽기 전용, 파일 열기 실패는 무시). 절대 경로는 `<path>`로 가린다.
