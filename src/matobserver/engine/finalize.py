@@ -512,6 +512,9 @@ def finalize(*, prep: Prepared, ev: Evaluator, services: Any, results: list, the
                                    ["x_m", "f_exp_N", "f_sim_N", "residual_N", "region"], rows)
                 arts.add(p, "curve_compare", test_key=tc.key)
     names = list(prep.space.names())
+    if es is not None and es.direct:  # (1.8) direct joint가 푼 종류별 E(θ 밖 단계 확정값 — joint 평가에만 있음) 열
+        names += [n for n in dict.fromkeys(es.theta_names.values())
+                  if n not in names and any(n in h["theta"] for h in ev.history)]
     hist_rows = [[h["eval_index"], h["stage"], h["J"], h["status"]] + [h["theta"].get(n) for n in names] for h in ev.history]
     arts.add(arts.write_csv("history.csv", ["eval_index", "stage", "J", "status"] + names, hist_rows), "history")
     conv = {r.stage: {"best_J": [float(v) for v in r.best_J_history], "evaluations": r.evaluations} for r in results}
@@ -593,7 +596,7 @@ def used_source(prep: Prepared, kind: str, results: Sequence[Any] = ()) -> str |
     """result.md §4.14 `moduli.<k>.used_source`: `user` | `matnexus_adopted` | `fe`(femu) | `direct` | `direct_joint`(joint가
     그 종류 E를 풀고 채택됨)."""
     es = prep.elastic
-    if es is None:
+    if es is None or str(prep.spec.materials.mode).upper() != "A":  # 모드 B: moduli = {}(result.md §4.14) → 카드 e_source null
         return None
     if es.external is not None:
         return es.external

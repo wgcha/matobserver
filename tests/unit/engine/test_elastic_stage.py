@@ -926,3 +926,68 @@ def test_o54_femu_bit_identical(name, path):
     """O-54: `engine.elastic_method: femu`(+ 재현 키 10번) / 요청 `elastic.method: "femu"` — 결과 JSON(제외 필드 뺌)·history θ·J·
     단계·상태가 v0.7.0과 비트 동일(지문 `o54_v070.json`, 생성 절차는 `o54_snapshot.py`)."""
     _o54(name, path)
+
+
+# ======================================================================================
+# (N-C 검증 ①) 순위 1은 friction_check 뒤에도 유지 — 체크가 μ 식별 압축의 μ를 고정해도 압축 E는 사용자 입력 μ 압축의 직접 E
+# (testspec.md §8.9.9 ②·§8.9.2 첫 행, result.md §4.14 joint.reason 우선순위 — mu_input_compression은 설정보다 앞)
+# ======================================================================================
+def _rank1_check_fixed(root, *, bending):
+    c = G.F["o26"]
+    mat = {"E": c["E"], "swift_p": tuple(c["swift"]), "D0": c["D0"], "C": 0.0}
+    t_in, _ = G.cyl_test("t1", hd=1.0, mu_true=0.1, strain_max=0.05, noise=0.0, seed=0, root=root, barrel=False,
+                         friction={"mode": "fixed", "value": 0.1}, **mat)
+    t_id, _ = G.cyl_test("t2", hd=3.0, mu_true=c["mu_true"], strain_max=0.01, noise=0.005, seed=1, root=root,
+                         barrel=False, friction={"mode": "identify"}, **mat)  # O-26 (i) — 체크가 μ를 고정
+    tests = ([G.bending_test("t0", root, noise=0.0, seed=0, E=c["E"], swift_p=tuple(c["swift"]))] if bending else []) \
+        + [t_in, t_id]
+    return tests
+
+
+@pytest.mark.parametrize("bending,joint", [(True, "on"), (False, "on"), (True, "off")],
+                         ids=["bending_input_identified_ii_on", "compression_only_ii_on", "bending_default_off"])
+def test_rank1_kept_after_friction_check_fixes_mu(tmp_path, bending, joint):
+    tests = _rank1_check_fixed(tmp_path, bending=bending)
+    spec = _spec(tests, budget=60)
+    svc = G.svc_kin(tmp_path, {"engine.elastic_direct.joint": joint})
+    assert preprocess(spec, svc, with_meshes=False).elastic.rank == 1
+    res = run_calibration(spec, svc)
+    tm = {t["test_key"]: t for t in res["metadata"]["tests"]}
+    assert tm["t2"]["friction"]["check"]["decision"] == "fixed_insensitive"  # 체크가 μ를 고정한 사례
+    m = _el(res)["moduli"]["compressive"]
+    assert m["joint"] == {"enabled": False, "reason": "mu_input_compression", "bound": None, "E_final": None,
+                          "rel_change": None}
+    assert m["used_source"] == "direct" and m["value_final"] == m["direct"]["value"] == \
+        next(p["E"] for p in m["direct"]["per_test"] if p["test_key"] == "t1")
+    assert all("body.E.compressive" not in h["theta"] and not (not bending and "body.E" in h["theta"]) for h in svc.evals)
+    ps = res["metadata"]["termination"]["per_stage"]
+    if bending and joint == "on":  # 굽힘 E만 (ii) joint
+        assert "joint" in ps and _el(res)["moduli"]["flexural"]["joint"]["reason"] == "config_on"
+        assert any("body.E.flexural" in h["theta"] for h in svc.evals if h["stage"] == "joint")
+    else:
+        assert "joint" not in ps
+
+
+def test_mode_b_card_e_source_is_null(tmp_path):
+    """(N-C 검증 ③) 모드 B: moduli = {} → 카드 `e_source` = null(result.md §2 「moduli.<k>.used_source와 같음」)."""
+    spec_b, _ = G.o28_spec(tmp_path, budget=30)
+    res = run_calibration(spec_b, G._svc(tmp_path))
+    _validate(res)
+    assert _el(res)["moduli"] == {}
+    assert all(c["e_source"] is None for s in res["slots"] for c in s["cards"])
+
+
+def test_history_csv_has_direct_joint_E_columns(tmp_path):
+    """(N-C 검증 ⑤) direct joint가 푼 종류별 E(`body.E.flexural`·`body.E.compressive`)가 history.csv θ 열에 있다(joint 평가에서만 값)."""
+    res, svc, _ = _run(tmp_path, _o27(tmp_path), budget=80, cfg={"engine.elastic_direct.joint": "on"})
+    h = next(a for a in svc.artifacts if a["kind"] == "history")
+    rows = Path(h["path"]).read_text(encoding="utf-8").splitlines()
+    head = rows[0].split(",")
+    assert head[-2:] == ["body.E.flexural", "body.E.compressive"]
+    joint_rows = [r.split(",") for r in rows[1:] if r.split(",")[1] == "joint"]
+    plastic_rows = [r.split(",") for r in rows[1:] if r.split(",")[1] == "plastic"]
+    assert joint_rows and all(r[-1] and r[-2] for r in joint_rows) and all(r[-1] == r[-2] == "" for r in plastic_rows)
+    res1, svc1, _ = _run(tmp_path / "s", [_cyl("t1", tmp_path / "s", friction={"mode": "fixed", "value": 0.1})], budget=60,
+                         cfg={"engine.elastic_direct.joint": "on"})
+    h1 = next(a for a in svc1.artifacts if a["kind"] == "history")
+    assert Path(h1["path"]).read_text(encoding="utf-8").splitlines()[0].split(",")[-1] == "body.E"  # 단일 종류 = 1.7 이름
