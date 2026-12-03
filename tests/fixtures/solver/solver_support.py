@@ -447,7 +447,7 @@ class FakeServices:
         p.mkdir(parents=True, exist_ok=True)
         return p
 
-    def add_artifact(self, path, kind, *, slot=None, test_key=None):
+    def add_artifact(self, path, kind, *, slot=None, test_key=None, modulus_kind=None):  # (1.8) EngineServices 시그니처
         self.artifacts.append((Path(path), kind))
         return f"art_{len(self.artifacts)}"
 

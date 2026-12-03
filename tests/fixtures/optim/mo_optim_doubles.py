@@ -195,9 +195,12 @@ class FakeServices:
         p.mkdir(parents=True, exist_ok=True)
         return p
 
-    def add_artifact(self, path: Path, kind: str, *, slot: str | None = None, test_key: str | None = None) -> str:
+    def add_artifact(self, path: Path, kind: str, *, slot: str | None = None, test_key: str | None = None,
+                     modulus_kind: str | None = None) -> str:
+        """(1.8) `modulus_kind`: 종류별 카드 artifact(EngineServices 1.8 시그니처, result.md §6)."""
         aid = f"art_{len(self.artifacts):04d}"
-        self.artifacts.append({"artifact_id": aid, "path": Path(path), "kind": kind, "slot": slot, "test_key": test_key})
+        self.artifacts.append({"artifact_id": aid, "path": Path(path), "kind": kind, "slot": slot, "test_key": test_key,
+                               "modulus_kind": modulus_kind})
         return aid
 
     def record_eval(self, item: Mapping[str, Any]) -> None:

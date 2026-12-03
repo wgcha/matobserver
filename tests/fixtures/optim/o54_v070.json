@@ -1,0 +1,54 @@
+{
+ "jobs": {
+  "O-22": {
+   "J": 0.007319217049609199,
+   "evaluations": 8,
+   "history": "6c326934279e7b3d08d2384247005ab2fd51d960e0c2d60b976b0874bfa90f8a",
+   "result": "6e6d184b26fa95614ec5415b1c7e5f98c6cea665fc33f7ec99bce4d0c6a46ac6"
+  },
+  "O-23": {
+   "J": 0.021914800664612162,
+   "evaluations": 106,
+   "history": "cbc0a1a983621738f705c3324f7e702c99bc9dfda8fe6fd3a6ee993412c3859c",
+   "result": "81879965f8b243be489ba705f114d8ee1fbe3181b444482b73fbfb4ee1c302ff"
+  },
+  "O-24": {
+   "J": 0.015517082253451409,
+   "evaluations": 133,
+   "history": "a9b48c8fb1e0ff5e793f9dfc9d8654f2ebd5b37828e84c1b678b6c1c51b983b5",
+   "result": "0d0f8625647e5461f62e819ecae22ea56cc194dd9398c9e49166396d66de203b"
+  },
+  "O-27": {
+   "J": 0.012893808486562963,
+   "evaluations": 96,
+   "history": "f5d400315da5aa7d263cb5dab13070ef6f53561fdafa9127d05318505c2cf772",
+   "result": "7450e0a5c6f0650357b2fd79ac7c6f9f2f2d7e15542947749ecfea270b4fba59"
+  },
+  "O-28": {
+   "J": 0.00020148190642219342,
+   "evaluations": 252,
+   "history": "13ba1c1eb6ae6c11066e061671008b8d09a9c9bb2adbf812527dd26f29eb8fde",
+   "result": "95e30ac215e4f53530184abf69958af0015f5d1a4d62e04f269dcb281975a880"
+  },
+  "O-4": {
+   "J": 0.006366466950996636,
+   "evaluations": 8,
+   "history": "46a1eb284ebdd42cb75a9e79fa25be474443b6379cd0d3b3100ac8a1b8ee7350",
+   "result": "cd1ca02e7ff80934dad00c9aceb0ad05ccbd3d127f30c22bd537acf663be88fa"
+  },
+  "O-5_coeff": {
+   "J": 0.021159697071172337,
+   "evaluations": 86,
+   "history": "a9b12c3a5184a90862c5207582beaf87313e7cdbeb84abc1299fb56c8de7f2cd",
+   "result": "3246b86b03fca57f5a4a09863f8bd1b216af002054b9c4aa5522b9c191d6dffd"
+  },
+  "O-5_table": {
+   "J": 0.02101086943420946,
+   "evaluations": 88,
+   "history": "a51a04eed442651497cef930bc013c9c085ac357e1a089eabba508f4ef28ad4c",
+   "result": "6e76a1016e09f0104d76fe6877800b56a09a68ef91d5963c44f0b4c249e98458"
+  }
+ },
+ "noise": 0.005,
+ "seed": 1
+}

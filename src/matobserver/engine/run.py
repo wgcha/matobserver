@@ -41,7 +41,7 @@ import numpy as np
 
 from matobserver.core import errors as E
 from matobserver.core.errors import EngineFailure
-from matobserver.core.types import CalibrationSpec, Issue, ParamSpace
+from matobserver.core.types import CalibrationSpec, Issue, ParamSpace, ParamSpec
 
 from . import identifiability as IDF
 from .context import Prepared, preprocess
@@ -449,6 +449,13 @@ def _run_calibration(spec: CalibrationSpec, services: Any, tag: str) -> Mapping[
     errs = [i for i in prep.issues if i.severity == "error"]
     if errs:
         raise EngineFailure(E.INTERNAL_ERROR, "preprocess failed: " + "; ".join(f"{i.code}: {i.message}" for i in errs))
+    es = prep.elastic
+    if es is not None and es.unsupported_explicit is not None:  # 검증(⑨ preflight)을 거친 잡에서는 일어나지 않는다
+        raise EngineFailure(E.INTERNAL_ERROR, f"{E.ELASTIC_METHOD_UNSUPPORTED}: elastic.method = direct 적용 밖 "
+                                              f"({es.unsupported_explicit})")
+    direct = es is not None and es.direct  # (1.8) testspec.md §8.9 — elastic 단계 대신 elastic_direct(FE 0회)
+    if direct:
+        services.progress("elastic_direct")
     n_budget, wall, tmo = _budget(spec, cfg)
     ev = Evaluator(prep, services, spec.solver[0], spec.solver[1], tmo)
     ev.log_tag = tag
@@ -470,6 +477,8 @@ def _run_calibration(spec: CalibrationSpec, services: Any, tag: str) -> Mapping[
     if plan.warning is not None:
         prep.warnings.append(plan.warning)
     joint_on = plan.joint_on
+    if direct:
+        es.joint_kinds = direct_joint_kinds(es, cfg) if joint_on else {}
     joint_reserve = plan.joint_reserve  # (1.7) 하한 적용값. plastic 시작 시 클램프로 줄 수 있다(testspec.md §8.2)
     # (1.4) friction_check 예약: 2·(체크 대상 시험 수), plastic 단계가 있을 때 (testspec.md §8.4)
     fc_targets = plan.fc_targets
@@ -495,6 +504,12 @@ def _run_calibration(spec: CalibrationSpec, services: Any, tag: str) -> Mapping[
                 kn = {p.name for p in keep}
                 space = ParamSpace(keep, tuple(c for c in space.constraints if all(n in kn for n in c.params)))
             fc_reserve = 0
+            if direct and fixed:  # (1.8) testspec.md §8.9.2·§8.9.11: 체크가 μ를 모두 고정하면 기본 경로, (i)이 아니면 예약 반환
+                _direct_after_check(prep, space)
+                es.joint_kinds = direct_joint_kinds(es, cfg)
+                if joint_on and not es.joint_kinds:
+                    joint_on, joint_reserve = False, 0
+                    log.info("%sjoint reserve released: no joint kind after friction_check", tag)
         sub = _subset(space, st)
         remaining = n_budget - used
         if not sub.params:  # (1.4) 체크로 μ가 고정돼 단계 변수가 남지 않음
@@ -526,6 +541,9 @@ def _run_calibration(spec: CalibrationSpec, services: Any, tag: str) -> Mapping[
         if two is not None:
             sr = _plastic_two_phase(sub, two[0], opt_spec, theta, cap, ev, services, spec, t_start, wall, si == 0, used,
                                     n_budget)
+        elif direct and st == "plastic" and es.rank == 2:  # (1.8) K1 — testspec.md §8.9.9 순위 2
+            sr = _plastic_k1(prep, sub, opt_spec, theta, cap, ev, services, spec, t_start, wall, si == 0, used, n_budget,
+                             joint_reserve if joint_on else 0)
         else:
             sr = run_stage(st, sub, opt_spec, theta, cap, ev, services, spec, t_start, wall, si == 0, used, n_budget)
         used += sr.evaluations
@@ -537,7 +555,7 @@ def _run_calibration(spec: CalibrationSpec, services: Any, tag: str) -> Mapping[
         final_sr = sr
         if st == "plastic" and joint_on and n_budget - used > 0:
             jr = _joint_stage(prep, ev, services, spec, theta, sr, min(joint_reserve, n_budget - used), t_start, wall,
-                              used, n_budget)
+                              used, n_budget, e_params=(direct_joint_params(prep, cfg) if direct else None))
             jr.reserved_evaluations = int(joint_reserve)
             used += jr.evaluations
             results.append(jr)
@@ -549,6 +567,12 @@ def _run_calibration(spec: CalibrationSpec, services: Any, tag: str) -> Mapping[
     # 최종 평가 기록: 최종 채택 단계 최적점. 탄성 전용 카드로만 평가됐는데 테이블 카드가 있으면 전체 카드로 1회 더(예산 밖).
     final_rec = final_sr.best if final_sr is not None else None
     needs_full = any(m.table is not None for m in _final_materials(prep, theta).values())
+    if direct and final_rec is None:  # (1.8) 탄성 전용 direct 잡: 최적점 기록 평가 1회(예산 밖, testspec.md §8.9.2)
+        final_rec = ev.evaluate(theta, "elastic_direct", elastic_only=False, history_stage="elastic_direct")
+        ev.finish(final_rec, is_best=True)
+        es.record_eval_index = int(final_rec.eval_index)
+        if not final_rec.valid:
+            raise EngineFailure(E.BUDGET_EXHAUSTED_NO_VALID, "elastic_direct record evaluation failed")
     if final_rec is None or (final_sr is not None and final_sr.stage == "elastic" and needs_full and prep.has_plastic):
         final_rec = ev.evaluate(theta, "final", elastic_only=False, history_stage="diagnostics")
         ev.finish(final_rec, is_best=True)
@@ -573,26 +597,33 @@ def _barrel_tests(prep: Prepared) -> set[str]:
 
 
 def _joint_stage(prep: Prepared, ev: Evaluator, services: Any, spec: CalibrationSpec, theta: dict[str, float],
-                 plastic: StageResult, cap: int, t_start: float, wall: float, used: int, n_budget: int) -> StageResult:
-    """(1.2, testspec.md §8.2) E + plastic 변수 공동 재정밀화. E 범위 E₁(1±r)∩원범위, 초기점 = plastic 최적."""
+                 plastic: StageResult, cap: int, t_start: float, wall: float, used: int, n_budget: int, *,
+                 e_params: list[Any] | None = None) -> StageResult:
+    """(1.2, testspec.md §8.2) E + plastic 변수 공동 재정밀화. E 범위 E₁(1±r)∩원범위, 초기점 = plastic 최적.
+    (1.8) direct 모드는 `e_params` = joint가 푸는 종류별 E 변수(testspec.md §8.9.11 범위, 초기값 = 단계 확정값)."""
     from dataclasses import replace as _r
 
     from .context import cfg_get
 
     r = float(cfg_get(services.config, "engine.stages.joint.e_bound_rel"))
     params = []
-    for p in prep.space.params:
-        if p.stage == "elastic" and not p.name.startswith("_test.") and p.name.endswith(".E"):
-            e1 = float(theta[p.name])
-            lo, hi = max(p.lower, e1 * (1 - r)), min(p.upper, e1 * (1 + r))
-            params.append(_r(p, lower=lo, upper=hi, initial=min(max(e1, lo), hi)))
+    base = theta
+    if e_params is not None:
+        params.extend(e_params)
+        base = {**theta, **{p.name: float(p.initial) for p in e_params}}
+    else:
+        for p in prep.space.params:
+            if p.stage == "elastic" and not p.name.startswith("_test.") and p.name.endswith(".E"):
+                e1 = float(theta[p.name])
+                lo, hi = max(p.lower, e1 * (1 - r)), min(p.upper, e1 * (1 + r))
+                params.append(_r(p, lower=lo, upper=hi, initial=min(max(e1, lo), hi)))
     for p in plastic.space.params:
         params.append(_r(p, initial=float(theta[p.name])))
     names = {p.name for p in params}
     space = ParamSpace(tuple(params), tuple(c for c in prep.space.constraints if all(n in names for n in c.params)))
     oname = str(cfg_get(services.config, "engine.stages.joint.optimizer") or "lsq")
     services.progress("joint")
-    jr = run_stage("joint", space, (oname, {}), theta, cap, ev, services, spec, t_start, wall, False, used, n_budget,
+    jr = run_stage("joint", space, (oname, {}), base, cap, ev, services, spec, t_start, wall, False, used, n_budget,
                    record_stage="joint", elastic_only=False)
     # (1.7) 채택 비교 = 선택 목적: Φ_joint ≤ Φ_plastic (`j_plus_reg`면 1.2–1.6의 J_joint ≤ J_plastic)
     sel = selection_mode(services.config)
@@ -661,6 +692,163 @@ def _plastic_two_phase(sub: ParamSpace, fixed: tuple[str, ...], opt_spec: tuple[
                        reason_detail=detail, optimizer_stats=dict(last.optimizer_stats),
                        penalized=sum(x.penalized for x in parts), fallback=sum(x.fallback for x in parts),
                        opt_stopped=bool(s2.opt_stopped) if s2 is not None else False, phases=phases)
+
+
+# --------------------------------------------------------------------------------------
+# (1.8) direct 모드: 종류별 joint·μ 식별 압축 순위·K1 (testspec.md §8.9.9·§8.9.11)
+# --------------------------------------------------------------------------------------
+def direct_joint_kinds(es: Any, cfg: Any) -> dict[str, str]:
+    """joint가 E를 푸는 모듈러스 종류 → 사유(testspec.md §8.9.11). `engine.stages.joint.enabled = false`면 없음. 압축 순위 1은
+    (ii)와 무관하게 없음(`mu_input_compression`), 순위 3은 (i) `friction_identified`(켬), 그 밖(순위 2·기본 경로 압축·다른
+    종류)은 (ii) `engine.elastic_direct.joint = on`일 때 `config_on`."""
+    from .context import cfg_get
+
+    if not bool(cfg_get(cfg, "engine.stages.joint.enabled")):
+        return {}
+    on = str(cfg_get(cfg, "engine.elastic_direct.joint", "off") or "off") == "on"
+    out: dict[str, str] = {}
+    for k in es.kinds:
+        if k == "compressive" and es.rank == 1:
+            continue
+        if k == "compressive" and es.rank == 3:
+            out[k] = "friction_identified"
+        elif on:
+            out[k] = "config_on"
+    return out
+
+
+def _direct_after_check(prep: Prepared, space: ParamSpace) -> None:
+    """friction_check 뒤 순위 다시 판정(testspec.md §8.9.2 「체크가 모든 μ를 고정하면 첫 행과 같다」): μ가 식별 변수로 남은
+    μ 식별 압축이 없으면 순위 None(기본 경로 — μ₀ = 고정값이라 E_d는 다시 계산하지 않는다)."""
+    from . import elastic_direct as ED
+
+    es = prep.elastic
+    names = set(space.names())
+    left = any(t.kind == "compressive" and t.mu_class == "identified" and t.mu_param in names for t in es.tests.values())
+    comp = es.combined.get("compressive")
+    es.rank = ED.compression_rank(identified=left, user_input_remaining=bool(comp and comp.user_input_remaining),
+                                  other_kinds=len(es.kinds) > 1) if comp is not None else None
+
+
+def direct_joint_params(prep: Prepared, cfg: Any) -> list[Any]:
+    """joint 단계의 종류별 E 변수(testspec.md §8.9.11): 이름 `es.theta_names[k]`, 범위 (ii) E_d,k·[1 − r, 1 + r] / (i)
+    [E_d(μ_hi)·(1 − r), E_d(μ_lo)·(1 + r)](운동학 `end_friction = false`면 (ii)와 같음) ∩ 원 범위, 초기값 = 단계 확정값."""
+    from dataclasses import replace as _r
+
+    from . import elastic_direct as ED
+    from .context import direct_recombine
+
+    es = prep.elastic
+    p0 = es.E_param
+    out = []
+    es.joint_bounds = {}
+    for k, why in es.joint_kinds.items():
+        E_d = float(es.E_by_kind[k])
+        orig = (float(p0.lower), float(p0.upper)) if p0 is not None else None
+        mu_range = None
+        if why == "friction_identified" and getattr(es.kinematics, "end_friction", False):
+            lo_mu, hi_mu = {}, {}
+            for t in es.tests.values():
+                if t.kind != k or t.mu_class != "identified" or t.mu_param is None:
+                    continue
+                ps = next((q for q in prep.space.params if q.name == t.mu_param), None)
+                if ps is None:
+                    continue
+                lo_mu[t.test_key], hi_mu[t.test_key] = float(ps.lower), float(ps.upper)
+            if hi_mu:
+                mu_range = (float(direct_recombine(es, k, hi_mu)[0].value), float(direct_recombine(es, k, lo_mu)[0].value))
+        b = ED.joint_bounds(E_d, cfg, mu_range=mu_range, bounds=orig)
+        if b is None:  # 원 범위와 교집합이 빔 — 단계 확정값을 원 범위로 자른 한 점
+            v = min(max(E_d, orig[0]), orig[1]) if orig else E_d
+            b = (v, v)
+        es.joint_bounds[k] = (float(b[0]), float(b[1]))
+        base = p0 if p0 is not None else None
+        init = min(max(E_d, b[0]), b[1])
+        if base is not None:
+            out.append(_r(base, name=es.theta_names[k], lower=float(b[0]), upper=float(b[1]), initial=float(init)))
+        else:
+            out.append(ParamSpec(es.theta_names[k], "Pa", float(b[0]), float(b[1]), float(init), "log", "elastic",
+                                 f"Young's modulus ({k})"))
+    return out
+
+
+def _plastic_k1(prep: Prepared, sub: ParamSpace, opt_spec: tuple[str, Mapping[str, Any]], theta: dict[str, float],
+                cap: int, ev: Evaluator, services: Any, spec: CalibrationSpec, t_start: float, wall: float,
+                first_stage: bool, used: int, n_budget: int, joint_reserve: int) -> StageResult:
+    """(1.8, testspec.md §8.9.9 순위 2 (a)–(f), 사용자 결정 K1) μ 식별 압축 + 다른 종류 시험. plastic 1회차(압축 FE = E(μ₀)) →
+    1회차 최적 μ̂로 β·K 재계산(FE 0회) → |δ| > `friction_update_tol`이면 plastic 2회차 1번(같은 초기점·변수·범위, 새 최적화기,
+    상한 = N − 사용 수 − joint 예약 — 1회차 사용 수보다 작으면 `skipped_budget`). 카드 E = 마지막 회차 FE의 E. 결과는
+    `per_stage.plastic.evaluations` = 두 회차 합, 그 밖은 2회차 값(실패·벌점·폴백 수는 합), history 두 회차 모두
+    `stage = plastic`(`stage_phase` null). 기록 `es.friction_update`(result.md §4.14)."""
+    from .context import cfg_get, direct_recombine
+
+    cfg = services.config
+    es = prep.elastic
+    theta0 = dict(theta)
+    s1 = run_stage("plastic", sub, opt_spec, theta0, cap, ev, services, spec, t_start, wall, first_stage, used, n_budget)
+    ident = [t for t in es.tests.values() if t.kind == "compressive" and t.mu_class == "identified"]
+    if s1.best is None or not s1.best.valid:
+        return s1
+
+    def mus(rec: Any) -> dict[str, float]:
+        out = {}
+        for t in ident:
+            v = rec.theta.get(t.mu_param) if t.mu_param else None
+            if v is None:
+                v = prep.fixed_test_params.get(t.mu_param or "", t.mu0)
+            out[t.test_key] = float(v) if v is not None else float("nan")
+        return out
+
+    mu0 = {t.test_key: float(t.mu0) for t in ident if t.mu0 is not None}
+    mu_hat = mus(s1.best)
+    E0 = float(es.E_by_kind["compressive"])
+    c_hat, convs = direct_recombine(es, "compressive", mu_hat)
+    E1 = float(c_hat.value)  # type: ignore[arg-type]
+    delta = E1 / E0 - 1.0
+    tol = float(cfg_get(cfg, "engine.elastic_direct.friction_update_tol", 0.003))
+
+    def _pass(i: int, sr: StageResult, E: float) -> dict[str, Any]:
+        return {"index": i, "E": E, "evaluations": sr.evaluations,
+                "best_eval_index": (sr.best.eval_index if sr.best is not None else None), "reason": sr.reason,
+                "mu": (mus(sr.best) if sr.best is not None else {})}
+
+    passes = [_pass(1, s1, E0)]
+    s2: StageResult | None = None
+    if not getattr(es.kinematics, "end_friction", False):
+        status = "no_friction_correction"
+    elif abs(delta) <= tol:
+        status = "within_tol"
+    else:
+        avail = n_budget - (used + s1.evaluations) - int(joint_reserve)
+        if avail < s1.evaluations:
+            status = "skipped_budget"
+        else:
+            status = "rerun"
+            es.E_by_kind["compressive"] = E1
+            es.combined["compressive"] = c_hat
+            for t in ident:  # 카드 E를 만든 β·K·μ (§8.9.9 「기록」)
+                for r, conv in zip(t.runs, convs.get(t.test_key, [])):
+                    if conv is not None:
+                        r.conv = conv
+                        r.est = r.est.with_factor(float(conv.factor))
+                t.mu_used, t.mu_source = mu_hat[t.test_key], "identified_plastic"
+            ev_log = getattr(ev, "log_tag", "")
+            log.info("%sstage plastic K1 rerun: E(mu0)=%.6g E(mu_hat)=%.6g rel_change=%.4g cap=%d", ev_log, E0, E1, delta,
+                     avail)
+            s2 = run_stage("plastic", sub, opt_spec, theta0, avail, ev, services, spec, t_start, wall, False,
+                           used + s1.evaluations, n_budget)
+            passes.append(_pass(2, s2, E1))
+    es.friction_update = {"rule": "identified_mu", "status": status, "tol": tol, "mu_initial": mu0, "mu_identified": mu_hat,
+                          "E_initial": E0, "E_identified": E1, "rel_change": delta, "passes": passes}
+    if s2 is None:
+        return s1
+    parts = [s1, s2]
+    return StageResult(stage="plastic", names=s2.names, space=s2.space, best=s2.best,
+                       evaluations=s1.evaluations + s2.evaluations, failed=s1.failed + s2.failed, reason=s2.reason,
+                       best_J_history=[v for x in parts for v in x.best_J_history], optimizer=s2.optimizer,
+                       reason_detail=s2.reason_detail, optimizer_stats=dict(s2.optimizer_stats),
+                       penalized=s1.penalized + s2.penalized, fallback=s1.fallback + s2.fallback,
+                       opt_stopped=s2.opt_stopped)
 
 
 # --------------------------------------------------------------------------------------
@@ -751,6 +939,11 @@ def budget_plan(prep: Prepared, cfg: Any, n_budget: int, stages: list[str] | Non
     d_p = len(_subset(prep.space, "plastic").params)
     n_E = sum(1 for p in prep.space.params if p.stage == "elastic" and not p.name.startswith("_test.")
               and p.name.endswith(".E"))
+    es = getattr(prep, "elastic", None)
+    if es is not None and es.direct:  # (1.8) testspec.md §8.9.2·§8.9.11: joint는 종류마다, 예약은 joint가 돌 수 있을 때만
+        jk = direct_joint_kinds(es, cfg) if joint_on else {}
+        joint_on = bool(jk)
+        n_E = len(jk)
     d_j = (n_E + d_p) if joint_on else 0
     exp_raw = cfg_get(cfg, "engine.stages.joint.max_evaluations")
     explicit = int(exp_raw) if exp_raw else None
@@ -826,10 +1019,16 @@ def preflight(spec_draft: CalibrationSpec, services: Any) -> list[Issue]:
     """잡 생성 검증(api.md §4.7 ⑤⑥⑩)용: 시험측 곡선 정렬 1–5단계 + TestSpec.validate + 식별성 사전 점검. 메시·해석 없음."""
     cfg = services.config
     try:
-        prep = preprocess(spec_draft, services, with_meshes=False)
+        prep = preprocess(spec_draft, services, with_meshes=False, strict_elastic=False)
     except EngineFailure as e:
         return [Issue(code=E.SCHEMA_INVALID, message=str(e), severity="error")]
     issues = list(prep.issues)
+    es = prep.elastic
+    if es is not None and es.unsupported_explicit is not None:  # (1.8) api.md §4.7 ⑨ — 명시 direct + 적용 밖(§8.9.1 (a)–(d))
+        na = dict(es.unsupported_explicit)
+        issues.append(Issue(code=E.ELASTIC_METHOD_UNSUPPORTED, severity="error", field="elastic.method",
+                            message=f"elastic.method = direct 를 쓸 수 없는 잡입니다(적용 조건 밖: {na['reason']})",
+                            context={"reason": na["reason"], "test_key": na.get("test_key")}))
     for w in prep.warnings:
         ctx = {k: w[k] for k in ("test_key", "run_id", "slot") if k in w}
         ctx.update(dict(w.get("context") or {}))  # (1.7) 1.7 경고 코드의 context(라우팅 키는 위)

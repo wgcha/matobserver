@@ -5,6 +5,7 @@ SimulationCase 구성(§4.4). 플러그인 구현은 import하지 않고 `servic
 from __future__ import annotations
 
 import math
+import sys
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -16,6 +17,7 @@ from matobserver.core.errors import EngineFailure
 from matobserver.core.types import (
     CalibrationSpec,
     ElasticBlock,
+    ElasticInput,
     GeometrySpec,
     Issue,
     JigResult,
@@ -36,6 +38,7 @@ from matobserver.core.types import (
 )
 
 from . import alignment as AL
+from . import elastic_direct as ED
 from .identifiability import config_signature
 
 MATERIAL_CONFIG_OPTIONS = {  # 설정 → 재료 모델 옵션 (요청·레지스트리 옵션이 없을 때만)
@@ -98,9 +101,9 @@ ROUTING_KEYS = ("test_key", "run_id", "slot", "param")
 
 
 def warning_context(code: str, ctx: Mapping[str, Any] | None) -> dict[str, Any] | None:
-    """(1.7, result.md §4.10) 결과 `Warning.context`: 1.7 경고 코드만 싣는다(1.6 이하 코드는 context 없음). 라우팅 키
+    """(1.7, result.md §4.10) 결과 `Warning.context`: 1.7·(1.8) 1.8 경고 코드만 싣는다(1.6 이하 코드는 context 없음). 라우팅 키
     (test_key·run_id·slot·param)는 최상위 필드라 뺀다. 부가 정보가 없으면 None(키 없음)."""
-    if code not in E.WARNING_CODES_1_7:
+    if code not in E.WARNING_CODES_1_7 and code not in E.WARNING_CODES_1_8:
         return None
     out = {k: v for k, v in dict(ctx or {}).items() if k not in ROUTING_KEYS}
     return out or None
@@ -250,6 +253,8 @@ class TestCtx:
     geo_keys: tuple[str, ...] = ()
     compliance_identify: bool = False
     barrel_disabled: list[dict[str, Any]] = field(default_factory=list)
+    modulus_kind: str | None = None  # (1.8) TestSpec `modulus_kind`(plugins.md §4.5.1) — 없으면 None(직접 산정 미지원)
+    friction_family: str | None = None  # (1.8) μ 권장값을 MatNexus 재료군으로 유도했을 때 그 라벨(result.md §4.1 `family`)
 
     @property
     def is_compression(self) -> bool:
@@ -276,6 +281,7 @@ class Prepared:
     friction_check_evals: int = 0
     fixed_test_params: dict[str, float] = field(default_factory=dict)  # (1.4) 체크로 고정된 비재료 변수 θ 값
     budget_recommended: int | None = None  # (1.7) 권장 최소 예산 N_rec (testspec.md §8.2, result.md §4.8)
+    elastic: "ElasticState | None" = None  # (1.8) 탄성 방법·직접 산정·종류별 E (testspec.md §8.9)
 
 
 def _plugin_options(services: Any, plugin_type: str, name: str, inject: Mapping[str, Any]) -> dict[str, Any]:
@@ -396,7 +402,8 @@ def prepare_tests(spec: CalibrationSpec, services: Any, has_plastic: bool, warni
                   issues: list[Issue]) -> list[TestCtx]:
     reg, cfg = services.registry, services.config
     tests: list[TestCtx] = []
-    job_tests = {t.test_key: {"test_type": t.test_type, "friction": resolved_friction(spec, t)} for t in spec.tests}
+    frs = {t.test_key: engine_friction(spec, t, services) for t in spec.tests}  # (1.8) testspec.md §13.5 엔진 직접 호출
+    job_tests = {t.test_key: {"test_type": t.test_type, "friction": frs[t.test_key]} for t in spec.tests}
     e_fixed = all_identify_E_fixed(spec)
     for t in spec.tests:
         sname = reg.resolve_name("test_spec", t.test_type)
@@ -409,7 +416,7 @@ def prepare_tests(spec: CalibrationSpec, services: Any, has_plastic: bool, warni
         C = float(C) if C is not None else None
         runs: list[RunCtx] = []
         datas: list[TestData] = []
-        fr = resolved_friction(spec, t)
+        fr = frs[t.test_key]
         geometry = dict(t.geometry or {})
         kind_req = getattr(t, "kind_requested", None) or geometry.get("kind_requested") or geometry.get("kind")
         test_input = {"test_key": t.test_key, "test_type": t.test_type, "recipe": t.recipe.recipe_ref,
@@ -501,7 +508,12 @@ def prepare_tests(spec: CalibrationSpec, services: Any, has_plastic: bool, warni
                      weight=float(t.weight or 1.0), compliance_info=cinfo, geometry_raw=geometry,
                      test_input=test_input, kind=kind, kind_requested=kind_req, friction=fr,
                      share_from=(str(fr["share_with"]) if fr and fr.get("share_with") is not None else None),
-                     geo_keys=tuple(runs[0].geo_dims) if runs and runs[0].geo_dims else (), compliance_identify=cident)
+                     geo_keys=tuple(runs[0].geo_dims) if runs and runs[0].geo_dims else (), compliance_identify=cident,
+                     modulus_kind=getattr(ts, "modulus_kind", None))
+        if fr and fr.get("class_source") == "matnexus_family":  # (1.8) result.md §4.1 friction.family
+            tc.friction_family = next((str(lbl) for r in t.runs
+                                       if (lbl := (getattr(r, "specimen_meta", None) or {}).get("material_family_label"))),
+                                      None)
         rw_req = getattr(t, "region_weights", None)
         if rw_req:
             tc.rw_override = {k: float(v) for k, v in dict(rw_req).items()}
@@ -524,6 +536,47 @@ def resolved_friction(spec: CalibrationSpec, t: ResolvedTest) -> dict[str, Any] 
     if spec.friction:
         return dict(spec.friction)
     return None
+
+
+def _test_slot_classes(spec: CalibrationSpec, t: ResolvedTest) -> list[str | None]:
+    """시험이 쓰는 슬롯(레시피 매니페스트 슬롯 중 요청에 있는 것)의 `material_class`(api.md §4.3, 값 없는 슬롯 None), 요청 순."""
+    man = {str(m.get("slot")) for m in (dict(t.recipe.manifest or {}).get("material_slots") or [])}
+    return [dict(sl).get("material_class") for sl in spec.materials.slots if str(dict(sl).get("slot")) in man]
+
+
+def engine_friction(spec: CalibrationSpec, t: ResolvedTest, services: Any) -> dict[str, Any] | None:
+    """(1.8) 엔진 직접 호출 경로의 압축 μ 해석(testspec.md §13.5 「해석은 Backend 검증 …. 엔진을 직접 부르는 경로는 같은 해석
+    함수를 슬롯 `material_class`만으로 적용」, module-boundaries.md O-58 (e)).
+
+    μ를 쓰는 TestSpec(그 모듈의 순수 함수 `resolve_compression_friction` — 레지스트리 클래스의 모듈에서 찾는다, 플러그인 구현을
+    직접 import하지 않음)만. Backend 검증을 거친 해석값(`source` 키가 있는 `fixed`)은 그대로 쓴다. 해석 결과:
+    `passthrough`(식별·공유·1.7 재현 설정의 생략·값 없는 fixed) → 1.7 규칙 그대로(`resolved_friction`), `resolved` → 해석된
+    `{mode: fixed, value, source, material_class, class_source}`, `needs_family`·`error`(MatNexus 조회 없음) →
+    `EngineFailure(INTERNAL_ERROR)`(검증을 거친 잡에서는 일어나지 않는다). 슬롯 값만 쓴다(`run_families=None`)."""
+    fr = resolved_friction(spec, t)
+    reg, cfg = services.registry, services.config
+    try:
+        sname = reg.resolve_name("test_spec", t.test_type)
+        cls = reg.plugin_class("test_spec", sname)
+    except Exception:  # noqa: BLE001 - 이름 오류는 prepare_tests 가 그대로 보고한다
+        return fr
+    fn = getattr(sys.modules.get(getattr(cls, "__module__", ""), None), "resolve_compression_friction", None)
+    if not callable(fn):
+        return fr
+    if fr and fr.get("share_with") is None and fr.get("source") is not None:  # Backend 검증이 해석한 값(api.md §4.6)
+        return fr
+    opts = testspec_options(cfg, sname)
+    fd = str(opts.get("friction_default") or "fixed")
+    res = fn(dict(t.friction) if getattr(t, "friction", None) else None, dict(spec.friction) if spec.friction else None,
+             friction_default=fd, mu_recommended=opts.get("mu_recommended"), slot_classes=_test_slot_classes(spec, t),
+             run_families=None, test_key=t.test_key)
+    if res.status == "passthrough":
+        return fr
+    if res.status == "resolved":
+        return dict(res.friction)
+    why = ("슬롯 material_class 가 없어 MatNexus 재료군이 필요함" if res.status == "needs_family"
+           else f"{E.FRICTION_VALUE_REQUIRED}({res.reason})")
+    raise EngineFailure(E.INTERNAL_ERROR, f"압축 시험 {t.test_key}의 μ를 정할 수 없음 — {why} (testspec.md §13.5 엔진 직접 호출)")
 
 
 def all_identify_E_fixed(spec: CalibrationSpec) -> bool:
@@ -571,8 +624,13 @@ def scalar_active(tc: TestCtx, resp: ResponseDef) -> list[RunCtx]:
             and resp.response_key in (rc.data.scalars or {})]
 
 
-def apply_multi_test_rules(tests: Sequence[TestCtx], cfg: Any, warnings: list[dict[str, Any]]) -> None:
-    """(1.4) testspec.md §8.5 미교정 압축의 탄성 가중 자동 0 / 압축 단독 `COMPRESSION_E_UNRELIABLE`."""
+def apply_multi_test_rules(tests: Sequence[TestCtx], cfg: Any, warnings: list[dict[str, Any]], *,
+                           direct: bool = False) -> None:
+    """(1.4) testspec.md §8.5 미교정 압축의 탄성 가중 자동 0 / 압축 단독 `COMPRESSION_E_UNRELIABLE`.
+    (1.8) `direct`(탄성 직접 산정 모드)면 적용하지 않는다(testspec.md §8.9.2 — 압축 E는 압축 시험에서만 정하고 Ω1이 그 근거,
+    미교정 압축 경고는 `direct_multi_test_warnings`)."""
+    if direct:
+        return
     on = bool(cfg_get(cfg, "engine.multi_test.zero_uncalibrated_compression_elastic", True))
 
     def elastic_w(tc: TestCtx) -> float:
@@ -943,14 +1001,426 @@ def hint_data(tc: TestCtx) -> list[TestData]:
     return out
 
 
-def preprocess(spec: CalibrationSpec, services: Any, *, with_meshes: bool = True) -> Prepared:
+# ======================================================================================
+# (1.8) 탄성 직접 산정 상 — testspec.md §8.9 (방법 해석·적용 조건·직접 산정·종류별 결합·종류별 E)
+# ======================================================================================
+NOT_APPLICABLE_REASONS = ("mode_b", "geometry", "channel", "test_type", "dynamic", "kinematics_undeclared")
+
+
+@dataclass
+class DirectRun:
+    """run 하나의 직접 산정(§8.9.3 ①–④). `inp`는 μ̂·μ 경계 재보정용 변환 입력(변환 전 실패 run은 None)."""
+
+    run_id: str
+    est: ED.RunEstimate
+    inp: ElasticInput | None = None
+    conv: Any = None  # ElasticConversion
+    nu: float | None = None
+    nu_source: str | None = None  # card | matnexus_declared
+    nu_declared: float | None = None
+    points: Any = None  # ED.RunPoints (변환 불가 점을 뺀 것)
+
+
+@dataclass
+class DirectTest:
+    """시험 하나의 직접 산정·결합 입력(§8.9.9). μ는 압축만: `mu_class`(elastic_direct.MU_CLASSES), β에 쓴 μ·출처(카드 E를
+    만든 값 — K1 2회차면 μ̂·`identified_plastic`), `mu_param` = 식별 μ 변수(공유 시험은 리더의 것), `mu0` = μ₀."""
+
+    test_key: str
+    kind: str
+    runs: list[DirectRun]
+    window_rule: str
+    uncalibrated: bool = False
+    mu_class: str | None = None
+    mu_param: str | None = None
+    mu0: float | None = None
+    mu_source0: str | None = None
+    mu_used: float | None = None
+    mu_source: str | None = None
+    aspect_ratio: float | None = None
+    spec: Any = None  # TestSpec 인스턴스(μ̂·μ 경계 재보정의 elastic_conversion)
+
+    def test_input(self) -> ED.TestInput:
+        return ED.TestInput(self.test_key, self.kind, [r.est for r in self.runs], self.uncalibrated, self.mu_class)
+
+    @property
+    def first_ok(self) -> DirectRun | None:
+        return next((r for r in self.runs if r.conv is not None), None)
+
+
+@dataclass
+class ElasticState:
+    """잡의 탄성 방법과 종류별 E(testspec.md §8.9, result.md §4.14 `metadata.elastic`).
+
+    `method` = 실제로 쓴 방법(`direct`|`femu`), `external` = `user`(identify 슬롯 `params.E.fixed_value`) | `matnexus_adopted` |
+    None. `active` = 엔진이 평가마다 identify 슬롯 `NeutralMaterial.elastic.youngs_modulus`를 시험 종류의 E로 바꿈(direct의 직접
+    산정 E 또는 MatNexus 채택 E — plugins.md §3 R13). `E_by_kind` = plastic 단계 FE가 쓰는 종류별 E(단계 확정값), joint가
+    종류 E를 풀면 θ `theta_names[k]`가 우선. `rank` = μ 식별 압축의 압축 E 순위(§8.9.9, None = 기본 경로)."""
+
+    method: str = "femu"
+    method_requested: str | None = None
+    not_applicable: dict[str, Any] | None = None
+    unsupported_explicit: dict[str, Any] | None = None  # 명시 direct + 적용 밖 → preflight 400 ELASTIC_METHOD_UNSUPPORTED
+    fallback: dict[str, Any] | None = None
+    slot: str | None = None
+    kinds: list[str] = field(default_factory=list)
+    test_kind: dict[str, str] = field(default_factory=dict)
+    primary_kind: str | None = None
+    kinematics: Any = None
+    window: str | None = None
+    user_window: Mapping[str, Any] | None = None
+    source: str = "computed"
+    adopted: Mapping[str, Any] | None = None
+    computed: bool = False
+    tests: dict[str, DirectTest] = field(default_factory=dict)
+    combined: dict[str, ED.KindCombined] = field(default_factory=dict)
+    exclude_recommended: bool = False
+    external: str | None = None
+    active: bool = False
+    E_by_kind: dict[str, float] = field(default_factory=dict)
+    E_param: ParamSpec | None = None
+    theta_names: dict[str, str] = field(default_factory=dict)
+    rank: int | None = None
+    friction_update: dict[str, Any] | None = None
+    joint_kinds: dict[str, str] = field(default_factory=dict)  # 종류 → joint 사유(joint가 그 종류 E를 푸는 종류만)
+    joint_bounds: dict[str, tuple[float, float]] = field(default_factory=dict)
+    record_eval_index: int | None = None
+
+    @property
+    def direct(self) -> bool:
+        """direct 모드이고 E를 직접 산정으로 정한다(외부 E 아님)."""
+        return self.method == "direct" and self.external is None
+
+    def E_for(self, kind: str | None, theta: Mapping[str, float]) -> float:
+        k = kind if kind in self.E_by_kind else self.primary_kind
+        n = self.theta_names.get(k)  # type: ignore[arg-type]
+        if n is not None and n in theta:
+            return float(theta[n])
+        return float(self.E_by_kind[k])  # type: ignore[index]
+
+
+def _slot_card_nu(spec: CalibrationSpec, slot: str | None) -> float | None:
+    """슬롯 기준 카드 `reference.elastic.poisson_ratio`(입력값 그대로 — 기본값 0.3을 채우기 전, testspec.md §8.9.4 ν 출처 1)."""
+    for s in spec.materials.slots:
+        d = dict(s)
+        if str(d.get("slot")) != slot:
+            continue
+        ref = d.get("reference")
+        if isinstance(ref, NeutralMaterial):
+            return float(ref.elastic.poisson_ratio)
+        v = (dict((ref or {}).get("elastic") or {})).get("poisson_ratio") if isinstance(ref, Mapping) else None
+        return float(v) if isinstance(v, (int, float)) and math.isfinite(float(v)) else None
+    return None
+
+
+def _declared_nu(rc: RunCtx) -> float | None:
+    me = (getattr(rc.run, "specimen_meta", None) or {}).get("matnexus_elastic") or {}
+    v = me.get("declared_poisson_ratio") if isinstance(me, Mapping) else None
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)) else None
+
+
+def _not_applicable(spec: CalibrationSpec, tests: Sequence[TestCtx], caps: Any) -> dict[str, Any] | None:
+    """testspec.md §8.9.1 적용 조건 (a)–(d) — 첫 위반 `{reason, test_key}`(없으면 None). 순서는 Backend ⑧ 판정과 같다:
+    (a) 모드 → (b) 시험마다 TestSpec `elastic_support`(run 변위 원천마다) → (c) 솔버 운동학 선언 → (d) 준정적."""
+    if str(spec.materials.mode).upper() != "A":
+        return {"reason": "mode_b", "test_key": None}
+    for tc in tests:
+        fn = getattr(tc.spec, "elastic_support", None)
+        if not callable(fn) or tc.modulus_kind is None or not callable(getattr(tc.spec, "elastic_conversion", None)):
+            return {"reason": "test_type", "test_key": tc.key}
+        srcs = [rc.data.displacement_source for rc in tc.runs] or ["crosshead"]
+        for src in dict.fromkeys(srcs):
+            r = fn(tc.test_input, tc.kind, src)
+            if r is not None:
+                return {"reason": str(r), "test_key": tc.key}
+    if getattr(caps, "elastic_kinematics", None) is None:
+        return {"reason": "kinematics_undeclared", "test_key": None}
+    for tc in tests:
+        if not tc.quasi_static:
+            return {"reason": "dynamic", "test_key": tc.key}
+    return None
+
+
+def _mu_for(tc: TestCtx, by_key: Mapping[str, TestCtx], rc: RunCtx | None) -> tuple[str | None, str | None, float | None, str | None]:
+    """압축 μ 분류·β에 쓰는 μ (testspec.md §8.9.4 μ 출처, §8.9.9 정의) → (mu_class, mu_param, μ, mu_source).
+    식별(자기 μ 변수) → 초기값·`initial`, 공유 → 리더 μ 변수 초기값·`shared`, 고정 + 값 → 그 값(`fixed_request` |
+    `recommended` — 해석 출처 `recommended_<c>`), 값 없는 고정(1.7 재현 설정) → 레시피 `fric`·`fixed_request`."""
+    if not tc.is_compression:
+        return None, None, None, None
+    if tc.share_from is not None:
+        lead = by_key.get(tc.share_from)
+        pn = lead.own_param("mu") if lead is not None else None
+        p = next((q for q in lead.space.params if q.name == pn), None) if (lead is not None and pn) else None
+        return "identified", pn, (float(p.initial) if p is not None and p.initial is not None else None), "shared"
+    pn = tc.own_param("mu")
+    if pn is not None:
+        p = next(q for q in tc.space.params if q.name == pn)
+        return "identified", pn, (float(p.initial) if p.initial is not None else None), "initial"
+    fr = dict(tc.friction or {})
+    v = fr.get("value")
+    if v is not None:
+        rec = str(fr.get("source") or "").startswith("recommended_")
+        return ("recommended" if rec else "input"), None, float(v), ("recommended" if rec else "fixed_request")
+    fv = (rc.params_si.get("fric") if rc is not None else None)
+    return "recipe", None, (float(fv) if fv is not None else None), "fixed_request"
+
+
+def _aspect_hd(dims: Mapping[str, float]) -> float | None:
+    """압축 h₀/D₀(마찰 보정 경고 context — cylinder D₀ = diameter, box 등가 지름 √(4WT/π), testspec.md §8.9.4)."""
+    h = dims.get("height")
+    if not h:
+        return None
+    if dims.get("diameter"):
+        return float(h) / float(dims["diameter"])
+    if dims.get("width") and dims.get("thickness"):
+        return float(h) / math.sqrt(4.0 * float(dims["width"]) * float(dims["thickness"]) / math.pi)
+    return None
+
+
+def _direct_run(tc: TestCtx, rc: RunCtx, es: ElasticState, cfg: Any, nu_card: float | None, mu: float | None,
+                rule_req: str | None) -> tuple[DirectRun, str]:
+    """run 하나: 정렬 결과(§8.9.3 ①) → `ElasticInput` → TestSpec 변환(②) → 창·회귀(③) → E_r = K·E_app(④)."""
+    at = next((rc.aligned[r.response_key] for r in tc.responses
+               if r.kind == "curve" and r.response_key in rc.aligned and rc.aligned[r.response_key].ok), None)
+    rule0 = rule_req or "max_slope_band"
+    nu_decl = _declared_nu(rc)
+    if at is None:
+        return DirectRun(rc.run.run_id, ED.RunEstimate.failure("empty_window", rule0), nu_declared=nu_decl), rule0
+    pts = ED.RunPoints.from_aligned(at, fit_mask=AL.toe_fit_mask(at, cfg))
+    nu, nu_src = (nu_card, "card") if nu_card is not None else ((nu_decl, "matnexus_declared") if nu_decl is not None
+                                                                 else (None, None))
+    if nu is None:
+        return DirectRun(rc.run.run_id, ED.RunEstimate.failure("no_poisson_ratio", rule0), nu_declared=nu_decl,
+                         points=pts), rule0
+    inp = ElasticInput(x=pts.x, y=pts.F, dims=dict(rc.dims), x_quantity=rc.data.x_quantity,
+                       displacement_source=rc.data.displacement_source, nu=float(nu), mu=mu, kinematics=es.kinematics,
+                       friction_beta_coeff=float(cfg_get(cfg, "engine.elastic_direct.friction_beta_coeff", 0.7)))
+    try:
+        conv = tc.spec.elastic_conversion(inp)
+    except (ValueError, KeyError, ZeroDivisionError):
+        return DirectRun(rc.run.run_id, ED.RunEstimate.failure("conversion_failed", rule0), inp=inp, nu=nu,
+                         nu_source=nu_src, nu_declared=nu_decl, points=pts), rule0
+    rule = rule_req or str(conv.default_window)
+    eps, sig = np.asarray(conv.strain, dtype=float), np.asarray(conv.stress, dtype=float)
+    ok = np.isfinite(eps) & np.isfinite(sig)
+    if not np.all(ok):  # 변환 불가 점(NaN)은 엔진이 뺀다(plugins.md §4.5.1)
+        fm = pts.fit_mask[ok] if pts.fit_mask is not None else None
+        pts = replace(pts, x=pts.x[ok], F=pts.F[ok], fit_mask=fm)
+        eps, sig = eps[ok], sig[ok]
+    if len(eps) == 0:
+        return DirectRun(rc.run.run_id, ED.RunEstimate.failure("conversion_failed", rule), inp=inp, conv=None, nu=nu,
+                         nu_source=nu_src, nu_declared=nu_decl, points=pts), rule
+    est = ED.estimate_run(rule, eps, sig, pts, cfg, factor=float(conv.factor), user=es.user_window)
+    return DirectRun(rc.run.run_id, est, inp=inp, conv=conv, nu=nu, nu_source=nu_src, nu_declared=nu_decl,
+                     points=pts), rule
+
+
+def compute_direct(es: ElasticState, spec: CalibrationSpec, tests: Sequence[TestCtx], cfg: Any) -> None:
+    """§8.9.3 시험측 직접 산정(잡 시작 시 1회, FE 0회)과 §8.9.9 종류별 결합. `es.tests`·`es.combined`를 채운다."""
+    nu_card = _slot_card_nu(spec, es.slot)
+    by_key = {tc.key: tc for tc in tests}
+    out: dict[str, DirectTest] = {}
+    for tc in tests:
+        kind = str(tc.modulus_kind)
+        runs: list[DirectRun] = []
+        rule = es.window or ""
+        mc = mp = ms = None
+        mu0 = None
+        for rc in tc.runs:
+            mc, mp, mu0, ms = _mu_for(tc, by_key, rc)
+            dr, rule = _direct_run(tc, rc, es, cfg, nu_card, mu0, es.window)
+            runs.append(dr)
+        uncal = bool(tc.is_compression and not tc.compliance_info.get("applied")
+                     and tc.compliance_info.get("reason") == "missing")
+        dims0 = tc.runs[0].dims if tc.runs else {}
+        out[tc.key] = DirectTest(tc.key, kind, runs, rule or (es.window or "max_slope_band"), uncal, mc, mp, mu0, ms, mu0,
+                                 ms, (_aspect_hd(dims0) if tc.is_compression else None), tc.spec)
+    es.tests = out
+    es.combined = ED.combine([t.test_input() for t in out.values()], exclude_recommended=es.exclude_recommended)
+    es.computed = True
+
+
+def direct_recombine(es: ElasticState, kind: str,
+                     mu_by_test: Mapping[str, float]) -> tuple[ED.KindCombined, dict[str, list[Any]]]:
+    """§8.9.9 순위 2 (c)·§8.9.11 (i): 시험별 μ만 바꿔(창·E_app·SE_app·ν 그대로) TestSpec `elastic_conversion`으로 K를 다시 구하고
+    같은 run 평균·결합 → (결합, 시험별 run마다 새 변환(변환 전 실패 run은 None)). μ를 주지 않은 시험은 그대로(권장값·레시피
+    압축은 자기 μ로 고정한 E_t)."""
+    inputs: list[ED.TestInput] = []
+    convs: dict[str, list[Any]] = {}
+    for t in es.tests.values():
+        if t.kind != kind:
+            continue
+        if t.test_key not in mu_by_test:
+            inputs.append(t.test_input())
+            continue
+        mu = float(mu_by_test[t.test_key])
+        ests: list[ED.RunEstimate] = []
+        cs: list[Any] = []
+        for r in t.runs:
+            if r.inp is None or r.conv is None or not r.est.ok:
+                ests.append(r.est)
+                cs.append(None)
+                continue
+            conv = t.spec.elastic_conversion(replace(r.inp, mu=mu))
+            ests.append(r.est.with_factor(float(conv.factor)))
+            cs.append(conv)
+        convs[t.test_key] = cs
+        inputs.append(ED.TestInput(t.test_key, t.kind, ests, t.uncalibrated, t.mu_class))
+    return ED.combine(inputs, exclude_recommended=es.exclude_recommended)[kind], convs
+
+
+def _elastic_warnings(es: ElasticState, warnings: list[dict[str, Any]]) -> None:
+    """direct 모드(직접 산정 E)의 run·시험 경고(testspec.md §8.9.8, result.md §4.10 (1.8) 표)."""
+    for t in es.tests.values():
+        for r in t.runs:
+            e = r.est
+            if not e.ok:
+                warnings.append(warn(E.ELASTIC_DIRECT_FALLBACK, f"탄성 직접 산정 run 제외({e.fail_reason})", test_key=t.test_key,
+                                     run_id=r.run_id, context={"scope": "run", "reason": e.fail_reason}))
+                continue
+            if e.imprecise:
+                warnings.append(warn(E.ELASTIC_DIRECT_IMPRECISE, f"직접 산정 기울기 상대 표준오차 {e.se_rel:.3g} > "
+                                     "engine.elastic_direct.se_rel_warn", test_key=t.test_key, run_id=r.run_id,
+                                     context={"se_rel": e.se_rel, "points": e.points, "window_rule": e.window_rule}))
+            if e.nonlinear:
+                warnings.append(warn(E.ELASTIC_WINDOW_NONLINEAR, f"창 반쪽 기울기 비 {e.halves_ratio:.3g} — 창에 꺾임·토우가 섞였을 "
+                                     "수 있음(창은 줄이지 않음)", test_key=t.test_key, run_id=r.run_id,
+                                     context={"halves_ratio": e.halves_ratio, "se_rel": e.se_rel,
+                                              "window_rule": e.window_rule}))
+        if t.runs and not any(r.est.ok for r in t.runs):
+            warnings.append(warn(E.ELASTIC_DIRECT_FALLBACK, "탄성 직접 산정: 모든 run 제외 — 시험을 결합에서 뺌", test_key=t.test_key,
+                                 context={"scope": "test", "reason": "all_runs_failed"}))
+
+
+def _job_failure(es: ElasticState, slots: Sequence[SlotCtx]) -> dict[str, Any] | None:
+    """§8.9.8 잡 실패: 어느 종류 k의 결합 대상이 비거나(`no_test`) 요청 `params.E`의 lower·upper 밖(`out_of_bounds`)."""
+    for k in es.kinds:
+        c = es.combined.get(k)
+        if c is None or c.failure is not None or c.value is None:
+            return {"reason": "no_test", "kind": k}
+    sc = next((s for s in slots if s.name == es.slot), None)
+    o = dict((sc.overrides.get("E") if sc is not None else None) or {})
+    lo, hi = o.get("lower"), o.get("upper")
+    for k in es.kinds:
+        v = float(es.combined[k].value)  # type: ignore[arg-type]
+        if (lo is not None and v < float(lo)) or (hi is not None and v > float(hi)):
+            return {"reason": "out_of_bounds", "kind": k, "value": v,
+                    "bounds": [float(lo) if lo is not None else None, float(hi) if hi is not None else None]}
+    return None
+
+
+def elastic_setup(spec: CalibrationSpec, services: Any, slots: Sequence[SlotCtx], tests: Sequence[TestCtx],
+                  warnings: list[dict[str, Any]], *, compute: bool = True, strict: bool = True) -> ElasticState:
+    """testspec.md §8.9.1 방법 해석·적용 조건, §8.9.3·§8.9.9 직접 산정(적용 조건을 맞추면 `femu`여도 기록용), §8.9.8 잡 실패 처리,
+    §8.9.10 E 출처(외부 E), §8.9.9 순위. FE 평가 없음. `strict=False`(preflight)면 잡 실패 `error`도 예외를 내지 않는다."""
+    cfg, reg = services.config, services.registry
+    el = dict(spec.elastic or {})
+    method = str(el.get("method") or cfg_get(cfg, "engine.elastic_method", "direct") or "direct")
+    requested = el["method_requested"] if "method_requested" in el else el.get("method")
+    es = ElasticState(method=method, method_requested=(str(requested) if requested is not None else None))
+    es.window = el.get("window") or None
+    es.user_window = el.get("user_window") or None
+    es.source = str(el.get("source") or "computed")
+    es.adopted = el.get("adopted")
+    ident = [sc for sc in slots if sc.identify]
+    es.slot = ident[0].name if ident else None
+    for tc in tests:
+        k = tc.modulus_kind
+        if k is not None:
+            es.test_kind[tc.key] = str(k)
+            if k not in es.kinds:
+                es.kinds.append(str(k))
+    es.primary_kind = es.test_kind.get(tests[0].key) if tests else None
+    multi = len(es.kinds) > 1
+    es.theta_names = {k: (f"{es.slot}.E.{k}" if multi else f"{es.slot}.E") for k in es.kinds}
+    try:
+        caps = reg.create("solver", reg.resolve_name("solver", spec.solver[0]), dict(spec.solver[1] or {})).capabilities()
+    except Exception:  # noqa: BLE001 - 솔버 오류는 Evaluator 가 보고한다
+        caps = None
+    es.kinematics = getattr(caps, "elastic_kinematics", None)
+    na = _not_applicable(spec, tests, caps) if es.slot is not None else {"reason": "mode_b", "test_key": None}
+    if method == "direct" and na is not None:
+        if es.method_requested == "direct":
+            es.unsupported_explicit = dict(na)
+        es.method = "femu"
+        es.not_applicable = dict(na)
+        if na["reason"] == "kinematics_undeclared" and es.method_requested != "direct":
+            warnings.append(warn(E.ELASTIC_DIRECT_FALLBACK, "선택 솔버가 탄성 운동학을 선언하지 않아 탄성 직접 산정 대신 femu(1.7 단계)로 "
+                                 "돈다", context={"scope": "job", "reason": "kinematics_undeclared"}))
+    sc = ident[0] if ident else None
+    e_fixed = sc is not None and (sc.overrides.get("E") or {}).get("fixed_value") is not None
+    if e_fixed:
+        es.external = "user"
+    elif es.method == "direct" and es.source == "matnexus_adopted":
+        es.external = "matnexus_adopted"
+    fd = str(cfg_get(cfg, "testspec.compression.friction_default", "fixed") or "fixed")
+    es.exclude_recommended = es.method == "direct" and fd == "fixed"  # §8.9.9 ③ — femu·1.7 재현 설정(10번) 제외
+    if na is None and compute and es.slot is not None:
+        compute_direct(es, spec, tests, cfg)
+    if es.method == "direct" and es.external is None and es.computed:
+        _elastic_warnings(es, warnings)
+        fail = _job_failure(es, slots)
+        if fail is not None:
+            on_fail = str(cfg_get(cfg, "engine.elastic_direct.on_failure", "femu") or "femu")
+            if on_fail == "error" and strict:
+                raise EngineFailure(E.ELASTIC_DIRECT_FAILED, f"탄성 직접 산정 잡 실패({fail['reason']}, 종류 {fail['kind']}) — "
+                                                             "engine.elastic_direct.on_failure = error")
+            es.method = "femu"
+            es.fallback = dict(fail)
+            es.exclude_recommended = False
+            warnings.append(warn(E.ELASTIC_DIRECT_FALLBACK, f"탄성 직접 산정 잡 실패({fail['reason']}, 종류 {fail['kind']}) — "
+                                 "1.7 단계(femu)로 전환", context={"scope": "job", **fail}))
+    if es.method == "direct" and es.external is None and es.computed:
+        es.E_by_kind = {k: float(es.combined[k].value) for k in es.kinds}  # type: ignore[arg-type]
+        comp = es.combined.get("compressive")
+        ident_c = any(t.kind == "compressive" and t.mu_class == "identified" for t in es.tests.values())
+        es.rank = ED.compression_rank(identified=ident_c, user_input_remaining=bool(comp and comp.user_input_remaining),
+                                      other_kinds=len(es.kinds) > 1) if comp is not None else None
+        es.active = True
+    elif es.external == "matnexus_adopted":
+        es.E_by_kind = _adopted_by_kind(es, tests)
+        es.active = True
+    return es
+
+
+def _adopted_by_kind(es: ElasticState, tests: Sequence[TestCtx]) -> dict[str, float]:
+    """`elastic.source = matnexus_adopted`: 종류 k 시험 run들의 채택 탄성률 평균(같은 종류 값만 — testspec.md §8.9.10)."""
+    ad = dict(es.adopted or {})
+    out: dict[str, float] = {}
+    for k in es.kinds:
+        vals = [float(dict(ad[rc.run.run_id])["value"]) for tc in tests if es.test_kind.get(tc.key) == k
+                for rc in tc.runs if rc.run.run_id in ad and dict(ad[rc.run.run_id]).get("value") is not None]
+        if not vals:
+            raise EngineFailure(E.INTERNAL_ERROR, f"elastic.source = matnexus_adopted: 종류 {k}의 채택 탄성률이 없음")
+        out[k] = float(np.mean(vals))
+    return out
+
+
+def direct_multi_test_warnings(es: ElasticState, tests: Sequence[TestCtx], warnings: list[dict[str, Any]]) -> None:
+    """(1.8) direct 모드 압축: 결합 U_compressive가 미교정 압축뿐이면 `COMPRESSION_E_UNRELIABLE`(다른 종류 시험 유무와 무관,
+    testspec.md §8.9.9) — 그 압축 시험마다."""
+    comp = es.combined.get("compressive")
+    if comp is None or not comp.uncalibrated_only:
+        return
+    for tk in comp.used:
+        warnings.append(warn(E.COMPRESSION_E_UNRELIABLE,
+                             "크로스헤드·C 없음 압축만으로 압축 E 결합: 장비 변형이 포함된 겉보기 E(C 교정·압축계·C 식별 권고)",
+                             test_key=tk))
+
+
+def preprocess(spec: CalibrationSpec, services: Any, *, with_meshes: bool = True, strict_elastic: bool = True) -> Prepared:
+    """(1.8) `strict_elastic=False`(preflight): 탄성 직접 산정 잡 실패를 `on_failure = error`여도 예외로 올리지 않는다."""
     cfg = services.config
     warnings: list[dict[str, Any]] = []
     issues: list[Issue] = []
     slots = prepare_slots(spec, services, warnings)
     has_plastic = has_plastic_vars(slots)
     tests = prepare_tests(spec, services, has_plastic, warnings, issues)
-    apply_multi_test_rules(tests, cfg, warnings)
+    es = elastic_setup(spec, services, slots, tests, warnings,
+                       compute=not any(i.severity == "error" for i in issues), strict=strict_elastic)
+    apply_multi_test_rules(tests, cfg, warnings, direct=es.method == "direct")
+    if es.direct:
+        direct_multi_test_warnings(es, tests, warnings)
     for tc in tests:
         build_cases(tc, cfg)
         dims0 = tc.cases[0].dims if tc.cases else {}
@@ -961,7 +1431,16 @@ def preprocess(spec: CalibrationSpec, services: Any, *, with_meshes: bool = True
         except Exception:
             tc.hints = {}
     hints = aggregate_hints(tests, cfg)
+    if es.direct and es.primary_kind in es.E_by_kind:  # (1.8) testspec.md §8.9.10 초기값 힌트 E0 = 주 카드 종류 E_d,k
+        hints["E0"] = float(es.E_by_kind[es.primary_kind])  # type: ignore[index]
     finalize_slot_spaces(slots, hints)
+    if es.active:  # (1.8) E는 단계 확정값(종류별) — θ에서 뺀다(joint가 풀 때만 종류별 이름으로 들어감, plugins.md §3 R13)
+        sc = next(s for s in slots if s.name == es.slot)
+        es.E_param = next((p for p in sc.space_local.params if p.name == "E"), None)
+        if es.E_param is not None:
+            kept = tuple(p for p in sc.space_local.params if p.name != "E")
+            kn = {p.name for p in kept}
+            sc.space_local = ParamSpace(kept, tuple(c for c in sc.space_local.constraints if all(n in kn for n in c.params)))
     # 전역 θ 공간 (R2·R9)
     params: list[ParamSpec] = []
     cons = []
@@ -979,7 +1458,7 @@ def preprocess(spec: CalibrationSpec, services: Any, *, with_meshes: bool = True
     space = ParamSpace(tuple(params), tuple(cons))
     initial = {p.name: center_value(p) for p in space.params}
     prep = Prepared(spec=spec, slots=slots, tests=tests, space=space, initial=initial, has_plastic=has_plastic,
-                    warnings=warnings, issues=issues, hints=hints)
+                    warnings=warnings, issues=issues, hints=hints, elastic=es)
     if with_meshes and not [i for i in issues if i.severity == "error"]:
         names = [s.name for s in slots]
         for tc in tests:

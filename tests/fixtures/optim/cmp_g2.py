@@ -203,23 +203,31 @@ def bending_test(key, root, *, noise, seed, slots_layers=None, mats=None, swift_
 
 
 @with_root
-def run_o27(model: str, noise: float, seed: int, *, root=None, budget: int = 200, n: int | None = None) -> dict[str, Any]:
-    """굽힘 box + 압축 원기둥(배럴링, μ identify) 같은 재료 슬롯, 단일 솔버 surrogate_compression."""
+def run_o27(model: str, noise: float, seed: int, *, root=None, budget: int = 200, n: int | None = None, cfg=None,
+            friction: dict | None = None) -> dict[str, Any]:
+    """굽힘 box + 압축 원기둥(배럴링, μ identify) 같은 재료 슬롯, 단일 솔버 surrogate_compression.
+
+    (1.8) `cfg` = 잡 설정 덮어쓰기(`engine.elastic_method: femu` 등), `friction` = 압축 시험 friction(기본 `{"mode": "identify"}`
+    — O-27 선택 기능 경로. O-27f는 `{"mode": "fixed", "value": 0.15}` — module-boundaries.md O-49 기본 경로)."""
     root = Path(root)
     c = F["o27"]["compression"]
     tb = bending_test("t1", root, noise=noise, seed=seed)
     tc_, info = cyl_test("t2", hd=c["h_over_D"], mu_true=c["mu_true"], strain_max=c["strain_max"], noise=noise,
-                         seed=seed, root=root, barrel=True, friction={"mode": "identify"}, n=n)
+                         seed=seed, root=root, barrel=True, friction=(friction or {"mode": "identify"}), n=n)
     spec = D.make_spec([tb, tc_], [slot_input(model)], optimizer=("", {}), elastic_optimizer=("", {}),
                        solver=("surrogate_compression", {}), max_evaluations=budget)
-    svc = _svc(root)
+    svc = _svc(root, cfg)
     res = run_calibration(spec, svc)
     s = res["slots"][0]
     tm = {t["test_key"]: t for t in res["metadata"]["tests"]}
     truth = D.make_spec([tb, tc_], [{"slot": "body", "role": "identify", "material_model": "mat024_coeff",
                                      "reference": _ref()}], solver=("surrogate_compression", {}))
-    th = {**_swift_truth(), "_test.t2.mu": c["mu_true"]}
+    th = {**_swift_truth()}
+    if (friction or {"mode": "identify"}).get("mode") == "identify":
+        th["_test.t2.mu"] = c["mu_true"]
     return {"res": res, "E_err": s["card_blocks"]["elastic"]["youngs_modulus"] / MAT["E"] - 1,
+            "E_err_kind": {c_["kind"]: c_["card_blocks"]["elastic"]["youngs_modulus"] / MAT["E"] - 1 for c_ in s["cards"]
+                           if c_.get("kind")} if "cards" in s else {},
             "tab_err": table_err(s, MAT["swift"]), "mu": tm["t2"]["friction"]["value"],
             "mu_err": abs(tm["t2"]["friction"]["value"] - c["mu_true"]),
             "decision": (tm["t2"]["friction"].get("check") or {}).get("decision"),

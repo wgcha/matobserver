@@ -244,7 +244,7 @@ def split_theta(prep: Prepared, theta: Mapping[str, float]) -> tuple[dict[str, d
         local.update(sc.fixed_values)
         pre = sc.name + "."
         for k, v in theta.items():
-            if k.startswith(pre):
+            if k.startswith(pre) and "." not in k[len(pre):]:  # (1.8) 종류별 E `"{slot}.E.{k}"`는 materials_for 가 넣는다
                 local[k[len(pre):]] = float(v)
         slots[sc.name] = local
     tests: dict[str, dict[str, float]] = {}
@@ -254,12 +254,19 @@ def split_theta(prep: Prepared, theta: Mapping[str, float]) -> tuple[dict[str, d
     return slots, tests
 
 
-def materials_for(prep: Prepared, theta: Mapping[str, float], *, elastic_only: bool) -> dict[str, NeutralMaterial]:
+def materials_for(prep: Prepared, theta: Mapping[str, float], *, elastic_only: bool,
+                  kind: str | None = None) -> dict[str, NeutralMaterial]:
+    """슬롯별 NeutralMaterial. (1.8) 탄성 직접 산정(plugins.md §3 R13): 엔진이 종류별 E를 쓰는 잡(`prep.elastic.active`)이면
+    identify 슬롯의 `elastic.youngs_modulus`를 모듈러스 종류 `kind`(None이면 주 카드 종류)의 E로 바꾼다 — θ에 그 종류 E
+    변수(joint)가 있으면 그 값, 없으면 단계 확정값. 소성 테이블·계수는 그대로(`to_neutral` 한 번)."""
     locals_, _ = split_theta(prep, theta)
+    es = getattr(prep, "elastic", None)
     out: dict[str, NeutralMaterial] = {}
     for sc in prep.slots:
         if sc.identify:
             m = sc.model.to_neutral(locals_[sc.name])
+            if es is not None and es.active and sc.name == es.slot:
+                m = replace(m, elastic=replace(m.elastic, youngs_modulus=es.E_for(kind, theta)))
             if elastic_only:
                 m = replace(m, table=None)  # R8: 탄성 단계는 탄성 전용 카드(MAT_001 등가)
             out[sc.name] = m
@@ -309,6 +316,11 @@ class Evaluator:
         self.counter += 1
         theta = {k: float(v) for k, v in theta.items()}
         mats = materials_for(self.prep, theta, elastic_only=elastic_only)
+        es = getattr(self.prep, "elastic", None)
+        kind_mats: dict[str | None, dict[str, NeutralMaterial]] = {}
+        if es is not None and es.active:  # (1.8) 케이스마다 자기 모듈러스 종류 E (plugins.md §3 R13)
+            kind_mats = {k: materials_for(self.prep, theta, elastic_only=elastic_only, kind=k) for k in es.kinds}
+            mats = kind_mats.get(es.primary_kind, mats)
         _, test_theta = split_theta(self.prep, theta)
         rw_stage = {"plastic": 0.0} if elastic_only else None  # 탄성 단계: w_plastic = 0 (Ω1만)
         cases: dict[str, CaseOutcome] = {}
@@ -341,13 +353,14 @@ class Evaluator:
                     full = f"_test.{tc.share_from}.{pname}"
                     if tgt.startswith("recipe:") and full in theta:
                         overrides[tgt.split(":", 1)[1]] = float(theta[full])
+            mats_t = kind_mats.get(tc.modulus_kind, mats) if kind_mats else mats
             for cc in tc.cases:
                 sc_case = cc.sim_case
                 assert sc_case is not None
                 if overrides:
                     sc_case = replace(sc_case, params_si={**dict(sc_case.params_si), **overrides})
                 wd = Path(self.services.workdir("evals", f"{idx:05d}", cc.case_id))
-                cases[cc.case_id] = self._run_case(sc_case, mats, wd, tc.key)
+                cases[cc.case_id] = self._run_case(sc_case, mats_t, wd, tc.key)
             resp_terms: dict[str, tuple[float, float]] = {}
             tj: dict[str, Any] = {}
             active_scalars = [r for r in tc.responses if r.kind == "scalar" and scalar_active(tc, r)]

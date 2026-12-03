@@ -8,6 +8,7 @@
 * `output_intervals(...)` (7단계), `compliance_correct(...)` (1단계 c, 시험측에서만 1회)
 * (1.7) `output_dx(test, cfg)`·`elastic_min_steps(cfg)` (7단계 `region` 규칙), `noise_ratio`·`noise_divisor`·
   `noise_sigma_block` (§5.4), `max_slope_fit`(§5.2 직선성 검사·축소 포함 — verify 레시피 검사가 같은 함수를 쓴다)
+* (1.8) `toe_fit_mask(test, cfg)` — `force_window` 3단계 맞춤 점 접근자(탄성 직접 산정 창용, 정렬 규칙 불변)
 
 (1.4) 3단계 토우 맞춤 방법 `toe_method`(§5.2: `force_window` = 1.3 규칙 비트 동일, `max_slope` = 가장 가파른 처음 직선 구간),
 4단계 상한 `x_cap`(압축 공칭 변형률 상한 → `COMPRESSION_STRAIN_LIMITED`, `cut_by`), run별 `x_final`(1단계 결과 마지막 점,
@@ -891,6 +892,25 @@ def align_pair(exp: CurveData, sim: CurveData, response: ResponseDef, cfg: Any, 
     if not test.ok:
         raise CurveError(test.issues)
     return align_sim(test, sim, cfg)
+
+
+def toe_fit_mask(test: AlignedTest, cfg: Any) -> np.ndarray | None:
+    """(1.8) 3단계 토우 맞춤 점 접근자(testspec.md §8.9.6 `max_slope_band`의 `force_window` 점, module-boundaries.md O-52 (a)).
+
+    `force_window`: 3단계 `_fit_line`과 같은 규칙 — y ∈ [`toe_fit_lo`, `toe_fit_hi`]·F_peak 이고 하중 최대점 이전(인덱스 ≤
+    argmax y)인 점을 `test.x`·`test.y`(3단계 후, 원점 이동 뒤 x > 0 점과 앞의 (0, 0)) 위의 bool 마스크로 돌려준다. 원점 이동으로
+    x ≤ 0이 되어 3단계 뒤 배열에서 빠진 맞춤 점은 없다(맞춤 점은 F ≥ toe_fit_lo·F_peak > 0). 정렬 규칙은 바꾸지 않는다(읽기만).
+    `max_slope`·그 밖은 None(맞춤 구간 끝 `x_toe_fit_hi`가 이미 필드로 있다)."""
+    if test.toe_method != "force_window":
+        return None
+    y = np.asarray(test.y, dtype=float)
+    if len(y) == 0:
+        return np.zeros(0, dtype=bool)
+    Fp = float(test.F_peak)
+    lo = float(cget(cfg, "alignment.toe_fit_lo"))
+    hi = float(cget(cfg, "alignment.toe_fit_hi"))
+    idx = np.arange(len(y))
+    return (y >= lo * Fp) & (y <= hi * Fp) & (idx <= int(np.argmax(y)))
 
 
 # --------------------------------------------------------------------------------------

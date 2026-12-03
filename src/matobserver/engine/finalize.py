@@ -25,6 +25,7 @@ import numpy as np
 
 import matobserver
 from matobserver.core import errors as E
+from matobserver.core.config import CONFIG_HASH_KEYS, CONFIG_HASH_PREFIXES, in_config_hash
 from matobserver.core.hashing import sha256_digest, sha256_json
 from matobserver.core.types import NeutralMaterial, RunOverrides, RunState, TableRow, TestData
 
@@ -34,9 +35,10 @@ from . import roundtrip as RT
 from .context import Prepared, SlotCtx, TestCtx, engine_params_for, geometry_spec, warn
 from .evaluate import EvalRecord, Evaluator, materials_for, split_theta
 
-CONFIG_HASH_PREFIXES = ("alignment.", "objective.", "engine.", "identifiability.", "material.", "result.", "cases.",
-                        "testspec.", "solver.implicit.", "solver.explicit.")
-CONFIG_HASH_KEYS = ("solver.d3plot_frames",)
+# (1.8) config_hash 하위집합(`CONFIG_HASH_PREFIXES`·`CONFIG_HASH_KEYS`)은 core/config.py 상수 하나를 쓴다(위 import —
+# B-43: 설정 키의 해시 포함 여부 `in_config_hash`와 같은 정의, 이 모듈 이름으로도 다시 내보낸다)
+#: (1.8) 압축 마찰 보정식 검증 범위의 μ 상한(testspec.md §8.9.4) — `ELASTIC_FRICTION_IDENTIFIED_APPROXIMATE` `mu_in_range`
+MU_IN_RANGE_MAX = 0.2
 
 ASSUMPTION_TEXT = {
     "J2_ISOTROPIC_HARDENING": "J2 등방경화",
@@ -90,15 +92,21 @@ class Artifacts:
         self.root = Path(services.workdir("artifacts"))
         self.refs: list[dict[str, Any]] = []
 
-    def add(self, path: Path, kind: str, *, slot: str | None = None, test_key: str | None = None) -> str | None:
+    def add(self, path: Path, kind: str, *, slot: str | None = None, test_key: str | None = None,
+            modulus_kind: str | None = None) -> str | None:
+        """(1.8) `modulus_kind`: 종류별 카드가 여럿인 잡의 카드 artifact(result.md §6) — 있을 때만 서비스에 넘긴다(1.7 시그니처
+        서비스 호환). ArtifactRef 에는 항상 `modulus_kind` 키(그 밖 null)."""
         try:
-            aid = self.services.add_artifact(path, kind, slot=slot, test_key=test_key)
+            if modulus_kind is not None:
+                aid = self.services.add_artifact(path, kind, slot=slot, test_key=test_key, modulus_kind=modulus_kind)
+            else:
+                aid = self.services.add_artifact(path, kind, slot=slot, test_key=test_key)
         except Exception:
             return None
         data = Path(path).read_bytes()
         self.refs.append({"artifact_id": aid, "kind": kind, "media_type": MEDIA.get(Path(path).suffix, "application/octet-stream"),
                           "filename": Path(path).name, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
-                          "slot": slot, "test_key": test_key,
+                          "slot": slot, "test_key": test_key, "modulus_kind": modulus_kind,
                           "created_at": datetime.now(timezone.utc).isoformat()})
         return aid
 
@@ -305,6 +313,7 @@ def finalize(*, prep: Prepared, ev: Evaluator, services: Any, results: list, the
     spec = prep.spec
     prep._cfg = cfg  # type: ignore[attr-defined]
     prep._theta = dict(theta)  # type: ignore[attr-defined]
+    prep._results = list(results)  # type: ignore[attr-defined]  # (1.8) 카드 e_source(used_source)
     warnings: list[dict[str, Any]] = list(prep.warnings) + list(diag_warnings)
     arts = Artifacts(services)
     tol_b = float(cfg.get("result.at_bound_tol"))
@@ -322,21 +331,35 @@ def finalize(*, prep: Prepared, ev: Evaluator, services: Any, results: list, the
     vr = valid_ranges(prep, _valid_range_record(prep, ev, theta, final_rec, cfg))
     slots_out: list[dict[str, Any]] = []
     final_cards: dict[str, NeutralMaterial] = {}
+    es = prep.elastic
+    E_final = kind_E_final(prep, theta)  # (1.8) 종류별 최종 E (result.md §4.14 value_final)
+    kind_cards: dict[str, list[tuple[dict[str, Any], NeutralMaterial]]] = {}
     for sc in prep.slots:
         caps = sc.model.capabilities()
         if sc.identify:
             local = locals_[sc.name]
+            per_kind = es is not None and es.active and sc.name == es.slot
+            if per_kind:  # (1.8) 주 카드 종류의 최종 E로 카드(종류별 카드는 E만 바꾼다 — result.md §2 cards[])
+                local = {**local, "E": float(E_final[es.primary_kind])}
             rng = vr.get(sc.name)
             base = sc.model.to_neutral(local)
             card, extrap = result_card(sc, local, rng["max_plastic_strain"] if (rng and base.table is not None) else None,
                                        services, warnings)
             identified = {}
+            if per_kind and es.direct and es.E_param is not None:  # (1.8) testspec.md §8.9.10 identified_params.E = 주 카드 종류
+                pr = _param_result(es.E_param, float(E_final[es.primary_kind]), tol_b)
+                pr["initial"] = float(es.E_by_kind[es.primary_kind])
+                identified["E"] = pr
+                if pr["at_bound"]:
+                    warnings.append(warn(E.PARAM_AT_BOUND, f"{sc.name}.E 가 경계 근처", slot=sc.name, param="E"))
             for p in sc.space_local.params:
                 pr = _param_result(p, local[p.name], tol_b)
                 identified[p.name] = pr
                 if pr["at_bound"]:
                     warnings.append(warn(E.PARAM_AT_BOUND, f"{sc.name}.{p.name} 가 경계 근처", slot=sc.name, param=p.name))
             fixed = {k: {"value": float(v), "source": "request.params"} for k, v in sc.fixed_values.items()}
+            if per_kind and es.external == "matnexus_adopted":  # 외부 E(MatNexus 채택, 요청 elastic.source) — 주 카드 종류 값
+                fixed["E"] = {"value": float(E_final[es.primary_kind]), "source": "request.params"}
             desc = dict(sc.model.describe(local))
             hard = desc.get("hardening") or {"law": None, "coefficients": None}
         else:
@@ -352,6 +375,7 @@ def finalize(*, prep: Prepared, ev: Evaluator, services: Any, results: list, the
         fixed["density"] = {"value": float(card.elastic.density),
                             "source": "config.default" if sc.density_defaulted else src_ref}
         final_cards[sc.name] = card
+        kind_cards[sc.name] = slot_cards(prep, sc, card, E_final)
         kw = caps.solver_keyword.get("lsdyna")
         if card.table is None and kw == "MAT_024":
             kw = "MAT_001"
@@ -366,6 +390,7 @@ def finalize(*, prep: Prepared, ev: Evaluator, services: Any, results: list, the
             "valid_range": (clean(rng) if (rng is not None and card.table is not None) else None),
             "extrapolation": extrap, "hardening": clean(hard), "derived": {"lsdyna_keyword": kw},
             "material_family": str(getattr(caps, "family", "j2_plasticity")),
+            "cards": [c for c, _m in kind_cards[sc.name]],  # (1.8) result.md §2 CardResult — 주 카드 먼저
         })
 
     # ---- 왕복 검사 (§4.9) ----
@@ -395,7 +420,7 @@ def finalize(*, prep: Prepared, ev: Evaluator, services: Any, results: list, the
                                      slot=so["slot"]))
 
     # ---- explicit 재현 검사 (§4.12) ----
-    xc = _explicit_check(prep, ev, services, final_rec, final_cards, arts, warnings)
+    xc = _explicit_check(prep, ev, services, final_rec, final_cards, arts, warnings, kind_cards=kind_cards)
 
     # ---- 경고: 해석 상태 ----
     ke_max = float(cfg.get("solver.explicit.max_ke_ratio"))
@@ -408,6 +433,10 @@ def finalize(*, prep: Prepared, ev: Evaluator, services: Any, results: list, the
                                      test_key=co.test_key))
     warnings.extend(_curve_source_warnings(prep))
     warnings.extend(degraded_warnings(results))
+    warnings.extend(friction_recommended_warnings(prep))  # (1.8) result.md §4.10 (탄성 방식과 무관)
+    if es is not None and es.direct:  # (1.8) 탄성 경고 — direct 모드(직접 산정 E)에서만
+        warnings.extend(friction_corrected_warnings(prep, cfg))
+        warnings.extend(friction_identified_warnings(prep, theta, results))
     elapsed = time.monotonic() - t_start
     if any(r.reason == "wall_time" for r in results):
         warnings.append(warn(E.WALL_TIME_REACHED, "budget.max_wall_time_s 도달: 그때까지의 최적점 사용"))
@@ -434,6 +463,7 @@ def finalize(*, prep: Prepared, ev: Evaluator, services: Any, results: list, the
         "traceability": _traceability(prep, ev, results, services),
         "explicit_check": xc,
         "rate": rate,
+        "elastic": elastic_metadata(prep, theta, results),  # (1.8) result.md §4.14
     }
     if not post_fit and not any(w["code"] == E.DIAGNOSTICS_SKIPPED for w in warnings) and results:
         if not bool(cfg.get("identifiability.post_fit")):
@@ -441,9 +471,14 @@ def finalize(*, prep: Prepared, ev: Evaluator, services: Any, results: list, the
 
     # ---- artifact ----
     for so in slots_out:
-        p = arts.write_json(f"{so['slot']}_card_blocks.json", so["card_blocks"])
-        arts.add(p, "card_blocks_json", slot=so["slot"])
-        _render_card(arts, ev, prep, so, final_cards[so["slot"]], warnings)
+        cards = kind_cards[so["slot"]]
+        multi = len(cards) > 1
+        for cr, cm in cards:  # (1.8) 카드마다 card_blocks_json·card_lsdyna, 주 카드 먼저(result.md §2·§6)
+            mk = cr["kind"] if multi else None
+            stem = f"{so['slot']}_{mk}" if mk else so["slot"]
+            p = arts.write_json(f"{stem}_card_blocks.json", cr["card_blocks"])
+            arts.add(p, "card_blocks_json", slot=so["slot"], modulus_kind=mk)
+            _render_card(arts, ev, prep, so, cm, warnings, modulus_kind=mk, e_source=cr.get("e_source"))
     for tc in prep.tests:
         for cc in tc.cases:
             co = final_rec.cases.get(cc.case_id)
@@ -495,9 +530,10 @@ def finalize(*, prep: Prepared, ev: Evaluator, services: Any, results: list, the
 
 
 def _render_card(arts: Artifacts, ev: Evaluator, prep: Prepared, so: Mapping[str, Any], card: NeutralMaterial,
-                 warnings: list[dict[str, Any]]) -> None:
+                 warnings: list[dict[str, Any]], *, modulus_kind: str | None = None, e_source: str | None = None) -> None:
     """(1.1, result.md §5) card_lsdyna = 결과 NeutralMaterial(절단·외삽 반영)을 SolverAdapter.render_card로 재렌더링.
-    어댑터 card_format이 None이면 생략. 최적점 실행 폴더 카드 복사 금지."""
+    어댑터 card_format이 None이면 생략. 최적점 실행 폴더 카드 복사 금지. (1.8) 종류별 카드(`modulus_kind`)면 파일 이름
+    `{slot}_{kind}_card.k`·머리 주석에 모듈러스 종류·E 출처, artifact `modulus_kind`(카드 하나면 1.7 그대로)."""
     fmt = getattr(ev.adapter.capabilities(), "card_format", None)
     render = getattr(ev.adapter, "render_card", None)
     if fmt is None or render is None:
@@ -516,6 +552,9 @@ def _render_card(arts: Artifacts, ev: Evaluator, prep: Prepared, so: Mapping[str
             "header_comments": [f"job_id={prep.spec.job_id}", f"slot={so['slot']}",
                                 f"material_model={so['material_model']['name']}@{so['material_model']['version']}",
                                 "source=result card_blocks (valid-range truncated)", "units=mm-N-s-tonne"]}
+    if modulus_kind is not None:
+        opts["title"] = f"matobserver {prep.spec.job_id} slot {so['slot']} {modulus_kind}"
+        opts["header_comments"] = opts["header_comments"] + [f"modulus_kind={modulus_kind}", f"e_source={e_source}"]
     try:
         text = render(card, binding, opts)
     except NotImplementedError:
@@ -523,8 +562,260 @@ def _render_card(arts: Artifacts, ev: Evaluator, prep: Prepared, so: Mapping[str
     except Exception:  # 2차 산출물 실패는 결과 확정을 막지 않는다(카드 없이 진행)
         return
     ext = ".k" if fmt == "lsdyna_k" else ".txt"
-    p = arts.write_text(f"{so['slot']}_card{ext}", text)
-    arts.add(p, "card_lsdyna" if fmt == "lsdyna_k" else f"card_{fmt}", slot=so["slot"])
+    stem = f"{so['slot']}_{modulus_kind}" if modulus_kind is not None else so["slot"]
+    p = arts.write_text(f"{stem}_card{ext}", text)
+    arts.add(p, "card_lsdyna" if fmt == "lsdyna_k" else f"card_{fmt}", slot=so["slot"], modulus_kind=modulus_kind)
+
+
+# ======================================================================================
+# (1.8) 탄성 E — 종류별 카드·metadata.elastic·탄성 경고 (result.md §2·§4.10·§4.14, testspec.md §8.9)
+# ======================================================================================
+def kind_E_final(prep: Prepared, theta: Mapping[str, float]) -> dict[str, float]:
+    """모듈러스 종류별 최종 E(카드 E). 엔진이 종류별 E를 쓰는 잡(`active`)은 종류마다(joint가 풀었으면 θ 값), 그 밖(`femu`·
+    `params.E.fixed_value`)은 슬롯 E 하나를 모든 종류에."""
+    es = prep.elastic
+    if es is None or not es.kinds:
+        return {}
+    if es.active:
+        return {k: es.E_for(k, theta) for k in es.kinds}
+    locals_, _ = split_theta(prep, theta)
+    v = (locals_.get(es.slot) or {}).get("E") if es.slot else None
+    return {k: float(v) for k in es.kinds} if v is not None else {}
+
+
+def used_source(prep: Prepared, kind: str, results: Sequence[Any] = ()) -> str | None:
+    """result.md §4.14 `moduli.<k>.used_source`: `user` | `matnexus_adopted` | `fe`(femu) | `direct` | `direct_joint`(joint가
+    그 종류 E를 풀고 채택됨)."""
+    es = prep.elastic
+    if es is None:
+        return None
+    if es.external is not None:
+        return es.external
+    if es.method != "direct":
+        return "fe"
+    jr = next((r for r in results if r.stage == "joint"), None)
+    if kind in es.joint_kinds and jr is not None and jr.accepted:
+        return "direct_joint"
+    return "direct"
+
+
+def slot_cards(prep: Prepared, sc: SlotCtx, card: NeutralMaterial,
+               E_final: Mapping[str, float]) -> list[tuple[dict[str, Any], NeutralMaterial]]:
+    """result.md §2 `cards[]` + 카드별 NeutralMaterial. direct 다중 종류(엔진이 종류별 E를 씀)면 종류마다(요청 첫 등장 순,
+    주 카드 먼저) — 같은 소성 테이블·계수·ν·ρ에 `elastic.youngs_modulus`만 그 종류의 최종 E. 그 밖은 1개(1.7 카드)."""
+    es = prep.elastic
+    from dataclasses import replace as _r
+
+    kinds = list(es.kinds) if es is not None else []
+    tk_all = [tc.key for tc in prep.tests]
+    if es is None or not sc.identify or not es.active or sc.name != es.slot or len(kinds) <= 1:
+        k0 = es.primary_kind if es is not None else None
+        src = used_source(prep, k0, getattr(prep, "_results", ())) if (es is not None and sc.identify and k0) else None
+        return [({"kind": k0, "kinds": kinds, "test_keys": tk_all, "primary": True, "e_source": src,
+                  "card_blocks": card.to_card_blocks()}, card)]
+    out = []
+    for k in kinds:
+        cm = card if k == es.primary_kind else NeutralMaterial(
+            elastic=_r(card.elastic, youngs_modulus=float(E_final[k])), table=card.table)
+        out.append(({"kind": k, "kinds": [k], "test_keys": [t for t in tk_all if es.test_kind.get(t) == k],
+                     "primary": k == es.primary_kind, "e_source": used_source(prep, k, getattr(prep, "_results", ())),
+                     "card_blocks": cm.to_card_blocks()}, cm))
+    return out
+
+
+def friction_recommended_warnings(prep: Prepared) -> list[dict[str, Any]]:
+    """`FRICTION_RECOMMENDED_USED`(result.md §4.10 — μ 해석 3번 권장값을 쓴 압축 시험마다, context {mu, material_class,
+    class_source, family})."""
+    out = []
+    for tc in prep.tests:
+        fr = dict(tc.friction or {})
+        src = str(fr.get("source") or "")
+        if not (tc.is_compression and src.startswith("recommended_")):
+            continue
+        w = warn(E.FRICTION_RECOMMENDED_USED, f"μ가 요청에 없어 재료 종류 {fr.get('material_class')}의 권장값 "
+                                              f"{fr.get('value')}을 씀 — 실제 μ와 다르면 테이블·압축 E가 편향됨(아는 μ는 입력)",
+                 test_key=tc.key)
+        w["context"] = {"mu": fr.get("value"), "material_class": fr.get("material_class"),
+                        "class_source": fr.get("class_source"), "family": tc.friction_family}
+        out.append(w)
+    return out
+
+
+def _test_conv(t: Any) -> Any:
+    r = t.first_ok
+    return r.conv if r is not None else None
+
+
+def friction_corrected_warnings(prep: Prepared, cfg: Any) -> list[dict[str, Any]]:
+    """`ELASTIC_FRICTION_CORRECTED`(testspec.md §8.9.4): 압축 직접 산정에 β > `friction_warn_beta`를 적용한 시험마다 — 카드 E를
+    만든 β·μ(K1 2회차면 μ̂). context {beta, mu, mu_source, nu, aspect_ratio, in_range}."""
+    from .context import cfg_get
+
+    es = prep.elastic
+    lim = float(cfg_get(cfg, "engine.elastic_direct.friction_warn_beta", 0.005))
+    out = []
+    for t in es.tests.values():
+        conv = _test_conv(t)
+        beta = (conv.corrections or {}).get("friction_beta") if conv is not None else None
+        if beta is None or not float(beta) > lim:
+            continue
+        w = warn(E.ELASTIC_FRICTION_CORRECTED, f"압축 직접 산정에 압판 마찰 보정 β = {float(beta):.4g} 적용(E가 겉보기보다 낮아짐)",
+                 test_key=t.test_key)
+        w["context"] = {"beta": float(beta), "mu": (conv.corrections or {}).get("mu_used"), "mu_source": t.mu_source,
+                        "nu": t.first_ok.nu, "aspect_ratio": t.aspect_ratio, "in_range": bool(conv.in_range)}
+        out.append(w)
+    return out
+
+
+def identified_approx_warning(test_key: str, mu_identified: float, mu_initial: float | None, path: str | None,
+                              update_status: str) -> dict[str, Any]:
+    """`ELASTIC_FRICTION_IDENTIFIED_APPROXIMATE` 한 건(result.md §4.10) — `mu_in_range` = μ̂ ≤ 0.2(testspec.md §8.9.4)."""
+    w = warn(E.ELASTIC_FRICTION_IDENTIFIED_APPROXIMATE,
+             "μ 식별 압축을 다른 종류 시험과 결합한 압축 E — 탄성 마찰이 있는 모델에서 이 경로의 압축 카드 E는 μ 전 구간에서 압축 "
+             "기준을 만족하지 못함(측정 기록). μ를 알면 입력(μ 고정)을 권함", test_key=test_key)
+    w["context"] = {"mu_identified": float(mu_identified), "mu_initial": (float(mu_initial) if mu_initial is not None else None),
+                    "mu_in_range": bool(float(mu_identified) <= MU_IN_RANGE_MAX), "path": path,
+                    "update_status": update_status}
+    return w
+
+
+def friction_identified_warnings(prep: Prepared, theta: Mapping[str, float], results: Sequence[Any]) -> list[dict[str, Any]]:
+    """testspec.md §8.9.9 「정확도 경고」: 압축 E를 순위 2로 정했고(`friction_update` ≠ null) 운동학 `end_friction = true`
+    (상태 ≠ `no_friction_correction`)이면 plastic 뒤 μ가 식별 변수로 남은 압축 시험마다(`share_with` 포함, 체크 고정 제외) 1건."""
+    es = prep.elastic
+    fu = es.friction_update
+    if fu is None or fu.get("status") == "no_friction_correction":
+        return []
+    out = []
+    path = used_source(prep, "compressive", results)
+    for t in es.tests.values():
+        if t.kind != "compressive" or t.mu_class != "identified" or t.mu_param is None:
+            continue
+        if t.mu_param in prep.fixed_test_params or t.mu_param not in theta:
+            continue
+        out.append(identified_approx_warning(t.test_key, float(theta[t.mu_param]), t.mu0, path, str(fu["status"])))
+    return out
+
+
+def _direct_record(prep: Prepared, kind: str) -> dict[str, Any] | None:
+    """result.md §4.14 `moduli.<k>.direct`(직접 산정을 계산했을 때만)."""
+    es = prep.elastic
+    if es is None or not es.computed or kind not in es.combined:
+        return None
+    c = es.combined[kind]
+    per_test = []
+    rule = None
+    kin = es.kinematics
+    kin_d = ({"lateral": kin.lateral, "end_friction": bool(kin.end_friction), "beam_shear": bool(kin.beam_shear)}
+             if kin is not None else None)
+    for t in es.tests.values():
+        if t.kind != kind:
+            continue
+        rule = rule or t.window_rule
+        te = c.per_test.get(t.test_key)
+        ok = [r for r in t.runs if r.est.ok]
+        r0 = t.first_ok
+        conv = r0.conv if r0 is not None else None
+        cor = dict(conv.corrections or {}) if conv is not None else {}
+        mu_used = cor.get("mu_used")
+        per_test.append({
+            "test_key": t.test_key, "E": (te.E if te is not None else None),
+            "E_app": (float(np.mean([r.est.E_app for r in ok])) if ok else None),
+            "se_rel": (te.se / te.E if te is not None and te.E else None),
+            "conversion": {"kind": (conv.kind if conv is not None else None), "nu": (r0.nu if r0 is not None else None),
+                           "nu_source": (r0.nu_source if r0 is not None else None), "nu_k": cor.get("nu_k"),
+                           "nu_declared": next((r.nu_declared for r in t.runs if r.nu_declared is not None), None)},
+            "corrections": {"factor": (float(conv.factor) if conv is not None else None),
+                            "friction_beta": cor.get("friction_beta"), "mu_used": mu_used,
+                            "mu_source": (t.mu_source if mu_used is not None else None),
+                            "shear_factor": cor.get("shear_factor"), "kinematics": kin_d,
+                            "in_range": (bool(conv.in_range) if conv is not None else None)},
+            "runs": [{"run_id": r.run_id, "E": (r.est.E if r.est.ok else None), "E_app": (r.est.E_app if r.est.fit else None),
+                      "se_rel": r.est.se_rel, "points": r.est.points, "halves_ratio": r.est.halves_ratio,
+                      "window": r.est.window, "sigma_pl": r.est.sigma_pl, "status": r.est.status,
+                      "fail_reason": r.est.fail_reason} for r in t.runs]})
+    out = {"value": c.value, "window_rule": rule,
+           "combine": {"rule": c.rule, "used": list(c.used),
+                       "excluded": [{"test_key": x.test_key, "reason": x.reason, "E": x.E} for x in c.excluded]},
+           "per_test": per_test}
+    if kind == "compressive":
+        out["friction_update"] = es.friction_update if es.direct else None
+    return out
+
+
+def _joint_record(prep: Prepared, kind: str, theta: Mapping[str, float], results: Sequence[Any]) -> dict[str, Any]:
+    """result.md §4.14 `moduli.<k>.joint` — 사유 우선순위 external_E → elastic_only → mu_input_compression →
+    disabled_by_stage_setting → friction_identified → config_on | config_off."""
+    from .context import cfg_get
+
+    es = prep.elastic
+    cfg = getattr(prep, "_cfg", None)
+    jr = next((r for r in results if r.stage == "joint"), None)
+    if es.external is not None:
+        why = "external_E"
+    elif not prep.has_plastic:
+        why = "elastic_only"
+    elif kind == "compressive" and es.rank == 1:
+        why = "mu_input_compression"
+    elif cfg is not None and not bool(cfg_get(cfg, "engine.stages.joint.enabled")):
+        why = "disabled_by_stage_setting"
+    elif es.joint_kinds.get(kind) == "friction_identified":
+        why = "friction_identified"
+    else:
+        on = cfg is not None and str(cfg_get(cfg, "engine.elastic_direct.joint", "off") or "off") == "on"
+        why = "config_on" if on else "config_off"
+    enabled = kind in es.joint_kinds and jr is not None and es.external is None
+    b = es.joint_bounds.get(kind) if enabled else None
+    Ef = es.E_for(kind, theta) if enabled else None
+    Ed = es.E_by_kind.get(kind)
+    return {"enabled": bool(enabled), "reason": why, "bound": (list(b) if b is not None else None), "E_final": Ef,
+            "rel_change": (Ef / Ed - 1.0 if (Ef is not None and Ed) else None)}
+
+
+def _matnexus_record(prep: Prepared, kind: str) -> dict[str, Any] | None:
+    """result.md §4.14 `moduli.<k>.matnexus_adopted` — 그 종류 시험 run의 `specimen_meta.matnexus_elastic`(N-E 조회 기록).
+    조회 기록이 있는 run이 하나도 없으면 null. 다른 값과 비교·경고하지 않는다(F2)."""
+    es = prep.elastic
+    keys = ("status", "result_id", "value", "method", "strain_from", "strain_to", "points", "r2", "stale", "strain_source",
+            "eligible", "ineligible_reason")
+    runs, any_meta = [], False
+    for tc in prep.tests:
+        if es.test_kind.get(tc.key) != kind:
+            continue
+        for rc in tc.runs:
+            me = (getattr(rc.run, "specimen_meta", None) or {}).get("matnexus_elastic")
+            if isinstance(me, Mapping):
+                any_meta = True
+                runs.append({"run_id": rc.run.run_id, **{k: me.get(k) for k in keys}})
+            else:
+                runs.append({"run_id": rc.run.run_id, **{k: None for k in keys}, "status": "not_matnexus"})
+    if not any_meta:
+        return None
+    vals = [float(r["value"]) for r in runs if isinstance(r.get("value"), (int, float))]
+    return {"value": (float(np.mean(vals)) if vals else None), "runs": runs}
+
+
+def elastic_metadata(prep: Prepared, theta: Mapping[str, float], results: Sequence[Any]) -> dict[str, Any] | None:
+    """result.md §4.14 `metadata.elastic`. 모드 A면 항상(femu여도), 모드 B는 고정 모양."""
+    es = prep.elastic
+    if es is None:
+        return None
+    if str(prep.spec.materials.mode).upper() != "A":
+        return {"method": "femu", "not_applicable": {"reason": "mode_b", "test_key": None}, "moduli": {}}
+    E_final = kind_E_final(prep, theta)
+    sc = next((x for x in prep.slots if x.name == es.slot), None)
+    fixed_E = (sc.fixed_values.get("E") if sc is not None else None)
+    moduli: dict[str, Any] = {}
+    for k in es.kinds:
+        moduli[k] = {"test_keys": [t for t in (tc.key for tc in prep.tests) if es.test_kind.get(t) == k],
+                     "used_source": used_source(prep, k, results), "value_final": E_final.get(k),
+                     "direct": _direct_record(prep, k),
+                     "joint": (_joint_record(prep, k, theta, results) if es.method == "direct" else None),
+                     "matnexus_adopted": _matnexus_record(prep, k),
+                     "user": ({"value": float(fixed_E)} if fixed_E is not None else None),
+                     "fe": ({"value": E_final.get(k)} if (es.method == "femu" and es.external is None) else None)}
+    return {"method": es.method, "method_requested": es.method_requested, "not_applicable": es.not_applicable,
+            "fallback": es.fallback, "slot": es.slot, "primary_kind": es.primary_kind, "moduli": moduli}
 
 
 def _regularization(sc: SlotCtx, local: Mapping[str, float] | None) -> dict[str, Any] | None:
@@ -691,24 +982,29 @@ def _friction_summary(tc: TestCtx, tparams: Mapping[str, float], prep: Prepared 
         return None
     check = (prep.friction_checks.get(tc.key) if prep is not None else None)
     fr = dict(tc.friction or {})
+    # (1.8) result.md §4.1: material_class·class_source는 μ를 쓰는 시험에 항상(권장값이 아니면 null), family는 유도했을 때만
+    cls = {"material_class": fr.get("material_class"), "class_source": fr.get("class_source")}
+    if tc.friction_family is not None:
+        cls["family"] = tc.friction_family
     if tc.share_from is not None:
         lead = f"_test.{tc.share_from}.mu"
         v = None
         if prep is not None:
             v = prep.fixed_test_params.get(lead, getattr(prep, "_theta", {}).get(lead))
         return {"mode": "shared", "value": v, "source": "shared", "share_with": tc.share_from,
-                "check": (prep.friction_checks.get(tc.share_from) if prep is not None else None)}
+                "check": (prep.friction_checks.get(tc.share_from) if prep is not None else None), **cls}
     if "mu" in tparams and f"_test.{tc.key}.mu" not in (prep.fixed_test_params if prep is not None else {}):
         return {"mode": "identify", "value": float(tparams["mu"]), "source": "identified", "share_with": None,
-                "check": check}
+                "check": check, **cls}
     mname = f"_test.{tc.key}.mu"
     if prep is not None and mname in prep.fixed_test_params:
         src = "fixed_insensitive" if (check or {}).get("decision") == "fixed_insensitive" else "fixed_elastic_only"
         return {"mode": "fixed", "value": float(prep.fixed_test_params[mname]), "source": src, "share_with": None,
-                "check": check}
+                "check": check, **cls}
     v = tc.cases[0].params_si.get("fric") if tc.cases else fr.get("value")
-    return {"mode": "fixed", "value": (float(v) if v is not None else None), "source": "fixed_request",
-            "share_with": None, "check": None}
+    src = str(fr.get("source") or "fixed_request")  # (1.8) fixed_request | recommended_<c>(testspec.md §13.5)
+    return {"mode": "fixed", "value": (float(v) if v is not None else None), "source": src,
+            "share_with": None, "check": None, **cls}
 
 
 def _compliance(tc: TestCtx, tparams: Mapping[str, float]) -> dict[str, Any]:
@@ -783,8 +1079,13 @@ def _uncertainty(prep: Prepared, theta: Mapping[str, float], rec: EvalRecord) ->
     Estar = None
     if sc is not None:
         Estar = theta.get(Ekey, sc.fixed_values.get("E"))
+    es = prep.elastic
+    per_kind = es is not None and es.active and sc is not None and sc.name == es.slot
+    kvals: dict[str, list[float]] = {}
     vals = []
     for tc in prep.tests:
+        if per_kind:  # (1.8) result.md §4.4 — E* = run 시험 종류의 최종 E, statistics 키 = 종류별 θ 이름
+            Estar = es.E_for(tc.modulus_kind, theta)
         for rc in tc.runs:
             E_s = None
             Jr = [m["J"] for m in rec.per_run if m["run_id"] == rc.run.run_id]
@@ -796,12 +1097,16 @@ def _uncertainty(prep: Prepared, theta: Mapping[str, float], rec: EvalRecord) ->
                         break
             if E_s is not None:
                 vals.append(E_s)
+                if per_kind:
+                    kvals.setdefault(es.theta_names[tc.modulus_kind], []).append(E_s)
             out["per_run"].append({"run_id": rc.run.run_id, "specimen_id": rc.run.specimen_id,
                                    "J": (float(np.mean(Jr)) if Jr else None), "E_scaled": E_s, "sigma_y_scaled": None})
-    if len(vals) >= 2 and Ekey is not None:
-        m = float(np.mean(vals))
-        sd = float(np.std(vals, ddof=1))
-        out["statistics"][Ekey] = {"mean": m, "stdev": sd, "cv": (sd / m if m else None), "n": len(vals)}
+    groups = kvals if per_kind else ({Ekey: vals} if Ekey is not None else {})
+    for key, vv in groups.items():
+        if len(vv) >= 2:
+            m = float(np.mean(vv))
+            sd = float(np.std(vv, ddof=1))
+            out["statistics"][key] = {"mean": m, "stdev": sd, "cv": (sd / m if m else None), "n": len(vv)}
     return out
 
 
@@ -885,7 +1190,17 @@ def _termination(results: list, elapsed: float, prep: Prepared | None = None) ->
     main = [r for r in results if r.stage != "joint" or r.accepted]
     reason = (by[final_stage].reason if final_stage in by else (results[-1].reason if results else "converged"))
     e_by_stage = []
-    if prep is not None:
+    es = prep.elastic if prep is not None else None
+    if es is not None and es.active:  # (1.8) result.md §4.8 — 모듈러스 종류마다(kind), elastic = plastic = E_d,k
+        for k in es.kinds:
+            name = es.theta_names[k]
+            e1 = float(es.E_by_kind[k])
+            jr = by.get("joint")
+            e3 = (float(jr.best.theta[name]) if (jr is not None and jr.best is not None and name in jr.best.theta)
+                  else None)
+            e_by_stage.append({"slot": es.slot, "kind": k, "elastic": e1, "plastic": e1 if "plastic" in by else None,
+                               "joint": e3, "rel_change_joint": ((e3 - e1) / e1 if e3 is not None else None)})
+    elif prep is not None:
         for sc in prep.slots:
             key = f"{sc.name}.E"
             def _e(st: str):
@@ -896,10 +1211,14 @@ def _termination(results: list, elapsed: float, prep: Prepared | None = None) ->
                 continue
             e3 = _e("joint") if ("joint" in by) else None
             e_by_stage.append({"slot": sc.name, "elastic": e1, "plastic": (_e("plastic") or e1) if "plastic" in by else None,
-                               "joint": e3, "rel_change_joint": ((e3 - e1) / e1 if e3 is not None else None)})
+                               "joint": e3, "rel_change_joint": ((e3 - e1) / e1 if e3 is not None else None),
+                               "kind": None})  # (1.8) 1.7·femu 는 kind = null
     n_fc = int(prep.friction_check_evals) if prep is not None else 0
     if prep is not None and prep.friction_checks:  # (1.4) result.md §4.8
         per["friction_check"] = {"evaluations": n_fc, "tests": sorted(prep.friction_checks)}
+    if es is not None and es.method == "direct":  # (1.8) result.md §4.8 per_stage.elastic_direct (예산 평가 0)
+        per["elastic_direct"] = {"evaluations": 0, "record_eval_index": es.record_eval_index, "method": "direct",
+                                 "tests": [tc.key for tc in prep.tests]}
     return {"reason": reason, "evaluations": int(sum(r.evaluations for r in results)) + n_fc,
             "evaluations_failed": int(sum(r.failed for r in results)), "wall_time_s": float(elapsed), "per_stage": per,
             "final_stage": final_stage, "e_by_stage": e_by_stage,
@@ -967,8 +1286,8 @@ def _cfgv(prep: Prepared, key: str, default: Any) -> Any:
 
 
 def config_hash(cfg: Any) -> str:
-    sub = {k: cfg.get(k) for k in sorted(cfg.keys())
-           if k.startswith(CONFIG_HASH_PREFIXES) or k in CONFIG_HASH_KEYS}
+    """traceability.config_hash — 설정 키 중 `core.config.in_config_hash`인 것(result.md §4.11)."""
+    sub = {k: cfg.get(k) for k in sorted(cfg.keys()) if in_config_hash(k)}
     return sha256_json(sub)
 
 
@@ -1030,12 +1349,26 @@ def _traceability(prep: Prepared, ev: Evaluator, results: list, services: Any) -
         "config_hash": ch,
         "seed": int(spec.seed),
         "matnexus": {"source_sha256": {rc.run.run_id: rc.run.source_sha256 for tc in prep.tests for rc in tc.runs},
-                     "curve_max_points": cfg.get("matnexus.curve_max_points")},
+                     "curve_max_points": cfg.get("matnexus.curve_max_points"),
+                     # (1.8) result.md §4.11 — run별 MatNexus 채택 처리 결과 id(채택 없음·조회 안 함은 키 없음)
+                     "elastic_results": _elastic_results(prep)},
     }
 
 
+def _elastic_results(prep: Prepared) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for tc in prep.tests:
+        for rc in tc.runs:
+            me = (getattr(rc.run, "specimen_meta", None) or {}).get("matnexus_elastic")
+            if isinstance(me, Mapping) and me.get("result_id") is not None:
+                out[rc.run.run_id] = str(me["result_id"])
+    return out
+
+
 def _explicit_check(prep: Prepared, ev: Evaluator, services: Any, rec: EvalRecord, cards: Mapping[str, NeutralMaterial],
-                    arts: Artifacts, warnings: list[dict[str, Any]]) -> dict[str, Any]:
+                    arts: Artifacts, warnings: list[dict[str, Any]], *,
+                    kind_cards: Mapping[str, Sequence[tuple[dict[str, Any], NeutralMaterial]]] | None = None) -> dict[str, Any]:
+    """(1.8) `kind_cards`: 종류별 카드 — 시험 케이스는 자기 모듈러스 종류 카드로 다시 푼다(plugins.md §3 R13)."""
     cfg = services.config
     # (1.1) 우선순위: CalibrationSpec.explicit_check → services.job_options["explicit_check"] → 설정 verify.explicit_check.*
     from .context import job_option
@@ -1082,8 +1415,14 @@ def _explicit_check(prep: Prepared, ev: Evaluator, services: Any, rec: EvalRecor
             exp = [rc.data for rc in tc.runs if rc.case_id == cc.case_id]
             wd = Path(services.workdir("explicit_check", cc.case_id))
             sink: dict[str, Any] = {}
+            cards_t = dict(cards)
+            for sl, lst in (kind_cards or {}).items():
+                cm = next((m for c, m in lst if c.get("kind") == tc.modulus_kind and c.get("kinds") == [tc.modulus_kind]),
+                          None)
+                if cm is not None:
+                    cards_t[sl] = cm
             try:
-                res = dict(XC.run(cc.sim_case, cards, imp, exp, ev.adapter, ov, wd, cfg, ncpu=ev.ncpu, timeout_s=float(tmo),
+                res = dict(XC.run(cc.sim_case, cards_t, imp, exp, ev.adapter, ov, wd, cfg, ncpu=ev.ncpu, timeout_s=float(tmo),
                                   cancel=services.cancel, user_window=tc.test.user_window, has_plastic=prep.has_plastic,
                                   sink=sink))
             except Exception as e:
