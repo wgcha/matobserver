@@ -260,3 +260,22 @@ def test_ident_table_seeds_1_3(material, strain, path):
     _summ(f"식별 테이블 {material} {strain} {path}", tab=tab, ratio=ratio)
     assert np.median(tab) <= 0.03 and tab.max() <= 0.05, tab
     assert np.all(ratio <= 1.2), ratio
+
+
+# ======================================================================================
+# (1.8) O-41 (f)·O-42 (d) 전체 식별 13시드 — direct·femu 매개변수화 (module-boundaries.md O-49·O-41 (f)·O-42 (d))
+# ======================================================================================
+@pytest.mark.slow
+@pytest.mark.parametrize("method", ["direct", "femu"])
+@pytest.mark.parametrize("material,path", [pytest.param("metal", "raw", id="O-41f-metal-0.4-raw"),
+                                           pytest.param("polymer", "lttb", id="O-42d-polymer-0.4-lttb")])
+def test_o41f_o42d_ident_13_seeds(material, path, method):
+    """O-23 구성 `mat024_table` 공칭 0.4, 13시드: 테이블 노드 오차 중앙값 ≤3%·최대 ≤5%, J/J(참값) ≤1.2 전 시드. E는 기록만
+    (금속형 E는 판정 기준 밖 — testspec.md T-18). 1.8 기본(direct) 재측정 참고: 금속 원시 1.69/2.63%·≤1.063, 폴리머 LTTB
+    2.48/4.48%·≤1.037(계약 계획 §4.3)."""
+    rows = [L.run_ident(material, 0.4, NOISE, s, path, cfg={"engine.elastic_method": method}) for s in range(1, 14)]
+    tab = np.array([r["tab_err"] for r in rows])
+    ratio = np.array([r["J"] / r["J_true"] for r in rows])
+    _summ(f"O-41f/O-42d {method} {material} 0.4 {path}", tab=tab, ratio=ratio, E=[abs(r["E_err"]) for r in rows])
+    assert np.median(tab) <= 0.03 and tab.max() <= 0.05, tab
+    assert np.all(ratio <= 1.2), ratio

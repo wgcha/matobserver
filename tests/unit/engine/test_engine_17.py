@@ -256,7 +256,8 @@ class _StubOpt:
                 "rejected_trials": 3, "final_radius": 0.1, "degraded": self.degraded}
 
 
-def _stub_stage(opt, cap, records=None, cfg=None):
+def _stub_stage(opt, cap, records=None, cfg=None, *, wall=3600.0, clock=None):
+    """`clock`(선택): 평가마다 1초씩 가는 가짜 시계 [t] — 호출자가 `RUN.time`을 그 시계로 바꿔 둔다(시간 종료 겹침 시험)."""
     import time
 
     reg = SimpleNamespace(resolve_name=lambda t, n: n, enabled_entry=lambda t, n: SimpleNamespace(version="0"),
@@ -266,6 +267,8 @@ def _stub_stage(opt, cap, records=None, cfg=None):
     counter = iter(range(10_000))
 
     def evaluate(theta, stage, elastic_only):
+        if clock is not None:
+            clock[0] += 1.0
         if it is not None:
             return next(it)
         return SimpleNamespace(eval_index=next(counter), J=1.0, objective=1.0, valid=True, failed=False,
@@ -275,8 +278,9 @@ def _stub_stage(opt, cap, records=None, cfg=None):
     ev = SimpleNamespace(evaluate=evaluate, finish=lambda rec, is_best: None, log_tag="",
                          prep=SimpleNamespace(has_plastic=False))
     space = ParamSpace((ParamSpec("x", "1", 0.0, 1.0, 0.5, "linear", "elastic"),))
+    t0 = clock[0] if clock is not None else time.monotonic()
     return RUN.run_stage("elastic", space, ("stub", {}), {"x": 0.5}, cap, ev, svc, SimpleNamespace(seed=0),
-                         time.monotonic(), 3600.0, False, 0, cap)
+                         t0, wall, False, 0, cap)
 
 
 @pytest.mark.parametrize("stop_after,cap,degraded,warned,reason", [
@@ -296,6 +300,32 @@ def test_o44d_degraded_warning(stop_after, cap, degraded, warned, reason):
         assert ws[0]["code"] == E.OPTIMIZER_STOP_DEGRADED and ws[0]["context"] == {
             "stage": "elastic", "reason_detail": "frozen", "frozen_columns": 2, "frozen_stalls": 9,
             "scalar_fallbacks": 0, "rejected_trials": 3}
+
+
+@pytest.mark.parametrize("stop_after,warned", [(5, True), (6, False)])
+def test_o44d_overlap_with_stagnation(stop_after, warned):
+    """(1.8 문구 정리 — 1.7 구현 동작, plugins.md §4.1 「겹침」) 정체 종료와 같은 평가에서 최적화기도 정지하면 `reason` =
+    `stagnation`(엔진 사유), `reason_detail` = `StopSignal.detail`, `OPTIMIZER_STOP_DEGRADED` 대상. 정지가 겹치지 않으면
+    `reason_detail` = `stagnation`·경고 없음. 정체 창 = k·(d + 1) = 2·2 = 4 → 5번째 평가에서 정체(J 일정)."""
+    sr = _stub_stage(_StubOpt(stop_after, True), 100, cfg={"engine.stagnation.k": 2})
+    assert sr.reason == "stagnation" and sr.evaluations == 5
+    assert sr.opt_stopped is warned and sr.reason_detail == ("frozen" if warned else "stagnation")
+    ws = degraded_warnings([sr])
+    assert bool(ws) == warned
+    if warned:
+        assert ws[0]["context"]["reason_detail"] == "frozen" and ws[0]["context"]["stage"] == "elastic"
+
+
+@pytest.mark.parametrize("stop_after,warned", [(3, True), (10, False)])
+def test_o44d_overlap_with_wall_time(monkeypatch, stop_after, warned):
+    """시간 종료(`wall_time`) 시점에 최적화기도 정지 신호를 내면 `reason_detail` = `StopSignal.detail`·경고 대상, `reason`은
+    `wall_time` 그대로. 가짜 시계: 평가마다 1초, wall 3초 → 3평가 뒤 루프 머리에서 시간 종료."""
+    clock = [0.0]
+    monkeypatch.setattr(RUN, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    sr = _stub_stage(_StubOpt(stop_after, True), 100, wall=3.0, clock=clock)
+    assert sr.reason == "wall_time" and sr.evaluations == 3
+    assert sr.opt_stopped is warned and sr.reason_detail == ("frozen" if warned else "wall_time")
+    assert bool(degraded_warnings([sr])) == warned
 
 
 def test_o44d_no_diagnostics_method_gives_empty_stats():
